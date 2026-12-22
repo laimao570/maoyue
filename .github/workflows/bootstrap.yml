@@ -11,7 +11,8 @@ jobs:
       - name: Unpack source
         run: |
           unzip -o -q tin-yixia-source.zip
-          rm tin-yixia-source.zip .github/workflows/bootstrap.yml
+          rm tin-yixia-source.zip
+          rm -f .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/bootstrap.yml
       - name: Commit source
         run: |
           git config user.name "laimao570"
