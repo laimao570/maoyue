@@ -44,7 +44,7 @@ final class MotionCoverStore {
     private static func index(in directory: URL) -> URL { directory.appendingPathComponent("index.json") }
 
     /// One key for every song of an album; nil when the album is unknown.
-    static func albumKey(_ track: Track) -> String? {
+    nonisolated static func albumKey(_ track: Track) -> String? {
         let album = MotionCoverMatcher.normalized(track.album.name)
         guard !album.isEmpty,
               let artist = track.artists.first.map({ MotionCoverMatcher.normalized($0.name) }),
