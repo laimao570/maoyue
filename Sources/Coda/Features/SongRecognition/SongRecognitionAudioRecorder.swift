@@ -2,7 +2,7 @@
 // Adapted from MeloX 4934cc9 (GPL-3.0-only). See ThirdPartyNotices/MeloX.md.
 // Two deviations from MeloX:
 // - MeloX's stopAudioSession deactivates the session unless playback was
-//   prepared; Heartbeat's player configures its audio session only at
+//   prepared; tin一下's player configures its audio session only at
 //   launch, so deactivating here would leave the session in the .record
 //   category and break the next play. This version always hands the
 //   session back in playback shape via PlayerService's reactivation.
@@ -27,7 +27,7 @@ enum SongRecognitionRecordingError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .microphonePermissionDenied:
-            String(localized: "没有麦克风权限，请在系统设置里允许 Heartbeat 使用麦克风")
+            String(localized: "没有麦克风权限，请在系统设置里允许 tin一下 使用麦克风")
         case .microphoneUnavailable:
             String(localized: "麦克风不可用")
         case .recordingFailed(let message):

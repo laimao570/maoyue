@@ -23,7 +23,7 @@ struct StorageCapacityBar: View {
 
     @ViewBuilder
     private var legend: some View {
-        item("Heartbeat", color: .red)
+        item("tin一下", color: .red)
         item("其他已用", color: .gray.opacity(0.55))
         item("可用", color: .primary.opacity(0.12))
     }

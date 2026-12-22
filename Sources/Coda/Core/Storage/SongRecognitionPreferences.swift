@@ -62,7 +62,7 @@ enum SongRecognitionAudioSource: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .microphone: String(localized: "用麦克风收听周围正在放的音乐")
-        case .appAudio: String(localized: "识别 Heartbeat 正在播放的声音，支持耳机播放。")
+        case .appAudio: String(localized: "识别 tin一下 正在播放的声音，支持耳机播放。")
         case .systemAudio: String(localized: "识别系统正在播放的音频，可选任意 App 或整个系统")
         }
     }

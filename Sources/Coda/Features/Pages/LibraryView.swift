@@ -345,7 +345,7 @@ struct LibraryView: View {
     /// profile writes; other platforms keep their name in the parent account.
     private func openNicknameEdit() {
         guard account.provider.supports(.profileUpdate) else {
-            ToastCenter.shared.show(String(localized: "当前平台不支持在 Heartbeat 内修改头像和昵称，请在官方 App 内修改"))
+            ToastCenter.shared.show(String(localized: "当前平台不支持在 tin一下 内修改头像和昵称，请在官方 App 内修改"))
             return
         }
         guard let profile = account.profile else { return }
@@ -378,7 +378,7 @@ struct LibraryView: View {
         #else
         if account.provider.supports(.profileUpdate) { return nil }
         #endif
-        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 Heartbeat 内修改头像和昵称，请在官方 App 内修改")) }
+        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 tin一下 内修改头像和昵称，请在官方 App 内修改")) }
     }
 
     #if os(iOS)

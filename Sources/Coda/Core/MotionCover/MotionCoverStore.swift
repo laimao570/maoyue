@@ -43,6 +43,16 @@ final class MotionCoverStore {
 
     private static func index(in directory: URL) -> URL { directory.appendingPathComponent("index.json") }
 
+    /// Identity for dynamic-cover purposes, never nil: album key when
+    /// known, otherwise artist/title/track id (singles, some platforms).
+    /// A nil album key must not skip spatial/MV/lock-screen layers.
+    nonisolated static func coverKey(_ track: Track) -> String {
+        if let album = albumKey(track) { return album }
+        let artist = MotionCoverMatcher.normalized(track.artists.first?.name ?? "")
+        let title = MotionCoverMatcher.normalized(track.name)
+        return "track|\(artist)|\(title)|\(track.id)"
+    }
+
     /// One key for every song of an album; nil when the album is unknown.
     nonisolated static func albumKey(_ track: Track) -> String? {
         let album = MotionCoverMatcher.normalized(track.album.name)

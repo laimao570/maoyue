@@ -13,47 +13,61 @@ final class DynamicCoverModel: ObservableObject {
 
     @Published private(set) var content: Content?
     private var albumKey: String?
-    private static var spatialCache: [String: SpatialCoverLayers] = [:]
+    /// Whether the motion-artwork lookup already finished for `albumKey`,
+    /// so re-runs (cover arriving late) don't search again — but a spatial
+    /// scene shown meanwhile can still be upgraded when motion is found.
+    private var motionResolved = false
+
+    /// Identity for the dynamic layer. Falls back to artist/title/track id
+    /// when the album or artist name is missing (singles, some platforms):
+    /// a nil album key must not skip spatial/MV entirely.
+    static func coverKey(_ track: Track) -> String { MotionCoverStore.coverKey(track) }
 
     func load(track: Track?, cover: UIImage?,
               motionEnabled: Bool, mvEnabled: Bool, spatialEnabled: Bool) async {
-        guard let track, let key = MotionCoverStore.albumKey(track) else {
+        guard let track else {
             albumKey = nil
             content = nil
+            motionResolved = false
             return
         }
-        if key == albumKey, content != nil { return }
-        albumKey = key
-        content = nil
+        let key = Self.coverKey(track)
+        if key != albumKey {
+            albumKey = key
+            content = nil
+            motionResolved = false
+        }
+        if motionEnabled, let cached = MotionCoverStore.shared.cached(for: track) {
+            motionResolved = true
+            content = .motion(cached)
+            return
+        }
+        if content != nil, motionResolved || !motionEnabled { return }
 
-        if motionEnabled {
-            if let cached = MotionCoverStore.shared.cached(for: track) {
-                guard albumKey == key else { return }
-                content = .motion(cached)
-                return
+        // Show the spatial scene right away instead of leaving the still
+        // cover up for the whole motion-artwork network lookup; if real
+        // motion artwork turns up below, it replaces the spatial scene.
+        if spatialEnabled, let cover, content == nil {
+            // Shared with the lock-screen sweep render: one segmentation
+            // per album, neither side redoes or cancels the other's.
+            if let layers = await SpatialCoverEngine.layers(forKey: key, cover: cover) {
+                guard !Task.isCancelled, albumKey == key else { return }
+                if content == nil { content = .spatial(layers) }
             }
+        }
+
+        if motionEnabled, !motionResolved {
             // Skipping through songs should not search for each of them.
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
-            if let url = await MotionCoverStore.shared.video(for: track) {
-                guard !Task.isCancelled, albumKey == key else { return }
+            let url = await MotionCoverStore.shared.video(for: track)
+            guard !Task.isCancelled, albumKey == key else { return }
+            motionResolved = true
+            if let url {
                 content = .motion(url)
                 return
             }
         }
-
-        if spatialEnabled, let cover {
-            if let layers = Self.spatialCache[key] {
-                guard albumKey == key else { return }
-                content = .spatial(layers)
-                return
-            }
-            if let layers = await SpatialCoverEngine.layers(from: cover) {
-                Self.spatialCache[key] = layers
-                guard !Task.isCancelled, albumKey == key else { return }
-                content = .spatial(layers)
-                return
-            }
-        }
+        if content != nil { return }
 
         if mvEnabled {
             if let cached = MVCoverStore.shared.cached(for: track) {
@@ -61,7 +75,7 @@ final class DynamicCoverModel: ObservableObject {
                 content = .motion(cached)
                 return
             }
-            if !motionEnabled {
+            if !motionEnabled, !spatialEnabled {
                 do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
             }
             if let url = await MVCoverStore.shared.video(for: track) {
@@ -110,9 +124,10 @@ struct DynamicCoverArtworkView: View {
     }
 
     private var taskKey: String {
-        let album = track.map { MotionCoverStore.albumKey($0) ?? "" } ?? ""
-        let coverID = cover.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
-        return "\(album)|\(coverID)|\(motionEnabled)|\(mvEnabled)|\(spatialEnabled)"
+        // Cover presence, not object identity: a re-decoded cover image for
+        // the same song must not cancel and restart the whole load.
+        let album = track.map { DynamicCoverModel.coverKey($0) } ?? ""
+        return "\(album)|\(cover != nil)|\(motionEnabled)|\(mvEnabled)|\(spatialEnabled)"
     }
 }
 #endif

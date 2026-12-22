@@ -27,6 +27,50 @@ enum SpatialCoverEngine {
     /// Cover pixels beyond this are wasted on segmentation and rendering.
     static let maximumCoverSide: CGFloat = 1024
 
+    /// Segmented layers shared between the player and the lock-screen
+    /// sweep render, keyed by cover key, so neither re-segments (or
+    /// cancels the other's work) for the same album.
+    private static let layersCacheLock = NSLock()
+    private static var layersCache: [String: SpatialCoverLayers] = [:]
+
+    static func cachedLayers(forKey key: String) -> SpatialCoverLayers? {
+        layersCacheLock.lock(); defer { layersCacheLock.unlock() }
+        return layersCache[key]
+    }
+
+    static func storeLayers(_ layers: SpatialCoverLayers, forKey key: String) {
+        layersCacheLock.lock(); defer { layersCacheLock.unlock() }
+        if layersCache.count > 24 { layersCache.removeAll() }
+        layersCache[key] = layers
+    }
+
+    /// Layers for a cover, from the shared cache when possible.
+    static func layers(forKey key: String, cover: UIImage) async -> SpatialCoverLayers? {
+        if let cached = cachedLayers(forKey: key) { return cached }
+        guard let layers = await layers(from: cover) else { return nil }
+        storeLayers(layers, forKey: key)
+        return layers
+    }
+
+    /// Last-resort layers when segmentation finds no subject (graphic or
+    /// text covers): the whole cover in front of its own blurred copy.
+    /// The sweep still reads as depth and, crucially, the lock screen
+    /// always gets a valid animated video instead of nothing.
+    static func fallbackLayers(from cover: UIImage) -> SpatialCoverLayers {
+        let prepared = downscaled(cover)
+        var background = prepared
+        if let cgImage = prepared.cgImage {
+            let source = CIImage(cgImage: cgImage)
+            let blurred = source.clampedToExtent()
+                .applyingGaussianBlur(sigma: 24)
+                .cropped(to: source.extent)
+            if let blurredCG = ciContext.createCGImage(blurred, from: source.extent) {
+                background = UIImage(cgImage: blurredCG)
+            }
+        }
+        return SpatialCoverLayers(foreground: prepared, background: background)
+    }
+
     // MARK: - Layers
 
     /// Segments the cover's foreground subject. Nil when there is no clear
@@ -90,30 +134,46 @@ enum SpatialCoverEngine {
     // MARK: - Lock-screen sweep videos
 
     /// Renders (or reuses) the gentle sweep loops for one album: a 3:4 cut
-    /// for the phone lock screen and a 1:1 cut. Nil when segmentation or
-    /// rendering fails.
-    static func sweepVideos(for track: Track, cover: UIImage) async -> (tall: URL, square: URL)? {
-        guard let key = MotionCoverStore.albumKey(track) else { return nil }
+    /// for the phone lock screen and a 1:1 cut. Segmentation failure falls
+    /// back to whole-cover layers, and each cut is rendered independently,
+    /// so this only returns nil when rendering itself fails — the caller
+    /// then drops to the MV layer. Files are H.264, 720x960 / 720x720,
+    /// 8 seconds, in the app sandbox.
+    static func sweepVideos(for track: Track, cover: UIImage) async -> (tall: URL?, square: URL?)? {
+        let key = MotionCoverStore.coverKey(track)
         let directory = CodaPaths.spatialCovers
         let stem = "spatial-\(stableHash(key))"
         let tall = directory.appendingPathComponent("\(stem)-3x4.mp4")
         let square = directory.appendingPathComponent("\(stem)-1x1.mp4")
-        if FileManager.default.fileExists(atPath: tall.path),
-           FileManager.default.fileExists(atPath: square.path) {
-            return (tall, square)
+        func usable(_ url: URL) -> Bool {
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+            return size > 10_000
         }
-        guard let layers = await layers(from: cover) else { return nil }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try await renderSweep(layers: layers, size: CGSize(width: 720, height: 960), to: tall)
-            try await renderSweep(layers: layers, size: CGSize(width: 720, height: 720), to: square)
-            return (tall, square)
-        } catch {
-            log.warning("空间场景渲染失败：\(String(describing: error), privacy: .public)")
-            try? FileManager.default.removeItem(at: tall)
-            try? FileManager.default.removeItem(at: square)
-            return nil
+        if usable(tall), usable(square) { return (tall, square) }
+        let layers = await layers(forKey: key, cover: cover) ?? fallbackLayers(from: cover)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var tallURL: URL? = usable(tall) ? tall : nil
+        var squareURL: URL? = usable(square) ? square : nil
+        if tallURL == nil {
+            do {
+                try await renderSweep(layers: layers, size: CGSize(width: 720, height: 960), to: tall)
+                if usable(tall) { tallURL = tall }
+            } catch {
+                log.warning("空间场景 3:4 渲染失败：\(String(describing: error), privacy: .public)")
+                try? FileManager.default.removeItem(at: tall)
+            }
         }
+        if squareURL == nil {
+            do {
+                try await renderSweep(layers: layers, size: CGSize(width: 720, height: 720), to: square)
+                if usable(square) { squareURL = square }
+            } catch {
+                log.warning("空间场景 1:1 渲染失败：\(String(describing: error), privacy: .public)")
+                try? FileManager.default.removeItem(at: square)
+            }
+        }
+        guard tallURL != nil || squareURL != nil else { return nil }
+        return (tallURL, squareURL)
     }
 
     private static func stableHash(_ text: String) -> String {

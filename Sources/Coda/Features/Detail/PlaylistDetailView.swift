@@ -242,7 +242,7 @@ struct PlaylistDetailView: View {
         #else
         if account.provider.supportsPlaylistCoverUpdate { return nil }
         #endif
-        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 Heartbeat 内更换封面，请在官方 App 内修改")) }
+        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 tin一下 内更换封面，请在官方 App 内修改")) }
     }
 
     #if os(iOS)

@@ -23,7 +23,7 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>听歌识曲需要使用麦克风，收听周围正在播放的音乐来识别它。</string>
     <!-- Expose the app's Documents folder in the Files app (On My iPhone ▸
-         Heartbeat) so a downloaded update IPA is findable and can be imported into
+         tin一下) so a downloaded update IPA is findable and can be imported into
          a signing tool. (#73, #50) -->
     <key>UIFileSharingEnabled</key>
     <true/>
