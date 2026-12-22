@@ -167,8 +167,10 @@ struct NeteaseLoginSheet: View {
                         .font(Theme.Typography.body)
                         .foregroundStyle(.secondary)
                     TextField("手机号", text: $phone)
+                        #if os(iOS)
                         .keyboardType(.numberPad)
                         .textContentType(.telephoneNumber)
+                        #endif
                         .textFieldStyle(.plain)
                         .disabled(phoneBusy)
                 }
@@ -178,8 +180,10 @@ struct NeteaseLoginSheet: View {
 
                 HStack(spacing: Theme.Spacing.small) {
                     TextField("短信验证码", text: $captcha)
+                        #if os(iOS)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
+                        #endif
                         .textFieldStyle(.plain)
                         .disabled(phoneBusy)
                         .padding(.horizontal, Theme.Spacing.control)
