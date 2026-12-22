@@ -347,7 +347,7 @@ final class NowPlayingManager {
             }
             let first = await group.next() ?? nil
             group.cancelAll()
-            return first
+            return first ?? nil
         }
     }
 
