@@ -1,0 +1,3379 @@
+#if os(iOS)
+import Combine
+import AVFoundation
+import Foundation
+import UIKit
+
+enum RepeatMode: String, CaseIterable {
+    case off, all, one
+
+    var next: RepeatMode {
+        switch self {
+        case .off: return .all
+        case .all: return .one
+        case .one: return .off
+        }
+    }
+}
+
+/// Where playback started from — listed under "Recently Played" in the Dock
+/// menu, where picking one reloads it and starts playing again.
+///
+/// This is deliberately separate from `PlaySource`: heartbeat mode plays out
+/// of the liked-songs playlist for scrobbling purposes, but as a *place* it is
+/// its own thing, and the recents page has no source at all.
+struct PlayContext: Codable, Hashable {
+    enum Kind: String, Codable {
+        /// Reloaded by id.
+        case playlist, album, artist
+        /// Fixed per-account entry points, each reloaded from its own API.
+        case daily, cloud, recents, heartbeat, fm
+    }
+
+    let kind: Kind
+    /// Zero for the fixed entry points, which have no id of their own.
+    let id: Int
+    let name: String
+
+    static func playlist(id: Int, name: String) -> PlayContext {
+        .init(kind: .playlist, id: id, name: name)
+    }
+
+    static func album(id: Int, name: String) -> PlayContext {
+        .init(kind: .album, id: id, name: name)
+    }
+
+    static func artist(id: Int, name: String) -> PlayContext {
+        .init(kind: .artist, id: id, name: name)
+    }
+
+    static var daily: PlayContext { .init(kind: .daily, id: 0, name: String(localized: "每日推荐")) }
+    static var cloud: PlayContext { .init(kind: .cloud, id: 0, name: String(localized: "音乐云盘")) }
+    static var recents: PlayContext { .init(kind: .recents, id: 0, name: String(localized: "最近播放")) }
+    static var heartbeat: PlayContext { .init(kind: .heartbeat, id: 0, name: String(localized: "心动模式")) }
+    static var fm: PlayContext { .init(kind: .fm, id: 0, name: String(localized: "私人漫游")) }
+
+    /// Identity is the place, not its current title — a renamed playlist is
+    /// still the same entry in the recents list.
+    static func == (lhs: PlayContext, rhs: PlayContext) -> Bool {
+        lhs.kind == rhs.kind && lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(kind)
+        hasher.combine(id)
+    }
+}
+
+enum RightPanel {
+    case lyrics, queue
+}
+
+/// The playback engine: queue, shuffle/repeat, personal FM, URL resolution,
+/// lyrics and playback history, backed by the iOS streaming deck.
+/// High-frequency playback position, isolated so per-tick updates only
+/// re-render the scrubbers/lyrics that observe it — not every view holding
+/// the PlayerService.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var progress: TimeInterval = 0
+}
+
+@MainActor
+final class PlayerService: ObservableObject {
+    static let shared = PlayerService()
+
+    // MARK: - Observable state
+
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var shuffledQueue: [Track] = []
+    @Published private(set) var playNextList: [Track] = []
+    @Published private(set) var currentIndex = -1
+    @Published private(set) var currentTrack: Track? {
+        didSet {
+            guard currentTrack?.id != oldValue?.id else { return }
+            lyricsTimingSteps = currentTrack.map {
+                UserDefaults.standard.integer(forKey: "lyrics.timing.\($0.id)")
+            } ?? 0
+        }
+    }
+    /// Positive values display lyrics earlier; integer tenths avoid rounding drift.
+    @Published private(set) var lyricsTimingSteps = 0 {
+        didSet {
+            updateLyricsCursor(at: livePlaybackTime)
+            lyricsCursor.seekRevision &+= 1
+        }
+    }
+    var lyricsTimeOffset: TimeInterval { Double(lyricsTimingSteps) / 10 }
+
+    func adjustLyricsTiming(by steps: Int) {
+        setLyricsTiming(steps: lyricsTimingSteps + steps)
+    }
+
+    func setLyricsTiming(steps: Int) {
+        guard let track = currentTrack else { return }
+        lyricsTimingSteps = steps
+        scheduleLyricsResync()
+        let key = "lyrics.timing.\(track.id)"
+        if steps == 0 { UserDefaults.standard.removeObject(forKey: key) }
+        else { UserDefaults.standard.set(steps, forKey: key) }
+    }
+    private var playbackAccountID: Int?
+    @Published private(set) var source: PlaySource = .none
+    private let qishuiContinuation = QishuiQueueContinuation()
+    private var qishuiFeedDrained = false
+    @Published private var isLoadingQishuiFeed = false
+    @Published private(set) var pendingQishuiScene: QishuiListeningScene?
+    @Published private var fmLoadID: UUID?
+
+    var showsPlaybackLoading: Bool {
+        isLoadingQishuiFeed || fmLoadID != nil
+            || (isPlaying && (trackResolution?.generation == resolveGeneration || isBuffering))
+    }
+    @Published private var trackResolution: (generation: Int, task: Task<Void, Never>)?
+    private var qishuiPrefetch: (trackID: String, quality: AudioQuality, task: Task<Void, Never>)?
+    @Published private(set) var isPlaying = false {
+        didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting() }
+    }
+    @Published private(set) var isBuffering = false {
+        didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting() }
+    }
+    @Published private(set) var duration: TimeInterval = 0
+    typealias AudioQualityBadgeState = PlaybackState.AudioQualityBadge
+    /// Keep the last resolved badge while the next stream is being resolved.
+    @Published private(set) var audioQualityBadgeState: AudioQualityBadgeState?
+    @Published private(set) var servedQishuiQualityOption: AudioQualityOption?
+    @Published private(set) var servedQuality: String? {
+        didSet {
+            // A third-party stream keeps its "external source" badge; the
+            // badge reads the served tier alongside it.
+            if let servedQuality, !servedQuality.isEmpty, unblockSource == nil {
+                audioQualityBadgeState = .quality(servedQuality)
+            }
+        }
+    }
+    @Published private(set) var isSwitchingAudioQuality = false
+    /// Smart/fixed AutoMix handover progress (0→1) for the "混音中" pill
+    /// (MeloX's `autoMixTransitionProgress`): set from the tick that
+    /// drives the fade — smart from `Crossfade.smartProgress`, fixed
+    /// from the fade `t` — and cleared when the handover reaches 1 or
+    /// is cancelled. Non-nil means a handover is running. The pill
+    /// hides on progress ≥ 1, not on `crossfade == nil`: a natural
+    /// fixed fade (and a smart fade whose swap raced the song's end)
+    /// keeps the crossfade armed past progress 1 while the outgoing
+    /// song's muted tail finishes, and MeloX's pill is already gone
+    /// at 1 — clearing only in `completeCrossfade` would leave the
+    /// pill stuck at 100% until the tail ends.
+    @Published private(set) var autoMixTransitionProgress: Double?
+    /// The song the handover is switching to, for the pill's
+    /// accessibility value (MeloX's `autoMixIncomingSongName`).
+    @Published private(set) var autoMixIncomingSongName: String?
+    /// Whether a handover is running (MeloX's `isAutoMixTransitioning`).
+    var isAutoMixTransitioning: Bool { autoMixTransitionProgress != nil }
+    private var isReplacingQualityStream = false
+    /// The quality title of the third-party stream, with its bitrate.
+    @Published private(set) var externalQualityTitle: String?
+    /// Bits per second the third-party source reported, kept with its cached copy.
+    private var externalBitrate: Int?
+    @Published private(set) var unblockSource: String? {
+        didSet {
+            if unblockSource == nil { externalQualityTitle = nil; externalBitrate = nil }
+            if unblockSource != nil {
+                audioQualityBadgeState = .externalSource
+            } else if oldValue != nil, let servedQuality, !servedQuality.isEmpty {
+                audioQualityBadgeState = .quality(servedQuality)
+            }
+        }
+    }
+    @Published private(set) var isTrial = false
+    let clock = PlaybackClock()
+    let lyricsCursor = LyricsCursor()
+    let sleepTimer = SleepTimer()
+    /// Passthrough to the clock so existing `progress` reads/writes keep working.
+    var progress: TimeInterval {
+        get { clock.progress }
+        set { clock.progress = newValue }
+    }
+    @Published var repeatMode: RepeatMode = .off {
+        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
+    }
+
+    @Published private(set) var shuffleEnabled = false
+    @Published var volume: Float = 1 {
+        didSet {
+            engine.volume = volume
+            UserDefaults.standard.set(volume, forKey: "player.volume")
+        }
+    }
+
+    /// Live volume update while a slider is being dragged: moves the audio
+    /// gain immediately without publishing, so the player page (and lyrics
+    /// page) is not re-evaluated on every drag tick. Callers commit the
+    /// final value to `volume` on drag end, which publishes once and
+    /// persists it.
+    func setVolumeLive(_ value: Float) {
+        engine.volume = min(max(value, 0), 1)
+    }
+
+    @Published private(set) var isFMMode = false
+    /// The QQ listening mode FM is playing; nil is the regular FM feed.
+    @Published private(set) var qqFMSceneID: String?
+    @Published private(set) var fmUpcoming: [Track] = []
+    /// Where playback was most recently started from, newest first —
+    /// surfaced as "Recently Played" in the Dock menu.
+    @Published private(set) var recentContexts: [PlayContext] = []
+    @Published private(set) var lyrics: ParsedLyrics? {
+        didSet {
+            updateLyricsCursor(at: livePlaybackTime)
+        }
+    }
+    private var lyricsSettingsObservation: AnyCancellable?
+    private var mixWithOtherAppsObservation: AnyCancellable?
+    @Published private(set) var lyricsLoadFailed = false
+    @Published private(set) var lyricsSource: LyricsSource = .automatic
+    @Published private(set) var resolvedLyricsSource: LyricsSource?
+    @Published private(set) var lyricsSourceLoading = false
+    private var lyricsRequestID = UUID()
+    @Published var activePanel: RightPanel?
+    @Published var showNowPlaying = false
+
+    /// The list the player is walking through (shuffled or ordered).
+    var activeQueue: [Track] { shuffleEnabled ? shuffledQueue : queue }
+
+    var upcomingTracks: [Track] {
+        guard !activeQueue.isEmpty, currentIndex >= 0 else { return playNextList }
+        let rest = activeQueue.suffix(from: min(currentIndex + 1, activeQueue.count))
+        return playNextList + Array(rest.prefix(200))
+    }
+
+    var hasCurrentTrack: Bool { currentTrack != nil }
+
+    // MARK: - Engine
+
+    /// The deck that is currently playing. A `var` (not `let`) because the
+    /// AutoMix crossfade swaps in the preloaded deck at the seam.
+    private var engine = AudioPlaybackDeck()
+    private var lastPlaybackCheckpoint = ContinuousClock.now
+
+    /// AutoMix fixed-crossfade state. Nil when no crossfade is armed. See the
+    /// "AutoMix crossfade" section below for the lifecycle.
+    private struct Crossfade {
+        enum Phase { case arming, ready, fading }
+        /// The preloaded deck, already playing the next song muted.
+        let deck: AudioPlaybackDeck
+        let track: Track
+        let step: PlaybackAdvancePlan.Next
+        let installationID: UUID
+        let generation: Int
+        let servedQuality: String?
+        let durationMS: Int?
+        let remoteURL: URL?
+        let cacheLease: UUID?
+        let external: ResolvedAudioSource?
+        let unblockDisplayName: String?
+        let externalQualityTitle: String?
+        let bitrate: Int?
+        let qishuiOption: AudioQualityOption?
+        let fadeDuration: TimeInterval
+        let fadeCurve: AutoMixFadeCurve
+        var phase: Phase
+        /// The smart-mix plan this crossfade executes, nil for a fixed
+        /// crossfade. Carries the splice points (outgoingStartTime /
+        /// incomingStartTime), the tempo ramps and the fade curve; the
+        /// tick drives the fade with AutoMixTempoEnvelope /
+        /// AutoMixFadeEnvelope / AutoMixEqualizerEnvelope when it is set,
+        /// and with the fixed t-math otherwise.
+        let plan: AutoMixTransitionPlan?
+        /// Outgoing / incoming media positions when a smart fade started;
+        /// the envelope progress is computed from the decks' actual media
+        /// times against these anchors (MeloX's method), so pause/buffer
+        /// does not advance the fade. Nil until a smart fade starts.
+        var outgoingStartPosition: TimeInterval?
+        var incomingStartPosition: TimeInterval?
+        /// Monotonic envelope progress for a smart fade (never goes
+        /// backwards when a deck's position jitters).
+        var smartProgress: Double
+        /// A user-initiated skip: the fade is anchored to the outgoing
+        /// deck's position when the fade started, not to the outgoing
+        /// song's end (which may be minutes away). False for the natural
+        /// end-of-song fade.
+        var isManual: Bool
+        /// Outgoing position when a manual fade started; nil until it starts.
+        var manualFadeStart: TimeInterval?
+    }
+    private var crossfade: Crossfade?
+
+    /// An arm is in flight: one `armCrossfade` task is resolving + loading
+    /// the next song. The 20ms tick must not spawn another one while it
+    /// runs, or every tick in the 10s arm window would preload the same
+    /// song again (duplicate API calls, duplicate buffering).
+    private var crossfadeArming = false
+
+    /// A manual skip is waiting on its crossfade arm: if the arm fails, the
+    /// 20ms tick falls back to the hard cut the user asked for, so a tap on
+    /// next/previous never swallows the skip. Manual skips no longer arm
+    /// (next()/previous() hard-cut directly), so nothing sets this anymore
+    /// and the tick branches that read it are inert.
+    private enum ManualSkipDirection { case next, previous }
+    private var manualSkipPending: ManualSkipDirection?
+
+    /// A tap on next/previous landed while a natural arm was already in
+    /// flight: the arm's deck is for the same next song, so the fade starts
+    /// as soon as it is ready instead of waiting for the song's end.
+    /// Only beginManualCrossfade set this, and that function is gone, so
+    /// the reads are inert.
+    private var manualCrossfadeRequested = false
+
+    /// Smart-mix planning: the coordinator analyzes + plans (MeloX's
+    /// engine role) and hands the plan to the player through
+    /// onTransitionPlanned; the player executes it through its existing
+    /// crossfade machinery (smartCrossfadeTick), not through MeloX's deck
+    /// controller — see that file's header note for why.
+    private let autoMixCoordinator = AutoMixPlaybackCoordinator()
+
+    /// On-demand whole-song downloads for smart-mix analysis (MeloX's
+    /// staging, ported to the delegate): at most 3 staged files, in tmp,
+    /// cleared when AutoMix is turned off.
+    private let autoMixAnalysisDownloader = AutoMixAnalysisDownloader()
+
+    /// A plan the coordinator delivered for the current pair, waiting for
+    /// its arm window. One-shot: cleared on arm, on pair change, or on
+    /// any crossfade cancellation.
+    private var pendingSmartPlan: (context: PreparedAutoMixContext, plan: AutoMixTransitionPlan)?
+
+    /// The pair that already spent its one smart-arm retry (see
+    /// armCrossfade's defer). Only read for the pair it names, so a
+    /// new pair is unaffected and it never needs clearing.
+    private var smartArmRetryUsedFor: (outgoing: Int, incoming: Int)?
+
+    /// Live playback position straight from the player, for smooth per-frame
+    /// karaoke highlighting (the published `progress` is intentionally coarse).
+    var livePlaybackTime: TimeInterval {
+        if let pendingSeek, engine.itemID == pendingSeek.itemID { return pendingSeek.target }
+        return engine.currentPlaybackTime ?? progress
+    }
+    private var pendingSeek: (target: TimeInterval, itemID: UUID)?
+    private var seekCompletion: (@MainActor () -> Void)?
+    private var clockSampling: Task<Void, Never>?
+    private var lyricsResync: Task<Void, Never>?
+    private var streamCache: StreamingAudioCacheWriter?
+    private var audioCacheLease: UUID?
+    private var engineInstallationID = UUID()
+    private var resolveGeneration = 0
+    private var lyricsLoad: (trackID: Int, generation: Int, requestID: UUID, task: Task<Void, Never>)?
+    private var consecutiveFailures = 0
+    private var attemptedUnblockSources: Set<AudioSourceID> = []
+    @Published private(set) var currentUnblockSourceID: AudioSourceID?
+    /// The resolve generation that already spent its one reload after a
+    /// failed item, so a reload that fails too gives up instead of looping.
+    private var itemRetryGeneration: Int?
+    /// Set when a failure skips to the next song, so that skip keeps counting
+    /// toward the stop after five in a row instead of resetting it.
+    private var advancingAfterFailure = false
+    private var scrobbled = false
+    private var reportingBitrate: Int?
+    private let historyReporter = PlaybackHistoryReporter()
+    private let kugouReporter = KugouPlaybackReporter()
+    private let cloudHistoryReporter = CloudHistoryReporter()
+    private var historySession: PlaybackHistoryReporter.Session?
+
+    // MARK: - Offline playback (downloads)
+
+    /// The song that could not play because it is not on this device.
+    @Published var offlineIssue: OfflinePlaybackIssue?
+    /// Held while the player item reads a downloaded file, so the download
+    /// cannot be deleted from under it.
+    private var offlinePlaybackLease: OfflinePlaybackLease?
+    private var offlineScan: Task<Void, Never>?
+    private var offlineScanID = UUID()
+    private var networkState = DownloadNetworkState.unknown
+    private var networkObservation: AnyCancellable?
+    private var equalizerObservation: AnyCancellable?
+    private var autoMixObservation: AnyCancellable?
+    private var offlineActivatedScope: String?
+    /// Set by an automatic advance and consumed by `startPlaying`: a song that
+    /// turns out to be missing offline is skipped rather than reported.
+    private var pendingAutoAdvance = false
+    private var currentWasAdvanced = false
+
+    // MARK: - Queue prefetch (song cache)
+
+    /// Fills the cache with the next few songs while the network is free.
+    private let queuePrefetcher = QueuePrefetcher()
+    private var prefetchObservations: Set<AnyCancellable> = []
+    private var prefetchUpdateScheduled = false
+
+    private enum ResolvedURLLoadResult {
+        case loaded
+        case superseded
+    }
+
+    private init() {
+        sleepTimer.onDeadlineReached = { [weak self] in
+            self?.pause()
+        }
+        // The iPad uses the system volume control; avoid a second persisted
+        // gain underneath it. Other layouts retain their in-app volume control.
+        volume = UIDevice.current.userInterfaceIdiom == .pad
+            ? 1 : (UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8)
+        engine.volume = volume
+        engine.setEqualizerConfiguration(SettingsManager.shared.equalizer.configuration)
+        repeatMode = UserDefaults.standard.string(forKey: "player.repeat")
+            .flatMap(RepeatMode.init) ?? .off
+
+        #if os(iOS)
+        do {
+            try setSessionCategory(mixing: SettingsManager.shared.allowMixWithOtherApps)
+            sessionMixesWithOthers = SettingsManager.shared.allowMixWithOtherApps
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            print("Failed to activate audio session: \(error)")
+        }
+
+        // Resume after interruptions (phone calls, WeChat voice messages, …).
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(), queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                self?.handleAudioInterruption(note)
+            }
+        }
+        // Pause when the output route disappears (headphones unplugged).
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.kugouReporter.finish(position: self.engine.currentPlaybackTime ?? self.progress, completed: false)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(), queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
+                      reason == .oldDeviceUnavailable, self.isPlaying else { return }
+                self.pause()
+            }
+        }
+        #endif
+
+        clockSampling = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
+                self?.samplePlaybackClock()
+            }
+        }
+
+        lyricsSettingsObservation = SettingsManager.shared.$verbatimLyrics
+            .removeDuplicates().dropFirst().sink { [weak self] enabled in
+                guard let self else { return }
+                // This switch changes presentation and lead time, not
+                // the authored source timeline. @Published delivers before
+                // the setting is stored, so use its incoming value explicitly.
+                self.updateLyricsCursor(at: self.livePlaybackTime, wordByWord: enabled)
+                self.lyricsCursor.seekRevision &+= 1
+            }
+
+        // The mix switch applies live. @Published delivers before the
+        // setting is stored, and under rapid toggling several blocks
+        // queue up — so each block reads the CURRENT value when it runs
+        // instead of replaying the value captured when the sink fired.
+        // That way every queued block converges on the latest switch
+        // position, and the guard inside applyMixSetting coalesces
+        // redundant applies. Deferred one runloop turn so didSet has
+        // persisted the value before AudioPlayer.resume() re-reads it
+        // from UserDefaults; applying synchronously let the resume
+        // overwrite the new category with the stale one.
+        mixWithOtherAppsObservation = SettingsManager.shared.$allowMixWithOtherApps
+            .removeDuplicates().dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.applyMixSetting(mixing: SettingsManager.shared.allowMixWithOtherApps)
+                }
+            }
+
+        NowPlayingManager.shared.attach(to: self)
+        offlineActivatedScope = AccountStore.shared.offlineScope
+        networkObservation = DownloadManager.shared.$network.removeDuplicates().sink { [weak self] network in
+            self?.networkState = network
+            // The network tier picker reads this: Wi-Fi tier on Wi-Fi, the
+            // cellular tier on a metered connection.
+            SettingsManager.shared.isCellularData = network.expensive
+            self?.handleNetworkTypeChange(network)
+        }
+        // The equalizer curve applies live: dragging a band changes the sound
+        // of the song that is already playing. objectWillChange fires before
+        // the mutation lands, so the apply hops a turn to read the new curve.
+        equalizerObservation = SettingsManager.shared.equalizer.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.engine.setEqualizerConfiguration(SettingsManager.shared.equalizer.configuration)
+            }
+        }
+        // Turning AutoMix off mid-fade stops the crossfade; the current song
+        // just plays out and advances normally.
+        autoMixObservation = SettingsManager.shared.autoMix.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !SettingsManager.shared.autoMix.isEnabled else { return }
+                self.cancelCrossfade()
+                await self.autoMixAnalysisDownloader.clear()
+            }
+        }
+        // Smart-mix planning: the coordinator hands each plan to the
+        // player once per pair; the player arms its spare deck from it
+        // in smartCrossfadeTick.
+        autoMixCoordinator.delegate = self
+        autoMixCoordinator.onTransitionPlanned = { [weak self] context, plan in
+            self?.pendingSmartPlan = (context, plan)
+        }
+        observePrefetchInputs()
+        // The cache keeps its default limit until something writes to it, and
+        // trims to that on every release; a cache-only session must not lose
+        // songs on the way.
+        if SettingsManager.shared.enableAudioCache {
+            Task { try? await AudioCache.shared.enforce(maximumSizeMB: await SettingsManager.shared.effectiveAudioCacheSizeMB()) }
+        }
+        restoreState()
+        // Restoring a paused session does not call startPlaying. Its lyrics
+        // still need to load before the player is opened for the first time.
+        Task { await loadCurrentLyricsIfNeeded() }
+    }
+
+    /// Set while the user drags the seek bar so the time observer doesn't fight the thumb.
+    var isScrubbing = false
+
+    #if os(iOS)
+    private var wasPlayingBeforeInterruption = false
+    /// The mix state the audio session is actually running with. The
+    /// switch and the session can drift apart when a category change
+    /// fails, so the toggle is reconciled against this, not the
+    /// other way round.
+    private var sessionMixesWithOthers = SettingsManager.shared.allowMixWithOtherApps
+
+    /// Configures the audio session for the mix switch. The session
+    /// does not allow the long-form policy together with `mixWithOthers`,
+    /// so mixing uses the default policy and only the non-mixing case
+    /// keeps long-form (AirPlay 2 routing).
+    private func setSessionCategory(mixing: Bool) throws {
+        try AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default,
+            policy: mixing ? .default : .longFormAudio,
+            options: mixing ? .mixWithOthers : [])
+    }
+
+    /// Re-applies the playback audio session (same category as launch, then
+    /// active). Used by song recognition, which borrows the session for
+    /// recording (.record / .playAndRecord) and must hand it back in
+    /// playback shape — the session is otherwise only configured at launch,
+    /// so leaving it in .record would break the next play.
+    func reactivatePlaybackSession() {
+        do {
+            try setSessionCategory(mixing: sessionMixesWithOthers)
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            print("Failed to reactivate audio session: \(error)")
+        }
+    }
+
+    /// Applies a changed mix switch. Changing the policy can reroute the
+    /// output, so a playing engine is paused first and resumed after the
+    /// category is set; a paused player only changes the category, and
+    /// the next playback starts under it. On failure the switch is put
+    /// back to what the session really is.
+    private func applyMixSetting(mixing: Bool) {
+        guard mixing != sessionMixesWithOthers else { return }
+        let wasPlaying = isPlaying
+        if wasPlaying { engine.pause() }
+        do {
+            try setSessionCategory(mixing: mixing)
+            sessionMixesWithOthers = mixing
+        } catch {
+            SettingsManager.shared.allowMixWithOtherApps = sessionMixesWithOthers
+            ToastCenter.shared.show("切换同时播放失败，请稍后重试")
+        }
+        guard wasPlaying else { return }
+        engine.play()
+        isPlaying = engine.state == .playing || engine.state == .loading
+        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+    }
+
+    private func handleAudioInterruption(_ note: Notification) {
+        guard let typeValue = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying {
+                // Freeze decoding too, so resume can restart the hardware after
+                // the system releases our audio session.
+                engine.pause()
+                isPlaying = false
+                NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+                persistState()
+            }
+            // No resume here: resuming after an interruption is the
+            // auto-resume switch's job (.ended below). A .began is a
+            // hard interruption (call / Siri / alarm), and pausing
+            // for it is correct.
+        case .ended:
+            let optionsValue = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+            // Auto-resume is always on (the switch was removed):
+            // after an interruption ends, resume if we were playing.
+            let shouldResume = wasPlayingBeforeInterruption && options.contains(.shouldResume)
+            wasPlayingBeforeInterruption = false
+            guard shouldResume else { return }
+            engine.play()
+            isPlaying = engine.state == .playing || engine.state == .loading
+            NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+        @unknown default:
+            break
+        }
+    }
+
+    #endif
+
+    // MARK: - Entry points
+
+    /// - Parameter context: the place these tracks came from. Supplying it
+    ///   lists that place in the Dock menu's recently played section; callers
+    ///   playing an ad-hoc selection (search results, a single track) omit it.
+    /// Plays `tracks` starting at `track` (or the first track). `startPosition`
+    /// resumes the starting track from that point — used by song recognition,
+    /// which plays a match from where the song was heard.
+    func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
+              context: PlayContext? = nil, startPosition: TimeInterval = 0) {
+        guard !tracks.isEmpty else { return }
+        let provider = MusicProviderContext.shared.current
+        guard tracks.allSatisfy({ ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            return
+        }
+        tracks.forEach { PlatformMusicAPI.shared.restore($0) }
+        if let context { recordRecent(context) }
+        isFMMode = false
+        queue = tracks
+        self.source = source
+        playNextList.removeAll()
+        let startTrack = track ?? tracks[0]
+        if shuffleEnabled {
+            reshuffle(keeping: startTrack)
+            currentIndex = 0
+        } else {
+            currentIndex = tracks.firstIndex(where: { $0.id == startTrack.id }) ?? 0
+        }
+        startPlaying(activeQueue[currentIndex], resumeAt: startPosition)
+        qishuiContinuation.reset()
+    }
+
+    func playQishuiScene(_ scene: QishuiListeningScene) {
+        guard MusicProviderContext.shared.current == .qishui, pendingQishuiScene != scene else { return }
+        pause()
+        let outgoing = currentTrack
+        let played = QishuiPlayedMedia(track: outgoing, position: progress)
+        let state = QishuiMusicAPI.shared.feedState(.scene(scene))
+        pendingQishuiScene = scene
+        isLoadingQishuiFeed = true
+        qishuiContinuation.load(state, excluding: [outgoing].compactMap { $0 },
+                                played: [played].compactMap { $0 }) { [weak self] result in
+            guard let self else { return }
+            self.pendingQishuiScene = nil
+            self.isLoadingQishuiFeed = false
+            switch result {
+            case .success(let batch):
+                guard !batch.tracks.isEmpty else {
+                    ToastCenter.shared.show(String(localized: "此场景暂无推荐歌曲"))
+                    return
+                }
+                self.play(tracks: batch.tracks, source: .qishuiFeed(batch.state, playlistID: nil))
+            case .failure(let error):
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
+    private func cancelQishuiFeedLoad() {
+        qishuiContinuation.cancel()
+        pendingQishuiScene = nil
+        isLoadingQishuiFeed = false
+    }
+
+    func playTrack(_ track: Track) {
+        if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
+            currentIndex = idx
+            startPlaying(track)
+        } else {
+            play(tracks: [track], source: .none)
+        }
+    }
+
+    /// Insert a track right after the current one.
+    func addToPlayNext(_ track: Track, playNow: Bool = false) {
+        playNextList.append(track)
+        if playNow || currentTrack == nil {
+            advanceToNext(userInitiated: true)
+        } else {
+            ToastCenter.shared.show(String(localized: "已添加到下一首播放"))
+        }
+    }
+
+    /// Append several tracks to the play-next queue, in list order.
+    func addToPlayNext(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        playNextList.append(contentsOf: tracks)
+        if currentTrack == nil {
+            advanceToNext(userInitiated: true)
+        } else {
+            ToastCenter.shared.show(String(localized: "已添加 \(tracks.count) 首到下一首播放"))
+        }
+    }
+
+    func togglePlayPause() {
+        if isLoadingQishuiFeed || fmLoadID != nil {
+            pause()
+            return
+        }
+        guard let track = currentTrack else { return }
+        if !isPlaying, qishuiFeedDrained, source.qishuiFeed?.hasMore == true {
+            advanceToNext(userInitiated: true)
+            return
+        }
+        if isPlaying {
+            pause()
+            return
+        } else if !engine.hasCurrentItem {
+            zzTrace("toggle restart resumeAt=\(progress)")
+            // Restored session: re-resolve the source.
+            startPlaying(track, resumeAt: progress)
+            return
+        } else {
+            engine.play()
+            zzTrace("toggle engine.play state=\(engine.state) t=\(String(describing: engine.currentPlaybackTime)) progress=\(progress)")
+            isPlaying = engine.state == .playing || engine.state == .loading
+            if isPlaying { scrobbleStartIfNeeded() }
+        }
+        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+    }
+
+    func pause() {
+        fmLoadID = nil
+        cancelQishuiFeedLoad()
+        if let resolution = trackResolution, resolution.generation == resolveGeneration {
+            resolveGeneration += 1
+            resolution.task.cancel()
+            trackResolution = nil
+            clearEngine()
+            releaseCurrentPlaybackResources()
+        }
+        engine.pause()
+        // Pause the spare deck too, but keep the crossfade: MeloX's
+        // pauseAll() only stops the decks, and the transition resumes
+        // from where it stopped (the tick restarts the spare deck).
+        crossfade?.deck.pause()
+        isPlaying = false
+        AudioSpectrum.shared.reset()
+        NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+        persistState()
+    }
+
+    // Manual skips cut straight to the next/previous song: MeloX's
+    // next()/previous() bypass the auto-mix transition controller
+    // entirely, and the fade only runs when a song ends on its own.
+    func next() {
+        advanceToNext(userInitiated: true)
+    }
+
+    func previous() {
+        hardCutToPrevious()
+    }
+
+    /// A hard cut to the previous queue song, so a tap on previous
+    /// never swallows the skip.
+    private func hardCutToPrevious() {
+        guard let idx = PlaybackAdvancePlan.previousIndex(
+            queueCount: activeQueue.count, currentIndex: currentIndex,
+            isFM: isFMMode, repeatMode: repeatMode) else { return }
+        currentIndex = idx
+        startPlaying(activeQueue[idx])
+    }
+
+    /// Recomputes the current lyric line, publishing only on a change.
+    /// Uses the same media-time basis as karaoke word highlighting.
+    private func updateLyricsCursor(at seconds: TimeInterval, wordByWord: Bool? = nil) {
+        let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics)
+            && lyrics?.lines.contains(where: { $0.words?.isEmpty == false }) == true
+        // Line lyrics lead by 0.2s. Authored word timing uses its original timestamps.
+        lyricsCursor.synchronize(lyrics: lyrics, at: seconds, playing: isPlaying && !isBuffering && pendingSeek == nil,
+            rate: Double(engine.rate), duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
+    }
+
+    /// After a user adjustment (progress, lyrics timing/source, audio quality),
+    /// wait until the engine is actually rendering again, then re-anchor the
+    /// lyrics to its media time. A few follow-up checks catch a stream that
+    /// settles late; they only redraw when the lyric clock has drifted.
+    private func scheduleLyricsResync() {
+        lyricsResync?.cancel()
+        lyricsResync = Task { @MainActor [weak self] in
+            let deadline = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline {
+                guard !Task.isCancelled, let self else { return }
+                if self.pendingSeek == nil, !self.isBuffering, !self.isScrubbing,
+                   self.engine.currentPlaybackTime != nil { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            for (index, delay) in [0, 400, 1200, 3000].enumerated() {
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard !Task.isCancelled, let self else { return }
+                self.resyncLyricsToPlayback(force: index == 0)
+            }
+        }
+    }
+
+    private func resyncLyricsToPlayback(force: Bool) {
+        guard !isScrubbing, pendingSeek == nil, !isBuffering,
+              let seconds = engine.currentPlaybackTime, seconds.isFinite else { return }
+        let drift = abs(lyricsCursor.playbackTime - lyricsTimeOffset - seconds)
+        progress = seconds
+        updateLyricsCursor(at: seconds)
+        if force || drift > 0.12 {
+            zzTrace("lyricsResync t=\(seconds) drift=\(drift) force=\(force)")
+            lyricsCursor.seekRevision &+= 1
+            NowPlayingManager.shared.updateElapsed(seconds, rate: Double(engine.rate))
+        }
+    }
+
+    func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
+        guard seconds.isFinite else { return }
+        // A scrub voids the preload's timing.
+        cancelCrossfade()
+        scheduleLyricsResync()
+        cancelQishuiFeedLoad()
+        qishuiFeedDrained = false
+        cloudHistoryReporter.discontinuity()
+        kugouReporter.willSeek(position: engine.currentPlaybackTime ?? progress)
+        let target = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
+        zzTrace("seek target=\(target) item=\(engine.itemID != nil) state=\(engine.state) progress=\(progress)")
+        progress = target
+        guard let itemID = engine.itemID else {
+            // No engine item: the seek cannot run, so it will never reach
+            // finishSeek. Clear the scrub flag here, otherwise a drag that
+            // ends on this path latches `isScrubbing` and freezes the
+            // progress bar (samplePlaybackClock early-returns on it).
+            isScrubbing = false
+            updateLyricsCursor(at: target)
+            lyricsCursor.seekRevision &+= 1
+            persistState()
+            completion?()
+            return
+        }
+        seekCompletion?()
+        pendingSeek = (target, itemID)
+        seekCompletion = completion
+        engine.seek(to: target)
+        updateLyricsCursor(at: target)
+        lyricsCursor.seekRevision &+= 1
+        NowPlayingManager.shared.updateElapsed(target, rate: 0)
+        persistState()
+    }
+
+    /// Resolve first while the old stream keeps playing. Only swap after a
+    /// usable URL arrives; the queue, lyrics and current play/pause state stay put.
+    /// Set the playback tier for one network type (the "播放与音频" page's
+    /// pickers). Mirrors MeloX's `selectPlaybackQuality`: the stored tier
+    /// always changes, but the current song only reloads when the changed
+    /// tier is the one in use right now.
+    func setPlaybackQuality(_ quality: AudioQuality, forCellular: Bool) {
+        let settings = SettingsManager.shared
+        if forCellular {
+            guard settings.cellularQuality != quality else { return }
+            settings.cellularQuality = quality
+        } else {
+            guard settings.audioQuality != quality else { return }
+            settings.audioQuality = quality
+        }
+        guard forCellular == settings.isCellularData else { return }
+        Task { await switchAudioQuality(to: nil, alwaysHighest: settings.alwaysHighestAudioQuality) }
+    }
+
+    /// Wi-Fi ↔ cellular flip: if the tier in use actually changes, reload
+    /// the current song at the new tier from where it stopped. The next song
+    /// would pick the new tier up anyway; this makes the switch immediate.
+    /// A local file has no tier to switch, and a trial-only or unblock-served
+    /// stream cannot be compared by tier, so those stay put.
+    private func handleNetworkTypeChange(_ network: DownloadNetworkState) {
+        guard isPlaying, engine.hasCurrentItem, !isBuffering, !isSwitchingAudioQuality,
+              network.connected, engine.sourceURL?.isFileURL != true else { return }
+        let settings = SettingsManager.shared
+        guard !settings.alwaysHighestAudioQuality else { return }
+        let effective = network.expensive ? settings.cellularQuality : settings.audioQuality
+        guard let served = servedQuality.flatMap(AudioQuality.init(rawValue:)),
+              served != effective else { return }
+        Task { await switchAudioQuality(to: nil, alwaysHighest: settings.alwaysHighestAudioQuality) }
+    }
+
+    func switchAudioQuality(to quality: AudioQuality?, alwaysHighest: Bool) async {
+        guard !isSwitchingAudioQuality else { return }
+        let settings = SettingsManager.shared
+        settings.alwaysHighestAudioQuality = alwaysHighest
+        if let quality {
+            // The player-page quality menu changes the tier for the network
+            // in use right now (Wi-Fi tier on Wi-Fi, cellular tier on data).
+            if settings.isCellularData { settings.cellularQuality = quality } else { settings.audioQuality = quality }
+        }
+        guard let track = currentTrack else { return }
+        guard networkState.connected else {
+            ToastCenter.shared.show("音质偏好已保存，联网播放时生效")
+            return
+        }
+        guard engine.hasCurrentItem, !isBuffering else {
+            ToastCenter.shared.show("音质偏好已保存，下次载入时生效")
+            return
+        }
+        let generation = resolveGeneration
+        let scope = offlineAccountScope
+        isSwitchingAudioQuality = true
+        defer { isSwitchingAudioQuality = false }
+        do {
+            let url: URL
+            let served: String?
+            var qishuiOption: AudioQualityOption?
+            var bitrate: Int?
+            var durationMS: Int?
+            var trial = false
+            var external: ResolvedAudioSource?
+            if let sourceID = currentUnblockSourceID {
+                // A gray track switches tiers on the source that is serving it.
+                let resolution = await UnblockResolver.resolve(
+                    track, quality: settings.preferredPlaybackQuality,
+                    excluding: Set(AudioSourceID.allCases).subtracting([sourceID]))
+                guard !Task.isCancelled, generation == resolveGeneration,
+                      currentTrack?.id == track.id, scope == offlineAccountScope else { return }
+                guard let resolved = resolution.source else {
+                    ToastCenter.shared.show("当前音源暂不支持此音质，继续原音质播放")
+                    return
+                }
+                url = resolved.url
+                served = resolved.quality?.rawValue
+                external = resolved
+            } else {
+                // With official sources off, custom sources go first; the
+                // logged-in account's platform is the fallback when they
+                // have nothing for this track.
+                var fallbackURL: URL?
+                var fallbackServed: String?
+                if !settings.enableOfficialSource {
+                    let resolution = await UnblockResolver.resolve(
+                        track, quality: settings.preferredPlaybackQuality,
+                        excluding: attemptedUnblockSources)
+                    guard !Task.isCancelled, generation == resolveGeneration,
+                          currentTrack?.id == track.id, scope == offlineAccountScope else { return }
+                    if let resolved = resolution.source {
+                        fallbackURL = resolved.url
+                        fallbackServed = resolved.quality?.rawValue
+                        external = resolved
+                    }
+                }
+                if external == nil {
+                    // Same ladder as track loading: try the picked tier, then each
+                    // lower tier, instead of a single shot that fails outright
+                    // when the endpoint returns nothing for the picked tier.
+                    let result = try await NeteaseAPI.preferredSongURL(id: track.id,
+                        quality: settings.preferredPlaybackQuality, alwaysHighest: alwaysHighest)
+                    guard !Task.isCancelled, generation == resolveGeneration,
+                          currentTrack?.id == track.id, scope == offlineAccountScope else { return }
+                    guard let data = result, let address = data.url,
+                          let platformURL = track.playbackURL(address) else {
+                        ToastCenter.shared.show("当前歌曲或账号暂不支持此音质，继续原音质播放")
+                        return
+                    }
+                    guard data.freeTrialInfo == nil || isTrial else {
+                        ToastCenter.shared.show("此音质仅可试听，继续原音质完整播放")
+                        return
+                    }
+                    fallbackURL = platformURL
+                    fallbackServed = data.resolvedAudioQuality?.rawValue ?? data.level
+                    qishuiOption = track.platformSong?.source == .qishui ? data.qishuiQualityOption : nil
+                    bitrate = data.br > 0 ? data.br / 1000 : nil
+                    durationMS = data.time
+                    trial = data.freeTrialInfo != nil
+                }
+                // `url` / `served` are `let`: they must be assigned exactly once
+                // on every path, so collect into temporaries first.
+                guard let fallbackURL else { return }
+                url = fallbackURL
+                served = fallbackServed
+            }
+            let actual = served.flatMap(AudioQuality.init(rawValue:))
+            if let served, served == servedQuality, external?.id == currentUnblockSourceID, trial == isTrial {
+                if let actual, !alwaysHighest, actual != quality {
+                    ToastCenter.shared.show("当前可播放音质为\(actual.displayName)")
+                }
+                return
+            }
+            let position = livePlaybackTime
+            let previousURL = engine.sourceURL
+            let previousQuality = servedQuality
+            let previousQishuiQualityOption = servedQishuiQualityOption
+            let previousBitrate = reportingBitrate
+            let previousDuration = duration
+            let previousTrial = isTrial
+            let previousUnblock = unblockSource
+            let previousExternalTitle = externalQualityTitle
+            let previousExternalBitrate = externalBitrate
+            let previousSourceID = currentUnblockSourceID
+            // Hold a file lease until the replacement succeeds, so a cache trim
+            // cannot remove the rollback file while the new stream is buffering.
+            let previousCacheLease = audioCacheLease
+            let previousOfflineLease = offlinePlaybackLease
+            audioCacheLease = nil
+            offlinePlaybackLease = nil
+            var transferredPreviousLeases = false
+            defer {
+                isReplacingQualityStream = false
+                if !transferredPreviousLeases {
+                    if let previousCacheLease { releaseAudioCacheLease(previousCacheLease) }
+                    if let previousOfflineLease {
+                        Task { try? await OfflineStore.shared.release(previousOfflineLease) }
+                    }
+                }
+            }
+            isReplacingQualityStream = true
+            progress = position
+            servedQuality = served
+            servedQishuiQualityOption = qishuiOption
+            reportingBitrate = bitrate
+            isTrial = trial
+            unblockSource = external?.displayName
+            externalQualityTitle = external?.title
+            externalBitrate = external?.bitrate
+            if let external { reportingBitrate = external.bitrate.map { $0 / 1000 } }
+            currentUnblockSourceID = external?.id
+            AudioSpectrum.shared.beginPreparing()
+            let loaded = await loadResolvedURL(track, url: url, durationMS: durationMS,
+                generation: generation, resumeAt: position)
+            guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+            if case .loaded = loaded {
+                scheduleLyricsResync()
+                persistState()
+                if let actual, !alwaysHighest, actual != quality {
+                    ToastCenter.shared.show("当前可播放音质为\(actual.displayName)")
+                }
+            } else if let previousURL {
+                servedQuality = previousQuality
+                servedQishuiQualityOption = previousQishuiQualityOption
+                reportingBitrate = previousBitrate
+                duration = previousDuration
+                NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
+                isTrial = previousTrial
+                unblockSource = previousUnblock
+                externalQualityTitle = previousExternalTitle
+                externalBitrate = previousExternalBitrate
+                currentUnblockSourceID = previousSourceID
+                transferredPreviousLeases = true
+                let restored = await installResolvedAsset(AVURLAsset(url: previousURL), for: track,
+                    generation: generation, durationMS: nil,
+                    remoteURL: previousURL.isFileURL ? nil : previousURL,
+                    cacheLease: previousCacheLease, offlineLease: previousOfflineLease,
+                    resumeAt: position)
+                guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+                if case .loaded = restored {
+                    scheduleLyricsResync()
+                    ToastCenter.shared.show("音质切换失败，已恢复原音源")
+                } else {
+                    ToastCenter.shared.show("音质切换失败，请重试播放")
+                }
+            }
+        } catch is CancellationError { return }
+        catch {
+            guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+            ToastCenter.shared.show("音质切换失败，继续原音质播放")
+        }
+    }
+
+    private func finishSeek() {
+        guard let pendingSeek, engine.itemID == pendingSeek.itemID else { return }
+        self.pendingSeek = nil
+        // Any seek completion unlatches the scrub flag, so a drag whose view
+        // went away mid-seek cannot leave the progress bar frozen either.
+        isScrubbing = false
+        progress = livePlaybackTime
+        zzTrace("finishSeek progress=\(progress)")
+        updateLyricsCursor(at: progress)
+        lyricsCursor.seekRevision &+= 1
+        NowPlayingManager.shared.updateElapsed(progress, rate: Double(engine.rate))
+        let completion = seekCompletion
+        seekCompletion = nil
+        completion?()
+        persistState()
+    }
+
+    private func clearEngine() {
+        // Any track change, quality switch or failure drops an armed
+        // crossfade with it (the swap path tears the old deck down inline
+        // instead, so it never passes through here).
+        cancelCrossfade()
+        engineInstallationID = UUID()
+        engine.onStateChanged = nil
+        engine.onSeekCompleted = nil
+        engine.onEnded = nil
+        engine.onFailure = nil
+        pendingSeek = nil
+        let completion = seekCompletion
+        seekCompletion = nil
+        engine.clear()
+        engine.httpDataSink = nil
+        isBuffering = false
+        completion?()
+    }
+
+    /// Reanchor from the engine before showing lyrics after system overlays or
+    /// background suspension; a projected clock may span missed engine events.
+    func refreshPlaybackPresentation() {
+        samplePlaybackClock()
+        updateLyricsCursor(at: livePlaybackTime)
+        lyricsCursor.seekRevision &+= 1
+    }
+
+    private func samplePlaybackClock() {
+        guard !isScrubbing, pendingSeek == nil,
+              let seconds = engine.currentPlaybackTime, seconds.isFinite else { return }
+        samplePlaybackReporting(position: seconds, advancing: isPlaying && engine.state == .playing && !isBuffering)
+        updateLyricsCursor(at: seconds)
+        if let actualDuration = engine.playbackDuration(referenceDuration: currentTrack?.duration ?? duration), abs(actualDuration - duration) > 0.1 {
+            duration = actualDuration
+            if let track = currentTrack { NowPlayingManager.shared.updateMetadata(for: track, duration: duration) }
+        }
+        if abs(seconds - progress) > 0.45 {
+            progress = seconds
+            NowPlayingManager.shared.updateElapsed(seconds, rate: Double(engine.rate))
+        }
+        if isPlaying, lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) { persistState() }
+        crossfadeTick()
+    }
+
+    func toggleShuffle() {
+        guard !isFMMode else { return }
+        // A reshuffle invalidates the preloaded next song.
+        cancelCrossfade()
+        shuffleEnabled.toggle()
+        guard let current = currentTrack else { return }
+        if shuffleEnabled {
+            reshuffle(keeping: current)
+            currentIndex = 0
+        } else {
+            currentIndex = queue.firstIndex(where: { $0.id == current.id }) ?? 0
+        }
+    }
+
+    func cycleRepeatMode() {
+        guard !isFMMode else { return }
+        // The armed preload assumed the old repeat mode (single-repeat must
+        // never crossfade; list-repeat wraps).
+        cancelCrossfade()
+        repeatMode = repeatMode.next
+    }
+
+    /// Jump to a track in the upcoming list (queue panel click).
+    func jumpTo(_ track: Track) {
+        if let nextIdx = playNextList.firstIndex(where: { $0.id == track.id }) {
+            playNextList.removeSubrange(0...nextIdx)
+            startPlaying(track)
+            return
+        }
+        if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
+            currentIndex = idx
+            startPlaying(track)
+        }
+    }
+
+    func removeFromUpcoming(_ track: Track) {
+        if let idx = playNextList.firstIndex(where: { $0.id == track.id }) {
+            playNextList.remove(at: idx)
+            return
+        }
+        if let idx = queue.firstIndex(where: { $0.id == track.id }), idx != currentIndex || shuffleEnabled {
+            queue.remove(at: idx)
+        }
+        if let idx = shuffledQueue.firstIndex(where: { $0.id == track.id }) {
+            shuffledQueue.remove(at: idx)
+        }
+    }
+
+    /// Queue rows carry their occurrence, so a repeated song selects the row
+    /// the listener clicked rather than its first occurrence.
+    func jumpToUpcoming(at index: Int, matching trackID: Int) {
+        guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
+        switch selected.origin {
+        case .inserted(let offset):
+            playNextList.removeSubrange(0...offset)
+        case .queue(let offset):
+            if !playNextList.isEmpty { playNextList.removeAll() }
+            currentIndex = offset
+        case .fm: return
+        }
+        startPlaying(selected.track)
+    }
+
+    /// Removes the row itself: a repeated song leaves the occurrence the
+    /// listener chose, not its first one, so the current index stays put.
+    func removeUpcoming(at index: Int, matching trackID: Int) {
+        guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
+        switch selected.origin {
+        case .inserted(let offset): playNextList.remove(at: offset)
+        case .queue(let offset): removeQueueRow(at: offset, trackID: selected.track.id)
+        case .fm: return
+        }
+    }
+
+    /// Match the displayed snapshot so a drag cannot edit a different row if
+    /// playback advances before it is dropped. Index-based movement preserves
+    /// separate occurrences of the same song.
+    @discardableResult
+    func moveUpcoming(from offsets: IndexSet, to destination: Int, matching trackIDs: [Int]) -> Bool {
+        guard !isFMMode, upcomingTracks.map(\.id) == trackIDs,
+              offsets.allSatisfy({ trackIDs.indices.contains($0) }),
+              (0...trackIDs.count).contains(destination),
+              let reordered = PlaybackQueuePlan.reorderingUpcoming(
+                queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
+                from: offsets, to: destination
+              ) else { return false }
+        if shuffleEnabled {
+            // Keep the canonical order's membership in sync when priority
+            // entries are promoted; only the active shuffled order is edited.
+            queue.append(contentsOf: playNextList)
+            shuffledQueue = reordered
+        } else {
+            queue = reordered
+        }
+        playNextList.removeAll()
+        persistState()
+        return true
+    }
+
+    /// The row sits after the current index in the active order; the other
+    /// order drops one copy of the same song so both stay the same length.
+    private func removeQueueRow(at offset: Int, trackID: Int) {
+        if shuffleEnabled {
+            shuffledQueue.remove(at: offset)
+            if let idx = queue.firstIndex(where: { $0.id == trackID }) { queue.remove(at: idx) }
+        } else {
+            queue.remove(at: offset)
+            if let idx = shuffledQueue.firstIndex(where: { $0.id == trackID }) { shuffledQueue.remove(at: idx) }
+        }
+    }
+
+    /// The row at `index` of `upcomingTracks`, if it still shows `trackID`.
+    private func upcomingCandidate(at index: Int, matching trackID: Int) -> PlaybackQueueCandidate? {
+        let candidates = PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
+                                                fm: [], isFM: false, repeatAll: false, limit: max(0, index + 1))
+        guard candidates.indices.contains(index), candidates[index].track.id == trackID else { return nil }
+        return candidates[index]
+    }
+
+    // MARK: - Personal FM
+
+    func startFM(qqScene: QQMusicRecommendationMode? = nil) {
+        let switchesScene = qqScene?.id != qqFMSceneID
+        guard fmLoadID == nil, !isFMMode || !isPlaying || switchesScene else { return }
+        if MusicProviderContext.shared.current == .qq {
+            PlatformMusicAPI.shared.resetQQFM(scene: qqScene)
+            // Songs prefetched for another mode must not play in this one.
+            if switchesScene { fmUpcoming = [] }
+            qqFMSceneID = qqScene?.id
+        }
+        qishuiContinuation.reset()
+        qishuiFeedDrained = false
+        recordRecent(.fm)
+        isFMMode = true
+        shuffleEnabled = false
+        repeatMode = .off
+        queue = []
+        shuffledQueue = []
+        playNextList = []
+        currentIndex = -1
+        source = .none
+        Task { await fmAdvance() }
+    }
+
+    func fmNext() {
+        guard isFMMode else { return }
+        Task { await fmAdvance() }
+    }
+
+    func fmTrash() {
+        guard isFMMode, let track = currentTrack else { return }
+        Task {
+            await fmAdvance()
+            try? await NeteaseAPI.fmTrash(id: track.id)
+        }
+    }
+
+    private func fmAdvance() async {
+        guard isFMMode, fmLoadID == nil else { return }
+        if usesOfflineQueue {
+            advanceOffline()
+            return
+        }
+        if fmUpcoming.isEmpty {
+            pause()
+            let requestID = UUID()
+            fmLoadID = requestID
+            let refill = await PersonalFMRefill.load { self.fmLoadID == requestID }
+            if refill == .superseded { return }
+            if case .loaded(let tracks) = refill { fmUpcoming = tracks }
+            fmLoadID = nil
+        }
+        guard !fmUpcoming.isEmpty else { return }
+        let track = fmUpcoming.removeFirst()
+        pendingAutoAdvance = true
+        startPlaying(track)
+        if fmUpcoming.isEmpty {
+            let generation = resolveGeneration
+            if let more = try? await NeteaseAPI.personalFM(),
+               isFMMode, fmLoadID == nil, generation == resolveGeneration {
+                fmUpcoming.append(contentsOf: more)
+            }
+        }
+    }
+
+    // MARK: - Advancing
+
+    private func advanceToNext(userInitiated: Bool) {
+        if pendingQishuiScene != nil { cancelQishuiFeedLoad() }
+        let step = PlaybackAdvancePlan.next(
+            queueCount: activeQueue.count, currentIndex: currentIndex,
+            hasPlayNext: !playNextList.isEmpty, isFM: isFMMode,
+            offlineHasCandidates: usesOfflineQueue && !nextCandidates().isEmpty,
+            repeatMode: repeatMode, qishuiFeed: source.qishuiFeed,
+            isLoadingQishuiFeed: isLoadingQishuiFeed)
+        switch step {
+        case .offline:
+            pendingAutoAdvance = !userInitiated
+            advanceOffline()
+        case .personalFM:
+            Task { await fmAdvance() }
+        case .playNext:
+            let track = playNextList.removeFirst()
+            pendingAutoAdvance = !userInitiated
+            startPlaying(track)
+        case .queue(let idx):
+            currentIndex = idx
+            pendingAutoAdvance = !userInitiated
+            startPlaying(activeQueue[idx])
+        case .loadMoreQishui(let feed):
+            loadMoreQishui(feed, userInitiated: userInitiated)
+        case .endOfQueue:
+            if userInitiated {
+                ToastCenter.shared.show(String(localized: "已经是最后一首了"))
+            } else {
+                isPlaying = false
+                NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+            }
+        case .waitForQishui, .idle:
+            break
+        }
+    }
+
+    private func loadMoreQishui(_ state: QishuiFeedState, userInitiated: Bool) {
+        pause()
+        qishuiFeedDrained = true
+        isLoadingQishuiFeed = true
+        qishuiContinuation.record(currentTrack, position: progress)
+        let excluded = PlaybackAdvancePlan.qishuiExclusions(
+            queue: queue, playNext: playNextList, current: currentTrack)
+        qishuiContinuation.load(state, excluding: excluded) { [weak self] result in
+            guard let self else { return }
+            self.isLoadingQishuiFeed = false
+            let message: String
+            switch result {
+            case .success(let batch):
+                self.source = self.source.withQishuiFeed(batch.state)
+                let tracks = batch.tracks
+                if !tracks.isEmpty {
+                    self.queue.append(contentsOf: tracks)
+                    if self.shuffleEnabled { self.shuffledQueue.append(contentsOf: tracks) }
+                    self.advanceToNext(userInitiated: userInitiated)
+                    return
+                }
+                message = String(localized: "汽水暂时没有新的推荐歌曲")
+            case .failure(let error):
+                message = error.localizedDescription
+            }
+            self.persistState()
+            ToastCenter.shared.show(message)
+        }
+    }
+
+    private func handleItemEnded() {
+        scrobbleIfNeeded(completed: true)
+
+        if sleepTimer.consumeEndOfCurrentTrack() {
+            progress = duration
+            updateLyricsCursor(at: duration)
+            pause()
+            clearEngine()
+            releaseCurrentPlaybackResources()
+            return
+        }
+
+        guard isPlaying else { return }
+
+        if repeatMode == .one, !isFMMode {
+            scrobbled = false
+            historySession = nil
+            seek(to: 0)
+            engine.play()
+            isPlaying = true
+            scrobbleStartIfNeeded()
+            return
+        }
+        // A crossfade that is ready takes the seam: the next song is already
+        // playing (muted, then faded in) on the spare deck.
+        if tryCompleteCrossfade() { return }
+        advanceToNext(userInitiated: false)
+    }
+
+    // MARK: - AutoMix crossfade (fixed + smart modes)
+
+    /// The 20ms clock tick's crossfade work: fixed mode drives the
+    /// preload + fade directly; smart mode plans through the coordinator
+    /// and executes the plan with MeloX's envelopes. The swap happens
+    /// in `handleItemEnded` when the outgoing song ends, or in the tick
+    /// as soon as a fade completes (a smart transition at progress 1);
+    /// the scrobble is settled exactly once before either swap.
+    private func crossfadeTick() {
+        guard SettingsManager.shared.autoMix.isEnabled,
+              isPlaying, !isFMMode, repeatMode != .one,
+              currentTrack != nil,
+              engine.state == .playing, !isBuffering,
+              duration > 0 else { return }
+        // A pause mid-fade pauses both decks; on resume the engine is
+        // playing again but the spare deck is still paused, so restart
+        // it here — the fade then continues from its frozen progress
+        // (MeloX's resumeIncomingIfNeeded). Only the fading phase: a
+        // ready deck is paused by design until the fade starts.
+        if let xf = crossfade, xf.phase == .fading, xf.deck.state == .paused {
+            xf.deck.play()
+        }
+        let config = SettingsManager.shared.autoMix.configuration
+        if config.mode == .smart {
+            // A fixed crossfade may be armed in smart mode (a manual skip
+            // with no smart plan available): drive it with the fixed logic
+            // instead of leaving it stranded.
+            if let xf = crossfade, xf.plan == nil {
+                fixedCrossfadeTick(config: config)
+                return
+            }
+            smartCrossfadeTick(config: config)
+            return
+        }
+        fixedCrossfadeTick(config: config)
+    }
+
+    /// The fixed-crossfade tick: arm the preload, start the fade and ramp
+    /// the two decks. Every branch is guarded so a half-armed crossfade
+    /// can only ever fall back to the normal advance.
+    private func fixedCrossfadeTick(config: AutoMixConfiguration) {
+        let remaining = duration - livePlaybackTime
+        guard remaining.isFinite else { return }
+        if crossfade == nil {
+            // A manual skip whose preload failed falls back to the hard cut
+            // the user asked for, so the tap is never swallowed. This runs
+            // before the arm-window guard: the skip was tapped mid-song.
+            if let pending = manualSkipPending, !crossfadeArming {
+                manualSkipPending = nil
+                switch pending {
+                case .next: advanceToNext(userInitiated: true)
+                case .previous: hardCutToPrevious()
+                }
+                return
+            }
+            // Arm once, early enough to resolve + buffer the next song, but
+            // late enough that the spare does not sit loaded for long.
+            guard remaining <= config.fixedDuration + 10, remaining > config.fixedDuration,
+                  duration > config.fixedDuration + 5 else { return }
+            guard !crossfadeArming else { return }
+            // Resolve the next song here (was inside armCrossfade): the arm
+            // only preloads; the plan decides what "next" is.
+            guard let target = manualCrossfadeTarget(direction: .next) else { return }
+            crossfadeArming = true
+            let generation = resolveGeneration
+            let currentID = currentTrack?.id
+            Task { @MainActor [weak self] in
+                await self?.armCrossfade(generation: generation, currentID: currentID,
+                                         isManual: false, step: target.step, nextTrack: target.track)
+            }
+            return
+        }
+        guard var xf = crossfade else { return }
+        switch xf.phase {
+        case .arming:
+            break
+        case .ready:
+            // A manual skip starts its fade as soon as the deck is ready —
+            // mid-song, not at the outgoing song's end.
+            if xf.isManual || manualCrossfadeRequested {
+                guard xf.deck.state == .playing || xf.deck.state == .paused else { return }
+                manualCrossfadeRequested = false
+                manualSkipPending = nil
+                xf.deck.play()
+                xf.isManual = true
+                xf.manualFadeStart = livePlaybackTime
+                xf.phase = .fading
+                crossfade = xf
+            } else {
+                guard remaining <= config.fixedDuration else { return }
+                guard xf.deck.state == .playing || xf.deck.state == .paused else { return }
+                // Start the incoming deck from the top, muted; the ramp below
+                // raises it as the outgoing deck falls.
+                xf.deck.play()
+                xf.phase = .fading
+                crossfade = xf
+            }
+        case .fading:
+            let now = livePlaybackTime
+            let t: Double
+            if xf.isManual, let fadeStart = xf.manualFadeStart {
+                // Manual skip: the fade is anchored to the outgoing
+                // position when the fade started.
+                t = min(max((now - fadeStart) / xf.fadeDuration, 0), 1)
+            } else {
+                let fadeStart = duration - xf.fadeDuration
+                t = min(max((now - fadeStart) / xf.fadeDuration, 0), 1)
+            }
+            let base = volume
+            // MeloX's envelope: the progress is smoothstepped before the
+            // cos/sin (equal-power) gains, so the fade eases in and out
+            // instead of starting and ending abruptly.
+            let gains = AutoMixFadeEnvelope.gains(at: t, curve: xf.fadeCurve)
+            engine.volume = base * gains.outgoing
+            xf.deck.volume = base * gains.incoming
+            // Publish the handover progress for the "混音中" pill
+            // (same as the smart tick). At 1 the pill hides — the
+            // branch below clears it, so only publish below 1.
+            if t < 1 {
+                autoMixTransitionProgress = t
+                autoMixIncomingSongName = xf.track.name
+            }
+            if t >= 1 {
+                // Fully handed over; the outgoing deck ends on its own and
+                // its onEnded swaps the decks. The crossfade stays armed
+                // until then, so the pill hides here on progress ≥ 1 —
+                // otherwise it would stick at 100% until the tail ends.
+                clearAutoMixTransitionStatus()
+                xf.deck.volume = base
+                engine.volume = 0
+                if xf.isManual {
+                    // The outgoing song has not ended: swap now, and settle
+                    // its scrobble as skipped, the way a hard cut would.
+                    // The installationID check keeps a natural end racing
+                    // this branch from swapping twice.
+                    guard let current = crossfade, current.installationID == xf.installationID else { return }
+                    scrobbleIfNeeded(completed: false)
+                    completeCrossfade(xf)
+                    currentWasAdvanced = false
+                    return
+                }
+            }
+        }
+    }
+
+    /// The smart-crossfade tick: hand the current pair to the coordinator
+    /// (it analyzes + plans and delivers the plan once), arm a delivered
+    /// plan, and drive an armed smart crossfade with MeloX's envelopes.
+    /// The plan's splice points decide when the fade starts and where the
+    /// incoming song starts; progress comes from the decks' actual media
+    /// times (pause/buffer does not advance it), gains from
+    /// AutoMixFadeEnvelope, rates from AutoMixTempoEnvelope, and the bass
+    /// swap from AutoMixEqualizerEnvelope — the same math as MeloX's deck
+    /// controller, executed here because the player owns the decks. A
+    /// fallback plan (analysis unavailable) has rates 1→1, so the same
+    /// code degrades to a fixed crossfade at the plan's splice points.
+    private func smartCrossfadeTick(config: AutoMixConfiguration) {
+        // A manual skip whose arm failed falls back to the hard cut the
+        // user asked for, so the tap is never swallowed (same as the
+        // fixed path).
+        if crossfade == nil, !crossfadeArming, let pending = manualSkipPending {
+            manualSkipPending = nil
+            switch pending {
+            case .next: advanceToNext(userInitiated: true)
+            case .previous: hardCutToPrevious()
+            }
+            return
+        }
+        // An armed smart crossfade is driven first: planning a new pair
+        // while one is armed would be wasted work, and a vanished next
+        // target must not stall a fade that is already running (the swap
+        // still happens at the song's end).
+        if let xf = crossfade, xf.plan != nil {
+            driveSmartCrossfade(xf: xf)
+            return
+        }
+        guard let current = currentTrack else { return }
+        guard let target = manualCrossfadeTarget(direction: .next) else {
+            // No next song: nothing to plan; drop any delivered plan.
+            autoMixCoordinator.cancel()
+            pendingSmartPlan = nil
+            return
+        }
+        // A delivered plan for a different pair is stale: drop it.
+        if let pending = pendingSmartPlan,
+           pending.context.outgoingTrackID != current.id
+            || pending.context.incomingTrack.id != target.track.id {
+            pendingSmartPlan = nil
+        }
+        autoMixCoordinator.prepareIfNeeded(
+            isEnabled: true, isPlaying: isPlaying,
+            repeatsCurrentSong: repeatMode == .one,
+            outgoingTrackID: current.id, outgoingDuration: duration,
+            incomingTrackID: target.track.id, incomingDuration: target.track.duration,
+            configuration: config
+        )
+        // Arm a delivered plan (once): the coordinator delivers it a
+        // single time per pair; a failed arm just drops it and the natural
+        // advance takes over — no retry loop.
+        if let pending = pendingSmartPlan, crossfade == nil, !crossfadeArming {
+            pendingSmartPlan = nil
+            let plan = pending.plan
+            crossfadeArming = true
+            let generation = resolveGeneration
+            let currentID = current.id
+            Task { @MainActor [weak self] in
+                await self?.armCrossfade(generation: generation, currentID: currentID,
+                                         isManual: false, step: target.step, nextTrack: target.track,
+                                         plan: plan)
+            }
+            return
+        }
+    }
+
+    /// Drive one armed smart crossfade through its phases: start the fade
+    /// at the plan's splice point (or at once for a manual skip), then
+    /// ramp the two decks with MeloX's envelopes.
+    private func driveSmartCrossfade(xf: Crossfade) {
+        guard let plan = xf.plan else { return }
+        var xf = xf
+        switch xf.phase {
+        case .arming:
+            break
+        case .ready:
+            if xf.isManual || manualCrossfadeRequested {
+                // A manual skip starts its fade as soon as the deck is
+                // ready — mid-song, not at the outgoing song's end.
+                guard xf.deck.state == .playing || xf.deck.state == .paused else { return }
+                manualCrossfadeRequested = false
+                manualSkipPending = nil
+                xf.deck.play()
+                xf.isManual = true
+                xf.manualFadeStart = livePlaybackTime
+                xf.outgoingStartPosition = livePlaybackTime
+                xf.incomingStartPosition = xf.deck.currentPlaybackTime ?? plan.incomingStartTime
+                xf.phase = .fading
+                crossfade = xf
+            } else {
+                // Natural fade: start at the plan's splice point, not at
+                // the outgoing song's end.
+                guard livePlaybackTime >= plan.outgoingStartTime else { return }
+                guard xf.deck.state == .playing || xf.deck.state == .paused else { return }
+                xf.deck.play()
+                xf.outgoingStartPosition = livePlaybackTime
+                xf.incomingStartPosition = xf.deck.currentPlaybackTime ?? plan.incomingStartTime
+                xf.phase = .fading
+                crossfade = xf
+            }
+        case .fading:
+            // The fade already finished on an earlier tick: the decks
+            // hold their final state until the outgoing song ends and
+            // the swap happens. Do not re-apply the envelope (at
+            // progress 1 it would bend the outgoing deck back). The
+            // pill hides on progress ≥ 1 even here, where the swap
+            // has not run yet.
+            if xf.smartProgress >= 1 {
+                clearAutoMixTransitionStatus()
+                return
+            }
+            // Progress from the decks' actual media times against the
+            // anchors captured at fade start (MeloX's method).
+            let outPosition = livePlaybackTime
+            let inPosition = xf.deck.currentPlaybackTime ?? plan.incomingStartTime
+            let outProgress = AutoMixTempoEnvelope.progress(
+                forContentDuration: max(outPosition - (xf.outgoingStartPosition ?? plan.outgoingStartTime), 0),
+                wallClockDuration: plan.duration, startRate: 1, endRate: plan.outgoingEndPlaybackRate)
+            let inProgress = AutoMixTempoEnvelope.progress(
+                forContentDuration: max(inPosition - (xf.incomingStartPosition ?? plan.incomingStartTime), 0),
+                wallClockDuration: plan.duration, startRate: plan.incomingStartPlaybackRate, endRate: 1)
+            var progress = min(max(min(outProgress, inProgress), 0), 1)
+            progress = max(progress, xf.smartProgress)
+            xf.smartProgress = progress
+            // Crossfade is a value type: write the monotonic progress
+            // back, or it resets to 0 on the next tick.
+            crossfade = xf
+            // Publish the handover progress for the "混音中" pill
+            // (MeloX's onTransitionProgress). At 1 the pill hides —
+            // the branch below (or completeCrossfade) clears it, so
+            // only publish below 1.
+            if progress < 1 {
+                autoMixTransitionProgress = progress
+                autoMixIncomingSongName = xf.track.name
+            }
+            let base = volume
+            let gains = AutoMixFadeEnvelope.gains(at: progress, curve: plan.fadeCurve)
+            engine.volume = base * gains.outgoing
+            xf.deck.volume = base * gains.incoming
+            engine.rate = AutoMixTempoEnvelope.playbackRate(
+                at: progress, startRate: 1, endRate: plan.outgoingEndPlaybackRate)
+            xf.deck.rate = AutoMixTempoEnvelope.playbackRate(
+                at: progress, startRate: plan.incomingStartPlaybackRate, endRate: 1)
+            let eq = AutoMixEqualizerEnvelope.adjustments(at: progress)
+            engine.setAutoMixEqualizer(lowGain: eq.outgoing.low, midGain: eq.outgoing.mid, highGain: eq.outgoing.high)
+            xf.deck.setAutoMixEqualizer(lowGain: eq.incoming.low, midGain: eq.incoming.mid, highGain: eq.incoming.high)
+            if progress >= 1 {
+                // Fully handed over: the incoming deck is at full volume
+                // and rate 1 with a flat smart EQ. Swap now instead of
+                // waiting for the outgoing song's muted tail to end —
+                // MeloX's finish() discards those last bars by design.
+                xf.deck.volume = base
+                xf.deck.rate = 1
+                xf.deck.resetAutoMixEqualizer()
+                engine.volume = 0
+                engine.rate = 1
+                engine.resetAutoMixEqualizer()
+                // The outgoing song has not ended: settle its scrobble
+                // the way its end would have — skipped for a manual
+                // skip, completed for a natural transition (it played
+                // to its splice point). The installationID check keeps
+                // a natural end racing this branch from swapping twice.
+                // If the race already swapped, the pill still hides on
+                // progress ≥ 1.
+                guard let current = crossfade, current.installationID == xf.installationID else {
+                    clearAutoMixTransitionStatus()
+                    return
+                }
+                scrobbleIfNeeded(completed: !xf.isManual)
+                completeCrossfade(xf)
+                if xf.isManual { currentWasAdvanced = false }
+                return
+            }
+        }
+    }
+
+    /// Resolve the next song and preload it into a spare deck, muted and
+    /// paused, so the fade can start on time. Any failure leaves `crossfade`
+    /// nil and the normal advance takes over at the end of the song.
+    private func armCrossfade(generation: Int, currentID: Int?, isManual: Bool,
+                              step: PlaybackAdvancePlan.Next, nextTrack: Track,
+                              plan: AutoMixTransitionPlan? = nil) async {
+        defer {
+            crossfadeArming = false
+            // A failed arm must not leave a stale manual request behind:
+            // the next natural arm would otherwise start a manual fade.
+            if crossfade == nil { manualCrossfadeRequested = false }
+            // A failed smart arm drops the delivered plan, and the
+            // coordinator still thinks this pair is delivered, so
+            // nothing would ever re-arm it. Reset the coordinator once
+            // for this pair (MeloX clears the attempt when preparation
+            // fails) so the next tick re-plans and re-arms; a second
+            // failure leaves the pair to the normal advance instead of
+            // retrying every tick.
+            if crossfade == nil, plan != nil {
+                let pair = (outgoing: currentID ?? -1, incoming: nextTrack.id)
+                if smartArmRetryUsedFor.map({ $0 != pair }) ?? true {
+                    smartArmRetryUsedFor = pair
+                    autoMixCoordinator.cancel()
+                }
+            }
+        }
+        guard crossfade == nil, currentTrack?.id == currentID,
+              generation == resolveGeneration, isPlaying, !isFMMode,
+              repeatMode != .one else { return }
+        let config = SettingsManager.shared.autoMix.configuration
+        guard config.isEnabled else { return }
+        guard nextTrack.id != currentID else { return }
+        guard let asset = await resolveCrossfadeAsset(for: nextTrack) else { return }
+        guard crossfade == nil, currentTrack?.id == currentID,
+              generation == resolveGeneration, isPlaying else {
+            if let lease = asset.cacheLease { releaseAudioCacheLease(lease) }
+            return
+        }
+        let deck = AudioPlaybackDeck()
+        deck.volume = 0
+        deck.sampleSink = AudioSpectrum.shared.makeStreamingSink()
+        let installationID = UUID()
+        deck.onEnded = { [weak self] in
+            // The spare finished before the swap (its song is shorter than
+            // the fade): drop the crossfade and let the outgoing song end
+            // normally, which reloads the next song from the top.
+            guard let self, let xf = self.crossfade,
+                  xf.installationID == installationID,
+                  xf.generation == self.resolveGeneration else { return }
+            self.cancelCrossfade()
+        }
+        deck.onFailure = { [weak self] _ in
+            guard let self, let xf = self.crossfade,
+                  xf.installationID == installationID,
+                  xf.generation == self.resolveGeneration else { return }
+            self.cancelCrossfade()
+        }
+        let extendedBuffer = !asset.url.isFileURL
+            && ["lossless", "hires", "jyeffect", "sky", "jymaster"].contains(asset.servedQuality ?? "")
+        // A smart plan starts the incoming song at its splice point
+        // (skipping a quiet intro / landing on a beat), not at the top.
+        let loaded = await deck.load(asset.url, identifier: nextTrack.id,
+                                     startAt: plan?.incomingStartTime ?? 0,
+                                     autoplay: false, bufferDuration: extendedBuffer ? 16 : 8)
+        guard loaded, crossfade == nil, currentTrack?.id == currentID,
+              generation == resolveGeneration, isPlaying,
+              engine.state == .playing else {
+            deck.clear()
+            if let lease = asset.cacheLease { releaseAudioCacheLease(lease) }
+            return
+        }
+        // A manual skip tapped while this arm was in flight may want a
+        // different song than the one armed here (the natural arm is
+        // always for the next song; the user may have tapped previous):
+        // drop the preload and let the tick fall back to the hard cut
+        // for the right song. A missing target counts as a mismatch.
+        if let pending = manualSkipPending {
+            let matches = manualCrossfadeTarget(direction: pending)
+                .map { $0.track.id == nextTrack.id && $0.step == step } ?? false
+            if !matches {
+                deck.clear()
+                if let lease = asset.cacheLease { releaseAudioCacheLease(lease) }
+                return
+            }
+        }
+        crossfade = Crossfade(
+            deck: deck, track: nextTrack, step: step, installationID: installationID,
+            generation: generation, servedQuality: asset.servedQuality,
+            durationMS: asset.durationMS, remoteURL: asset.remoteURL,
+            cacheLease: asset.cacheLease, external: asset.external,
+            unblockDisplayName: asset.unblockDisplayName,
+            externalQualityTitle: asset.externalQualityTitle,
+            bitrate: asset.bitrate, qishuiOption: asset.qishuiOption,
+            fadeDuration: plan?.duration ?? config.fixedDuration,
+            fadeCurve: plan?.fadeCurve ?? config.fadeCurve,
+            phase: .ready,
+            plan: plan,
+            outgoingStartPosition: nil,
+            incomingStartPosition: nil,
+            smartProgress: 0,
+            isManual: isManual || manualCrossfadeRequested,
+            manualFadeStart: nil
+        )
+        // The arm carried the pending manual skip: the crossfade owns it
+        // now, so the tick must not fall back to a hard cut.
+        manualCrossfadeRequested = false
+        manualSkipPending = nil
+    }
+
+    /// A playable asset for the next song, for the crossfade preload only.
+    /// Same ladder as the normal load, trimmed: song cache, then the official
+    /// URL (or the custom sources when official sources are off / the
+    /// official call comes back empty). No toasts, no failure handling —
+    /// nil just means "no crossfade this time".
+    private struct CrossfadeAsset {
+        let url: URL
+        let servedQuality: String?
+        let durationMS: Int?
+        let remoteURL: URL?
+        let cacheLease: UUID?
+        let external: ResolvedAudioSource?
+        let unblockDisplayName: String?
+        let externalQualityTitle: String?
+        let bitrate: Int?
+        let qishuiOption: AudioQualityOption?
+    }
+
+    private func resolveCrossfadeAsset(for track: Track) async -> CrossfadeAsset? {
+        let settings = SettingsManager.shared
+        let quality = settings.preferredPlaybackQuality
+        // A cached copy beats the network.
+        if settings.enableAudioCache {
+            do {
+                if let cached = try await AudioCache.shared.entry(
+                    for: track.id,
+                    requestedQuality: quality.rawValue,
+                    requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
+                ) {
+                    let lease = await AudioCache.shared.retain(cached)
+                    let served = AudioQualityCheck.localLevel(url: cached.fileURL, reported: cached.metadata.servedQuality)
+                    var displayName: String?
+                    var title: String?
+                    if case .unblock(let source) = cached.metadata.source {
+                        displayName = source
+                        title = served.flatMap(AudioQuality.init(rawValue:)).map { quality in
+                            if let bitrate = cached.metadata.servedBitrate {
+                                return AudioQualityOption.unifiedTitle(quality: quality, bitrate: Double(bitrate))
+                            }
+                            return AudioQualityOption.unifiedLocal(url: cached.fileURL, quality: quality, duration: track.duration).title
+                        }
+                    }
+                    return CrossfadeAsset(
+                        url: cached.fileURL, servedQuality: served, durationMS: nil,
+                        remoteURL: nil, cacheLease: lease, external: nil,
+                        unblockDisplayName: displayName, externalQualityTitle: title,
+                        bitrate: nil, qishuiOption: nil
+                    )
+                }
+            } catch {
+                // Fall through to the network resolve below.
+            }
+        }
+        // Official sources off: custom sources go first.
+        if !settings.enableOfficialSource {
+            let resolution = await UnblockResolver.resolve(track, quality: quality, excluding: [])
+            guard let resolved = resolution.source else { return nil }
+            return CrossfadeAsset(
+                url: resolved.url, servedQuality: resolved.quality?.rawValue,
+                durationMS: nil, remoteURL: resolved.url, cacheLease: nil,
+                external: resolved, unblockDisplayName: nil,
+                externalQualityTitle: nil, bitrate: resolved.bitrate.map { $0 / 1000 },
+                qishuiOption: nil
+            )
+        }
+        // Official URL, then the custom sources when it comes back empty.
+        do {
+            if let data = try await NeteaseAPI.preferredSongURL(
+                id: track.id, quality: quality, alwaysHighest: settings.alwaysHighestAudioQuality
+            ), let address = data.url, let url = track.playbackURL(address) {
+                // A trial-only fragment is not something to crossfade into;
+                // the normal advance shows the trial notice instead.
+                guard data.freeTrialInfo == nil else { return nil }
+                let remote = NeteaseCDNHost.preferred(for: url)
+                return CrossfadeAsset(
+                    url: remote, servedQuality: data.resolvedAudioQuality?.rawValue ?? data.level,
+                    durationMS: data.time, remoteURL: remote, cacheLease: nil,
+                    external: nil, unblockDisplayName: nil, externalQualityTitle: nil,
+                    bitrate: data.br > 0 ? data.br / 1000 : nil,
+                    qishuiOption: track.platformSong?.source == .qishui ? data.qishuiQualityOption : nil
+                )
+            }
+        } catch {
+            // Fall through to the custom sources below.
+        }
+        let resolution = await UnblockResolver.resolve(track, quality: quality, excluding: [])
+        guard let resolved = resolution.source else { return nil }
+        return CrossfadeAsset(
+            url: resolved.url, servedQuality: resolved.quality?.rawValue,
+            durationMS: nil, remoteURL: resolved.url, cacheLease: nil,
+            external: resolved, unblockDisplayName: nil,
+            externalQualityTitle: nil, bitrate: resolved.bitrate.map { $0 / 1000 },
+            qishuiOption: nil
+        )
+    }
+
+    /// Swap in the preloaded deck at the seam. Returns false when there is
+    /// no crossfade ready, so the caller falls through to the normal advance.
+    /// The swap adopts the next track's state (queue position, lyrics,
+    /// metadata, scrobble, history) the same way `startPlaying` does — the
+    /// only difference is the audio is already playing on the incoming deck,
+    /// so nothing is resolved or reloaded.
+    private func tryCompleteCrossfade() -> Bool {
+        guard let xf = crossfade, xf.phase == .ready || xf.phase == .fading,
+              xf.generation == resolveGeneration else { return false }
+        completeCrossfade(xf)
+        return true
+    }
+
+    private func completeCrossfade(_ xf: Crossfade) {
+        crossfade = nil
+        clearAutoMixTransitionStatus()
+        // The pair changed: the coordinator plans the next pair from
+        // scratch, and any delivered plan for this pair is dead.
+        autoMixCoordinator.cancel()
+        pendingSmartPlan = nil
+        let incoming = xf.deck
+        let nextTrack = xf.track
+        // Commit the queue step the peek promised.
+        switch xf.step {
+        case .queue(let idx):
+            currentIndex = idx
+        case .playNext:
+            if playNextList.first?.id == nextTrack.id { playNextList.removeFirst() }
+        default:
+            // The peek only ever arms .queue/.playNext; anything else means
+            // the state is stale — drop the spare and advance normally.
+            incoming.clear()
+            if let lease = xf.cacheLease { releaseAudioCacheLease(lease) }
+            advanceToNext(userInitiated: false)
+            return
+        }
+        // Stop the outgoing deck. This deliberately bypasses clearEngine():
+        // that would cancel the crossfade state this swap is consuming.
+        let outgoing = engine
+        let rate = outgoing.rate
+        outgoing.onStateChanged = nil
+        outgoing.onSeekCompleted = nil
+        outgoing.onEnded = nil
+        outgoing.onFailure = nil
+        outgoing.pause()
+        outgoing.clear()
+        // The outgoing track's cache writer and leases belong to it.
+        releaseCurrentPlaybackResources()
+        // Swap in.
+        engine = incoming
+        engineInstallationID = xf.installationID
+        // The spare deck was built with the EQ curve from arm time; a curve
+        // change during the fade must not leave the new song on stale gains.
+        engine.setEqualizerConfiguration(SettingsManager.shared.equalizer.configuration)
+        installEngineCallbacks(engine, for: nextTrack, generation: xf.generation,
+                               installationID: xf.installationID, sourceID: xf.external?.id,
+                               remoteURL: xf.remoteURL, durationMS: xf.durationMS)
+        if xf.plan != nil {
+            // A smart transition ends with the incoming deck at rate 1
+            // with a flat smart EQ; the outgoing deck's ramped rate must
+            // not carry over to the new song (this also covers the
+            // immediate swap when the user taps next mid-fade).
+            engine.resetRate()
+            engine.resetAutoMixEqualizer()
+        } else if rate > 0 { engine.rate = rate }
+        engine.volume = volume
+        // The swap may happen while the incoming deck never started (a
+        // smart plan whose splice point was never reached before the
+        // outgoing song ended): make sure it is playing.
+        if engine.state != .playing { engine.play() }
+        // Adopt the next track's state (mirrors startPlaying's tail; the
+        // outgoing song's scrobble was already settled by handleItemEnded).
+        currentWasAdvanced = true
+        pendingAutoAdvance = false
+        currentTrack = nextTrack
+        playbackAccountID = AccountStore.shared.profile?.userId
+        progress = incoming.currentPlaybackTime ?? 0
+        duration = nextTrack.duration
+        servedQuality = xf.servedQuality
+        servedQishuiQualityOption = xf.qishuiOption
+        reportingBitrate = xf.bitrate
+        isTrial = false
+        if let external = xf.external {
+            currentUnblockSourceID = external.id
+            unblockSource = external.displayName
+            externalQualityTitle = external.title
+            externalBitrate = external.bitrate
+        } else {
+            currentUnblockSourceID = nil
+            unblockSource = xf.unblockDisplayName
+            externalQualityTitle = xf.externalQualityTitle
+            externalBitrate = nil
+        }
+        audioCacheLease = xf.cacheLease
+        lyrics = nil
+        resolvedLyricsSource = nil
+        lyricsLoadFailed = false
+        scrobbled = false
+        historySession = nil
+        isPlaying = true
+        lyricsCursor.activeIndex = nil
+        NowPlayingManager.shared.updateMetadata(for: nextTrack, duration: duration)
+        updateLyricsCursor(at: progress)
+        lyricsCursor.seekRevision &+= 1
+        Task { await loadLyrics(for: nextTrack, generation: xf.generation) }
+        scrobbleStartIfNeeded()
+        itemBecameReady(generation: xf.generation)
+        persistState()
+    }
+
+    /// Clear the published handover status (the "混音中" pill hides).
+    /// Idempotent: assigning the same nil twice still publishes, so
+    /// only touch it when it is set — the fixed tick re-enters its
+    /// `t >= 1` branch every 20ms until the outgoing song ends.
+    private func clearAutoMixTransitionStatus() {
+        if autoMixTransitionProgress != nil {
+            autoMixTransitionProgress = nil
+            autoMixIncomingSongName = nil
+        }
+    }
+
+    /// Drop an armed crossfade and restore the outgoing deck's volume. The
+    /// normal advance takes over at the end of the song. Called from
+    /// clearEngine (any track change / quality switch / failure), seek,
+    /// repeat/shuffle changes, and AutoMix-off. Pause no longer cancels:
+    /// it only pauses both decks, and the fade resumes (MeloX's pauseAll).
+    private func cancelCrossfade() {
+        clearAutoMixTransitionStatus()
+        // Any cancellation abandons a pending manual skip too: pause,
+        // seek, a track change or AutoMix-off must not leave a stale
+        // request that later fires a hard cut on its own.
+        manualSkipPending = nil
+        manualCrossfadeRequested = false
+        // A cancellation also drops any delivered smart plan and resets
+        // the coordinator, so the next pair plans from scratch. This runs
+        // even when no crossfade is armed yet (a plan may be delivered
+        // but unarmed).
+        autoMixCoordinator.cancel()
+        pendingSmartPlan = nil
+        guard let xf = crossfade else { return }
+        crossfade = nil
+        xf.deck.onStateChanged = nil
+        xf.deck.onSeekCompleted = nil
+        xf.deck.onEnded = nil
+        xf.deck.onFailure = nil
+        xf.deck.clear()
+        if let lease = xf.cacheLease { releaseAudioCacheLease(lease) }
+        // The fade may have lowered the outgoing deck: put it back.
+        engine.volume = volume
+        if xf.plan != nil {
+            // A smart fade may have ramped the outgoing deck's rate and
+            // bent its EQ: put both back before the song plays on alone.
+            // resetRate (not the rate setter) so a paused deck stays paused.
+            engine.resetRate()
+            engine.resetAutoMixEqualizer()
+        }
+    }
+
+
+    /// The deterministic target of a manual skip, if there is one. Next
+    /// reuses the advance plan; previous uses the previous index. Anything
+    /// else (FM / offline / queue end / Qishui) has no target, so the skip
+    /// falls through to the hard cut.
+    private func manualCrossfadeTarget(direction: ManualSkipDirection) -> (step: PlaybackAdvancePlan.Next, track: Track)? {
+        switch direction {
+        case .next:
+            let step = PlaybackAdvancePlan.next(
+                queueCount: activeQueue.count, currentIndex: currentIndex,
+                hasPlayNext: !playNextList.isEmpty, isFM: isFMMode,
+                offlineHasCandidates: usesOfflineQueue && !nextCandidates().isEmpty,
+                repeatMode: repeatMode, qishuiFeed: source.qishuiFeed,
+                isLoadingQishuiFeed: isLoadingQishuiFeed)
+            switch step {
+            case .queue(let idx):
+                guard activeQueue.indices.contains(idx) else { return nil }
+                return (step, activeQueue[idx])
+            case .playNext:
+                guard let first = playNextList.first else { return nil }
+                return (step, first)
+            default:
+                return nil
+            }
+        case .previous:
+            guard let idx = PlaybackAdvancePlan.previousIndex(
+                queueCount: activeQueue.count, currentIndex: currentIndex,
+                isFM: isFMMode, repeatMode: repeatMode) else { return nil }
+            guard activeQueue.indices.contains(idx) else { return nil }
+            return (.queue(index: idx), activeQueue[idx])
+        }
+    }
+
+    // MARK: - Source resolution
+
+    private func startPlaying(_ track: Track,
+                              localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
+        guard (track.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            return
+        }
+        fmLoadID = nil
+        cancelQishuiFeedLoad()
+        qishuiFeedDrained = false
+        PlatformMusicAPI.shared.restore(track)
+        offlineScan?.cancel()
+        offlineScan = nil
+        offlineScanID = UUID()
+        offlineIssue = nil
+        currentWasAdvanced = pendingAutoAdvance
+        pendingAutoAdvance = false
+        scrobbleIfNeeded(completed: false)
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        currentTrack = track
+        playbackAccountID = AccountStore.shared.profile?.userId
+        progress = resumeAt
+        duration = track.duration
+        reportingBitrate = nil
+        servedQishuiQualityOption = nil
+        servedQuality = nil
+        unblockSource = nil
+        currentUnblockSourceID = nil
+        attemptedUnblockSources.removeAll()
+        isTrial = false
+        lyrics = nil
+        resolvedLyricsSource = nil
+        lyricsLoadFailed = false
+        scrobbled = false
+        historySession = nil
+        isPlaying = true
+        lyricsCursor.activeIndex = nil
+        // Before the URL is even resolved: holds the bars still rather than
+        // letting them fall back to the decorative animation for the moment it
+        // takes to find out whether this source can be tapped.
+        AudioSpectrum.shared.beginPreparing()
+        resolveGeneration += 1
+        let generation = resolveGeneration
+        if advancingAfterFailure {
+            advancingAfterFailure = false
+        } else {
+            consecutiveFailures = 0
+        }
+
+        NowPlayingManager.shared.updateMetadata(for: track, duration: track.duration)
+        persistState()
+
+        trackResolution?.task.cancel()
+        let resolution = Task {
+            defer {
+                if trackResolution?.generation == generation { trackResolution = nil }
+            }
+            await resolveAndLoad(track, generation: generation, localLease: localLease, resumeAt: resumeAt)
+        }
+        trackResolution = (generation, resolution)
+        Task {
+            await loadLyrics(for: track, generation: generation)
+        }
+    }
+
+    /// - Parameter skipsLocalCopies: set when the downloaded or cached copy
+    ///   just failed to play, so the reload fetches the song again instead
+    ///   of the same file.
+    private func resolveAndLoad(_ track: Track, generation: Int,
+                                localLease: OfflinePlaybackLease? = nil,
+                                skipsLocalCopies: Bool = false,
+                                resumeAt: TimeInterval = 0) async {
+        let settings = SettingsManager.shared
+        // The first third-party failure reason in this load, for the
+        // unplayable toast when nothing can serve the song.
+        var unblockFailureReason: Error?
+        // Resolve the real highest tier before choosing a local cache key. A
+        // lower-tier prefetch must never silently override "always highest".
+        var highestSource: SongURLData?
+        if settings.enableOfficialSource, settings.alwaysHighestAudioQuality, networkState.connected, track.platformSong?.source != .qishui {
+            highestSource = try? await NeteaseAPI.preferredSongURL(id: track.id,
+                quality: settings.preferredPlaybackQuality, alwaysHighest: true)
+            guard generation == resolveGeneration else { return }
+        }
+        let quality = highestSource?.resolvedAudioQuality?.rawValue ?? highestSource?.level ?? settings.preferredPlaybackQuality.rawValue
+        let cacheEnabled = SettingsManager.shared.enableAudioCache && !skipsLocalCopies
+
+        // A downloaded copy beats the network, and is all there is without one.
+        if !skipsLocalCopies, let lease = await acquireOfflineLease(for: track, generation: generation, reusing: localLease, preferredQuality: quality) {
+            await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+            return
+        }
+        guard generation == resolveGeneration else { return }
+
+        if cacheEnabled {
+            do {
+                if let cached = try await AudioCache.shared.entry(
+                    for: track.id,
+                    requestedQuality: quality,
+                    requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
+                ) {
+                    guard generation == resolveGeneration else { return }
+                    let lease = await AudioCache.shared.retain(cached)
+                    guard generation == resolveGeneration else {
+                        releaseAudioCacheLease(lease)
+                        return
+                    }
+                    servedQuality = AudioQualityCheck.localLevel(url: cached.fileURL, reported: cached.metadata.servedQuality)
+                    if case .unblock(let source) = cached.metadata.source {
+                        unblockSource = source
+                        externalQualityTitle = cachedQualityTitle(cached, track: track)
+                    }
+                    _ = await installResolvedAsset(
+                        AVURLAsset(url: cached.fileURL),
+                        for: track,
+                        generation: generation,
+                        durationMS: nil,
+                        cacheLease: lease,
+                        resumeAt: resumeAt
+                    )
+                    return
+                }
+            } catch {
+                print("Audio cache lookup failed: \(error)")
+            }
+        }
+
+        // Without a network, the cache is the last place to look.
+        if usesOfflineQueue {
+            if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
+            guard generation == resolveGeneration else { return }
+            unavailableOffline(track, generation: generation)
+            return
+        }
+
+        // Official sources are off: custom sources go first. When they
+        // have nothing for this track, the official attempt below is the
+        // fallback to the logged-in account's platform.
+        if !settings.enableOfficialSource {
+            let unblocked = await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt)
+            if unblockFailureReason == nil { unblockFailureReason = unblocked.failureReason }
+            if unblocked.loaded { return }
+            guard generation == resolveGeneration else { return }
+        }
+
+        var data: SongURLData?
+        var qishuiRefusal: Error?
+        do {
+            if let highestSource {
+                data = highestSource
+            } else {
+                data = try await NeteaseAPI.preferredSongURL(id: track.id,
+                    quality: SettingsManager.shared.preferredPlaybackQuality,
+                    alwaysHighest: SettingsManager.shared.alwaysHighestAudioQuality)
+            }
+        } catch {
+            guard generation == resolveGeneration else { return }
+            if track.platformSong?.source == .qishui {
+                // Without membership or rights, look for the song elsewhere.
+                guard (error as? QishuiError)?.invitesUnblock == true else {
+                    isPlaying = false
+                    ToastCenter.shared.show(error.localizedDescription)
+                    return
+                }
+                qishuiRefusal = error
+            } else if ConnectivityFailure.matches(error) {
+                // A download covers a request that died on the network. Anything
+                // else keeps upstream's path: third-party sources, then the cache.
+                if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
+                    await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+                    return
+                }
+                guard generation == resolveGeneration else { return }
+                if usesOfflineQueue {
+                    if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
+                    guard generation == resolveGeneration else { return }
+                    unavailableOffline(track, generation: generation)
+                    return
+                }
+            }
+        }
+        guard generation == resolveGeneration else { return }
+
+        var resolvedURL: URL?
+        if let urlString = data?.url {
+            resolvedURL = track.playbackURL(urlString)
+        }
+
+        // NetEase refused the request. Try other providers.
+        if resolvedURL == nil || data?.freeTrialInfo != nil {
+            let unblocked = await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt)
+            if unblockFailureReason == nil { unblockFailureReason = unblocked.failureReason }
+            if unblocked.loaded { return }
+        }
+        guard generation == resolveGeneration else { return }
+
+        guard let url = resolvedURL else {
+            if cacheEnabled, await loadFallbackCache(
+                for: track,
+                generation: generation,
+                resumeAt: resumeAt
+            ) {
+                return
+            }
+            handleUnplayable(track, reason: qishuiRefusal?.localizedDescription ?? unblockFailureReason?.localizedDescription)
+            return
+        }
+
+        servedQuality = data?.resolvedAudioQuality?.rawValue ?? data?.level
+        servedQishuiQualityOption = track.platformSong?.source == .qishui ? data?.qishuiQualityOption : nil
+        reportingBitrate = data.flatMap { $0.br > 0 ? $0.br / 1000 : nil }
+        if data?.freeTrialInfo != nil {
+            isTrial = true
+            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+        }
+        _ = await loadResolvedURL(track, url: url, durationMS: data?.time, generation: generation, resumeAt: resumeAt)
+    }
+
+    private func resolveAndLoadUnblocked(
+        _ track: Track,
+        generation: Int,
+        requiresActivePlayback: Bool = false,
+        resumeAt: TimeInterval = 0
+    ) async -> (loaded: Bool, failureReason: Error?) {
+        guard generation == resolveGeneration,
+              !requiresActivePlayback || isPlaying
+        else { return (false, nil) }
+
+        let resolution = await UnblockResolver.resolve(
+            track,
+            quality: SettingsManager.shared.preferredPlaybackQuality,
+            excluding: attemptedUnblockSources
+        )
+        attemptedUnblockSources.formUnion(resolution.attemptedSources)
+        guard let unblocked = resolution.source else { return (false, resolution.failureReason) }
+        guard generation == resolveGeneration,
+              !requiresActivePlayback || isPlaying
+        else { return (false, nil) }
+
+        currentUnblockSourceID = unblocked.id
+        unblockSource = unblocked.displayName
+        externalQualityTitle = unblocked.title
+        externalBitrate = unblocked.bitrate
+        reportingBitrate = unblocked.bitrate.map { $0 / 1000 }
+        servedQishuiQualityOption = nil
+        servedQuality = unblocked.quality?.rawValue
+        isTrial = false
+
+        let loadResult = await loadResolvedURL(
+            track,
+            url: unblocked.url,
+            durationMS: nil,
+            generation: generation,
+            resumeAt: resumeAt
+        )
+        guard case .loaded = loadResult else { return (false, nil) }
+
+        return (true, nil)
+    }
+
+    private func handleUnplayable(_ track: Track, reason explicitReason: String? = nil) {
+        consecutiveFailures += 1
+        let reason = explicitReason ?? track.playability(privilege: nil,
+                                       isLoggedIn: AccountStore.shared.isLoggedIn,
+                                       vipType: AccountStore.shared.vipType).reason
+        ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
+        guard isPlaying else {
+            clearEngine()
+            releaseCurrentPlaybackResources()
+            return
+        }
+        if consecutiveFailures < 5 {
+            advancingAfterFailure = true
+            advanceToNext(userInitiated: false)
+        } else {
+            isPlaying = false
+        }
+    }
+
+    private func loadResolvedURL(
+        _ track: Track,
+        url: URL,
+        durationMS: Int?,
+        generation: Int,
+        resumeAt: TimeInterval = 0
+    ) async -> ResolvedURLLoadResult {
+        // Skip a CDN host that just failed to connect (see NeteaseCDNHost).
+        let remote = url.isFileURL ? url : NeteaseCDNHost.preferred(for: url)
+
+        return await installResolvedAsset(
+            AVURLAsset(url: remote), for: track, generation: generation,
+            durationMS: durationMS, remoteURL: remote.isFileURL ? nil : remote, resumeAt: resumeAt
+        )
+    }
+
+    private func loadFallbackCache(
+        for track: Track,
+        generation: Int,
+        resumeAt: TimeInterval = 0
+    ) async -> Bool {
+        do {
+            guard let cached = try await AudioCache.shared.fallbackEntry(for: track.id) else { return false }
+            guard generation == resolveGeneration else { return true }
+            let lease = await AudioCache.shared.retain(cached)
+            guard generation == resolveGeneration else {
+                releaseAudioCacheLease(lease)
+                return true
+            }
+            servedQuality = AudioQualityCheck.localLevel(url: cached.fileURL, reported: cached.metadata.servedQuality)
+            servedQishuiQualityOption = nil
+            if case .unblock(let source) = cached.metadata.source {
+                unblockSource = source
+                externalQualityTitle = cachedQualityTitle(cached, track: track)
+            }
+            _ = await installResolvedAsset(
+                AVURLAsset(url: cached.fileURL),
+                for: track,
+                generation: generation,
+                durationMS: nil,
+                cacheLease: lease,
+                resumeAt: resumeAt
+            )
+            return true
+        } catch {
+            print("Audio cache fallback lookup failed: \(error)")
+            return false
+        }
+    }
+
+    /// The bitrate the source reported when the file was cached; only older
+    /// entries without one fall back to measuring the file.
+    private func cachedQualityTitle(_ cached: AudioCacheEntry, track: Track) -> String? {
+        servedQuality.flatMap(AudioQuality.init(rawValue:)).map { quality in
+            if let bitrate = cached.metadata.servedBitrate {
+                return AudioQualityOption.unifiedTitle(quality: quality, bitrate: Double(bitrate))
+            }
+            return AudioQualityOption.unifiedLocal(url: cached.fileURL, quality: quality, duration: track.duration).title
+        }
+    }
+
+    /// Install the standard deck callbacks (state / seek / end / failure).
+    /// Shared by the normal install and the crossfade swap, so a deck that
+    /// becomes the current engine behaves exactly like a freshly installed
+    /// one. The closures capture the track's own info; the installationID
+    /// guard is what retires them when the deck stops being current. They
+    /// read `self.engine` (not `deck`) for state, so they keep tracking the
+    /// current deck after a swap.
+    private func installEngineCallbacks(
+        _ deck: AudioPlaybackDeck,
+        for track: Track,
+        generation: Int,
+        installationID: UUID,
+        sourceID: AudioSourceID?,
+        remoteURL: URL?,
+        durationMS: Int?
+    ) {
+        deck.sampleSink = AudioSpectrum.shared.makeStreamingSink()
+        deck.onStateChanged = { [weak self] in
+            guard let self, generation == self.resolveGeneration, installationID == self.engineInstallationID else { return }
+            self.isBuffering = self.engine.state == .loading
+            self.updateLyricsCursor(at: self.livePlaybackTime)
+            NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: Double(self.engine.rate))
+        }
+        deck.onSeekCompleted = { [weak self] in
+            guard let self, installationID == self.engineInstallationID else { return }
+            self.finishSeek()
+        }
+        deck.onEnded = { [weak self] in
+            guard let self, generation == self.resolveGeneration, installationID == self.engineInstallationID else { return }
+            self.progress = self.engine.currentPlaybackTime ?? self.duration
+            self.handleItemEnded()
+        }
+        deck.onFailure = { [weak self] error in
+            // Leave the delegate stack before replacing/discarding its player.
+            Task { @MainActor in
+                guard let self, generation == self.resolveGeneration, installationID == self.engineInstallationID else { return }
+                // A quality replacement owns its rollback. It must not trigger
+                // the ordinary failure path that may advance to another song.
+                guard !self.isReplacingQualityStream else { return }
+                if let sourceID {
+                    self.handleUnblockItemFailure(track: track, generation: generation, sourceID: sourceID)
+                } else {
+                    self.handleItemFailure(track: track, generation: generation, remoteURL: remoteURL,
+                                           durationMS: durationMS, error: error)
+                }
+            }
+        }
+    }
+
+    private func installResolvedAsset(
+        _ asset: AVURLAsset,
+        for track: Track,
+        generation: Int,
+        durationMS: Int?,
+        remoteURL: URL? = nil,
+        cacheLease: UUID? = nil,
+        offlineLease: OfflinePlaybackLease? = nil,
+        resumeAt: TimeInterval = 0
+    ) async -> ResolvedURLLoadResult {
+        guard generation == resolveGeneration else {
+            if let cacheLease { releaseAudioCacheLease(cacheLease) }
+            if let offlineLease { Task { try? await OfflineStore.shared.release(offlineLease) } }
+            return .superseded
+        }
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        audioCacheLease = cacheLease
+        offlinePlaybackLease = offlineLease
+        let installationID = engineInstallationID
+        let sourceID = currentUnblockSourceID
+        if let remoteURL, SettingsManager.shared.enableAudioCache, !isTrial {
+            let writer = await StreamingAudioCacheWriter.make(
+                url: remoteURL, track: track,
+                requestedQuality: SettingsManager.shared.alwaysHighestAudioQuality
+                    ? (servedQuality ?? SettingsManager.shared.preferredPlaybackQuality.rawValue)
+                    : SettingsManager.shared.preferredPlaybackQuality.rawValue,
+                servedQuality: servedQuality,
+                source: unblockSource.map(AudioCacheSource.unblock) ?? .netease,
+                servedBitrate: unblockSource == nil ? nil : externalBitrate,
+                scope: AccountStore.shared.offlineScope)
+            guard generation == resolveGeneration, installationID == engineInstallationID else {
+                writer?.cancel()
+                return .superseded
+            }
+            streamCache = writer
+            engine.httpDataSink = writer.map { writer in { chunk in writer.receive(chunk) } }
+        }
+        installEngineCallbacks(engine, for: track, generation: generation,
+                               installationID: installationID, sourceID: sourceID,
+                               remoteURL: remoteURL, durationMS: durationMS)
+        if let durationMS, durationMS > 0 {
+            duration = TimeInterval(durationMS) / 1000
+            NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
+        }
+        let length = durationMS.map { TimeInterval($0) / 1000 } ?? duration
+        let initialPosition = max(0, length > 0.1 ? min(resumeAt, length - 0.1) : resumeAt)
+        zzTrace("install start=\(initialPosition) resumeAt=\(resumeAt) file=\(asset.url.isFileURL) ext=\(asset.url.pathExtension)")
+        let extendedBuffer = !asset.url.isFileURL
+            && ["lossless", "hires", "jyeffect", "sky", "jymaster"].contains(servedQuality ?? "")
+        let loaded = await engine.load(asset.url, identifier: track.id, startAt: initialPosition,
+                                       autoplay: isPlaying, bufferDuration: extendedBuffer ? 16 : 8)
+        guard generation == resolveGeneration, installationID == engineInstallationID else { return .superseded }
+        if loaded {
+            itemBecameReady(generation: generation)
+            if track.platformSong?.source == .qishui, asset.url.isFileURL,
+               let option = AudioQualityOption.qishuiLocal(url: asset.url, level: servedQuality, duration: duration) {
+                servedQishuiQualityOption = option
+            }
+            progress = livePlaybackTime
+            updateLyricsCursor(at: progress)
+            lyricsCursor.seekRevision &+= 1
+            if isPlaying { scrobbleStartIfNeeded() }
+            zzTrace("install loaded t=\(String(describing: engine.currentPlaybackTime)) progress=\(progress)")
+        }
+        return loaded ? .loaded : .superseded
+    }
+
+    private func handleUnblockItemFailure(
+        track: Track,
+        generation: Int,
+        sourceID: AudioSourceID
+    ) {
+        guard generation == resolveGeneration,
+              currentTrack?.id == track.id,
+              currentUnblockSourceID == sourceID
+        else { return }
+
+        currentUnblockSourceID = nil
+        unblockSource = nil
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        AudioSpectrum.shared.beginPreparing()
+
+        guard isPlaying else {
+            return
+        }
+
+        Task {
+            let unblocked = await resolveAndLoadUnblocked(
+                track,
+                generation: generation,
+                requiresActivePlayback: true
+            )
+            guard isPlaying else { return }
+            guard unblocked.loaded else {
+                guard generation == resolveGeneration else { return }
+                handleUnplayable(track, reason: unblocked.failureReason?.localizedDescription)
+                return
+            }
+        }
+    }
+
+    /// The song is playing for real: the failure streak is over.
+    private func itemBecameReady(generation: Int) {
+        guard generation == resolveGeneration else { return }
+        consecutiveFailures = 0
+    }
+
+    /// A NetEase stream or a cached file failed. The song gets one reload,
+    /// resuming where it stopped: on the CDN twin when the host could not be
+    /// reached (the caching loader already swaps hosts itself, so this covers
+    /// streams that bypass it), otherwise from a freshly resolved URL, since a
+    /// signature may have expired, the network changed, or the local file
+    /// was bad. With no network at all, or when the reload fails for lack of
+    /// one, a downloaded copy takes over; any other second failure goes to the
+    /// third-party sources, then skips.
+    private func handleItemFailure(
+        track: Track,
+        generation: Int,
+        remoteURL: URL?,
+        durationMS: Int?,
+        error: Error?
+    ) {
+        guard generation == resolveGeneration,
+              currentTrack?.id == track.id,
+              currentUnblockSourceID == nil
+        else { return }
+
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        let connectivity = error.map(ConnectivityFailure.matches) ?? false
+
+        guard itemRetryGeneration != generation else {
+            if connectivity {
+                handleConnectivityItemFailure(track: track, generation: generation)
+                return
+            }
+            Task {
+                let unblocked = await resolveAndLoadUnblocked(track, generation: generation)
+                guard unblocked.loaded else {
+                    guard generation == resolveGeneration else { return }
+                    handleUnplayable(track, reason: unblocked.failureReason?.localizedDescription)
+                    return
+                }
+            }
+            return
+        }
+        itemRetryGeneration = generation
+        let twin = remoteURL.flatMap { url in
+            error.flatMap { NeteaseCDNHost.failover(from: url, after: $0) }
+        }
+        // No network at all: the downloaded copy is the only way on.
+        if twin == nil, connectivity, usesOfflineQueue {
+            handleConnectivityItemFailure(track: track, generation: generation)
+            return
+        }
+        AudioSpectrum.shared.beginPreparing()
+        let resumeAt = progress > 1 ? progress : 0
+        zzTrace("itemFailure resumeAt=\(resumeAt) error=\(String(describing: error))")
+        Task {
+            if let twin {
+                _ = await loadResolvedURL(track, url: twin, durationMS: durationMS, generation: generation, resumeAt: resumeAt)
+            } else {
+                await resolveAndLoad(track, generation: generation, skipsLocalCopies: remoteURL == nil, resumeAt: resumeAt)
+            }
+        }
+    }
+
+    private func releaseAudioCacheLease(_ leaseID: UUID) {
+        Task {
+            do {
+                try await AudioCache.shared.release(leaseID)
+            } catch {
+                print("Audio cache could not release its playback lease: \(error)")
+            }
+        }
+    }
+
+    private func releaseCurrentPlaybackResources() {
+        let cacheLease = audioCacheLease
+        audioCacheLease = nil
+        streamCache?.cancel()
+        streamCache = nil
+        if let cacheLease {
+            releaseAudioCacheLease(cacheLease)
+        }
+        releaseOfflineLease()
+    }
+
+    private func displayLyrics(_ response: LyricResponse) {
+        lyrics = LyricsParser.parse(response, track: currentTrack)
+    }
+
+    func selectLyricsSource(_ source: LyricsSource) async {
+        guard let track = currentTrack else { return }
+        lyricsLoad?.task.cancel()
+        lyricsLoad = nil
+        source.save(for: track.id)
+        await loadLyrics(for: track, generation: resolveGeneration, userInitiated: true)
+        scheduleLyricsResync()
+    }
+
+    func loadCurrentLyricsIfNeeded() async {
+        guard lyrics == nil, let track = currentTrack else { return }
+        await loadLyrics(for: track, generation: resolveGeneration)
+    }
+
+    private func loadLyrics(for track: Track, generation: Int, userInitiated: Bool = false) async {
+        guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+        if let pending = lyricsLoad, pending.trackID == track.id, pending.generation == generation {
+            await pending.task.value
+            return
+        }
+        lyricsLoad?.task.cancel()
+        lyricsLoadFailed = false
+        // Owned by the player, so closing the lyric view does not cancel a
+        // useful request. Startup and presentation share this same task.
+        let requestID = UUID()
+        lyricsRequestID = requestID
+        let source = LyricsSource.saved(for: track.id)
+        if lyrics == nil { lyricsSource = source }
+        lyricsSourceLoading = true
+        let task = Task { await fetchLyrics(for: track, generation: generation, source: source, requestID: requestID, userInitiated: userInitiated) }
+        lyricsLoad = (track.id, generation, requestID, task)
+        await task.value
+        if lyricsLoad?.requestID == requestID {
+            lyricsLoad = nil
+        }
+    }
+
+    private func fetchLyrics(for track: Track, generation: Int, source: LyricsSource, requestID: UUID, userInitiated: Bool) async {
+        let scope = offlineAccountScope
+        defer { if lyricsRequestID == requestID { lyricsSourceLoading = false } }
+        do {
+            guard !usesOfflineQueue else { throw URLError(.notConnectedToInternet) }
+            let selection = try await AlternativeLyricsAPI.resolve(track: track, source: source, onUpdate: { [weak self] interim in
+                await MainActor.run {
+                    guard let self, self.lyricsRequestID == requestID,
+                          self.resolveGeneration == generation, self.currentTrack?.id == track.id else { return }
+                    self.displayLyrics(interim.response)
+                    self.lyricsSource = source
+                    self.resolvedLyricsSource = interim.source
+                    self.updateLyricsCursor(at: self.livePlaybackTime)
+                }
+            })
+            guard !Task.isCancelled, lyricsRequestID == requestID,
+                  generation == resolveGeneration, currentTrack?.id == track.id else { return }
+            displayLyrics(selection.response)
+            lyricsSource = source
+            resolvedLyricsSource = selection.source
+            updateLyricsCursor(at: livePlaybackTime)
+            if let scope, SettingsManager.shared.enableAudioCache || DownloadManager.shared.isDownloaded(trackID: track.id) {
+                await OfflineMetadataStore.shared.keepPlaybackData(track: track, scope: scope)
+            }
+        } catch {
+            guard !Task.isCancelled, lyricsRequestID == requestID,
+                  generation == resolveGeneration, currentTrack?.id == track.id else { return }
+            lyricsLoadFailed = lyrics == nil
+            // Keep the displayed lyrics and their selection if a replacement fails.
+            if lyrics != nil { lyricsSource.save(for: track.id) }
+            if let message = source.failureToast(for: error, userInitiated: userInitiated, keptLyrics: !(lyrics?.isEmpty ?? true)) {
+                ToastCenter.shared.show(message)
+            }
+        }
+    }
+
+    // MARK: - Offline playback
+
+    /// Downloads belong to one account; see `activateAccount`.
+    private var offlineAccountScope: String? { AccountStore.shared.offlineScope }
+    private var usesOfflineQueue: Bool { networkState.isKnown && !networkState.connected }
+
+    private func nextCandidates() -> [PlaybackQueueCandidate] {
+        PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
+                               fm: fmUpcoming, isFM: isFMMode, repeatAll: repeatMode == .all && source.qishuiFeed == nil)
+    }
+
+    /// Everything the prefetch window depends on. `@Published` fires before
+    /// the value lands, so the update itself waits for the next turn.
+    private func observePrefetchInputs() {
+        let player: [AnyPublisher<Void, Never>] = [
+            $queue.map { _ in }.eraseToAnyPublisher(), $shuffledQueue.map { _ in }.eraseToAnyPublisher(),
+            $shuffleEnabled.map { _ in }.eraseToAnyPublisher(), $playNextList.map { _ in }.eraseToAnyPublisher(),
+            $currentIndex.map { _ in }.eraseToAnyPublisher(), $currentTrack.map { _ in }.eraseToAnyPublisher(),
+            $fmUpcoming.map { _ in }.eraseToAnyPublisher(), $isFMMode.map { _ in }.eraseToAnyPublisher(),
+            $repeatMode.map { _ in }.eraseToAnyPublisher(), $isPlaying.map { _ in }.eraseToAnyPublisher(),
+            $isBuffering.map { _ in }.eraseToAnyPublisher(),
+        ]
+        let environment: [AnyPublisher<Void, Never>] = [
+            DownloadManager.shared.$network.map { _ in }.eraseToAnyPublisher(),
+            DownloadManager.shared.$jobs.map { _ in }.eraseToAnyPublisher(),
+            SettingsManager.shared.$enableAudioCache.map { _ in }.eraseToAnyPublisher(),
+            SettingsManager.shared.$audioQuality.map { _ in }.eraseToAnyPublisher(),
+            SettingsManager.shared.$alwaysHighestAudioQuality.map { _ in }.eraseToAnyPublisher(),
+            NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).map { _ in }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(player + environment)
+            .sink { [weak self] _ in self?.scheduleUpdatePrefetch() }
+            .store(in: &prefetchObservations)
+    }
+
+    private func scheduleUpdatePrefetch() {
+        guard !prefetchUpdateScheduled else { return }
+        prefetchUpdateScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.prefetchUpdateScheduled = false
+            self.updatePrefetch()
+        }
+    }
+
+    private func updatePrefetch() {
+        guard isPlaying, !isBuffering, SettingsManager.shared.enableAudioCache,
+              let current = currentTrack,
+              QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        else { cancelQishuiPrefetch(); queuePrefetcher.update(nil); return }
+        if current.platformSong?.source == .qishui {
+            queuePrefetcher.update(nil)
+            guard let next = nextCandidates().first?.track.platformSong?.qishui?.trackID else {
+                cancelQishuiPrefetch()
+                return
+            }
+            let quality = SettingsManager.shared.preferredPlaybackQuality
+            guard qishuiPrefetch?.trackID != next || qishuiPrefetch?.quality != quality else { return }
+            cancelQishuiPrefetch()
+            qishuiPrefetch = (next, quality, Task {
+                _ = try? await QishuiMusicAPI.shared.playback(trackID: next, quality: quality)
+            })
+            return
+        }
+        cancelQishuiPrefetch()
+        guard !SettingsManager.shared.alwaysHighestAudioQuality else { queuePrefetcher.update(nil); return }
+        let upcoming = PrefetchLimits().window(nextCandidates().map(\.track))
+        guard !upcoming.isEmpty else { queuePrefetcher.update(nil); return }
+        let scope = offlineAccountScope
+        let pending = Set(DownloadManager.shared.pendingJobs.filter { $0.accountScope == scope }.map(\.track.id))
+        queuePrefetcher.update(.init(scope: scope, currentTrackID: current.id, tracks: upcoming,
+                                     quality: SettingsManager.shared.preferredPlaybackQuality.rawValue,
+                                     pendingDownloadTrackIDs: pending))
+    }
+
+    private func cancelQishuiPrefetch() {
+        qishuiPrefetch?.task.cancel()
+        qishuiPrefetch = nil
+    }
+
+    /// A downloaded copy of the track. Online it must match the chosen quality
+    /// or better; offline, any quality will do.
+    private func acquireOfflineLease(for track: Track, generation: Int, reusing lease: OfflinePlaybackLease? = nil,
+                                     anyQuality: Bool = false,
+                                     preferredQuality: String? = nil) async -> OfflinePlaybackLease? {
+        let scope = offlineAccountScope
+        var lease = lease
+        if lease == nil, let scope {
+            lease = try? await OfflineStore.shared.acquire(accountScope: scope, trackID: track.id,
+                preferredQuality: preferredQuality ?? SettingsManager.shared.preferredPlaybackQuality.rawValue,
+                allowLowerQuality: anyQuality || !networkState.connected)
+        }
+        guard let lease else { return nil }
+        guard generation == resolveGeneration, scope == offlineAccountScope,
+              lease.descriptor.identity.accountScope == scope else {
+            try? await OfflineStore.shared.release(lease)
+            return nil
+        }
+        return lease
+    }
+
+    private func playOfflineFile(_ lease: OfflinePlaybackLease, for track: Track, generation: Int,
+                                 resumeAt: TimeInterval = 0) async {
+        servedQishuiQualityOption = nil
+        servedQuality = AudioQualityCheck.localLevel(url: lease.url, reported: lease.descriptor.identity.quality)
+        _ = await installResolvedAsset(AVURLAsset(url: lease.url), for: track, generation: generation,
+                                       durationMS: Int(lease.descriptor.duration * 1000),
+                                       offlineLease: lease, resumeAt: resumeAt)
+    }
+
+    /// The stream died for lack of network. A download of the same song picks
+    /// up where it stopped; otherwise the song is reported or skipped.
+    private func handleConnectivityItemFailure(track: Track, generation: Int) {
+        guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+        let position = max(progress, livePlaybackTime)
+        resolveGeneration += 1
+        let recovery = resolveGeneration
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        Task {
+            if let lease = await acquireOfflineLease(for: track, generation: recovery, anyQuality: true) {
+                await playOfflineFile(lease, for: track, generation: recovery, resumeAt: position)
+                return
+            }
+            guard recovery == resolveGeneration else { return }
+            unavailableOffline(track, generation: recovery, autoAdvance: currentWasAdvanced && position < 0.5)
+        }
+    }
+
+    private func releaseOfflineLease() {
+        guard let lease = offlinePlaybackLease else { return }
+        offlinePlaybackLease = nil
+        Task { try? await OfflineStore.shared.release(lease) }
+    }
+
+    private func unavailableOffline(_ track: Track, generation: Int, autoAdvance: Bool? = nil) {
+        guard generation == resolveGeneration else { return }
+        if autoAdvance ?? currentWasAdvanced {
+            advanceOffline(initialSkipped: 1, excludingFailedCurrent: true)
+            return
+        }
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        isPlaying = false
+        isBuffering = false
+        offlineIssue = .init(kind: .missingTrack, trackName: track.name)
+        NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+    }
+
+    func playNextAvailableOffline() {
+        offlineIssue = nil
+        advanceOffline()
+    }
+
+    /// Walks the upcoming list for the first song that is on this device.
+    private func advanceOffline(initialSkipped: Int = 0, excludingFailedCurrent: Bool = false) {
+        offlineScan?.cancel()
+        let requestID = UUID()
+        offlineScanID = requestID
+        resolveGeneration += 1
+        let generation = resolveGeneration
+        let scope = offlineAccountScope
+        var candidates = nextCandidates()
+        if excludingFailedCurrent { candidates.removeAll { $0.origin == .queue(currentIndex) } }
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        isPlaying = false
+        offlineScan = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.offlineScanID == requestID else { return }
+            let selected = try? await OfflineQueueSelector.firstAvailable(candidates, scope: scope,
+                quality: SettingsManager.shared.preferredPlaybackQuality.rawValue, store: .shared,
+                isCached: { await self.isCachedForOffline($0) })
+            guard !Task.isCancelled, self.offlineScanID == requestID, self.resolveGeneration == generation,
+                  self.offlineAccountScope == scope else {
+                if let lease = selected?.lease { try? await OfflineStore.shared.release(lease) }
+                return
+            }
+            self.offlineScan = nil
+            guard let selected else {
+                self.pendingAutoAdvance = false
+                self.offlineIssue = .init(kind: .emptyQueue, trackName: nil)
+                self.isBuffering = false
+                NowPlayingManager.shared.updateElapsed(self.progress, rate: 0)
+                return
+            }
+            // The queue may have been edited while the scan ran.
+            guard self.stillHolds(selected.candidate) else {
+                if let lease = selected.lease { try? await OfflineStore.shared.release(lease) }
+                self.advanceOffline(initialSkipped: initialSkipped, excludingFailedCurrent: excludingFailedCurrent)
+                return
+            }
+            switch selected.candidate.origin {
+            case .inserted(let index): self.playNextList.removeSubrange(0...index)
+            case .queue(let index):
+                if !self.playNextList.isEmpty { self.playNextList.removeAll() }
+                self.currentIndex = index
+            case .fm(let index): self.fmUpcoming.removeSubrange(0...index)
+            }
+            let skipped = initialSkipped + selected.skipped
+            self.pendingAutoAdvance = true
+            self.startPlaying(selected.candidate.track, localLease: selected.lease)
+            if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲")) }
+        }
+    }
+
+    /// Whether the song cache can play the track without the network.
+    private func isCachedForOffline(_ trackID: Int) async -> Bool {
+        guard SettingsManager.shared.enableAudioCache else { return false }
+        return (try? await AudioCache.shared.fallbackEntry(for: trackID)) != nil
+    }
+
+    private func stillHolds(_ candidate: PlaybackQueueCandidate) -> Bool {
+        switch candidate.origin {
+        case .inserted(let index): return playNextList.indices.contains(index) && playNextList[index].id == candidate.track.id
+        case .queue(let index): return activeQueue.indices.contains(index) && activeQueue[index].id == candidate.track.id
+        case .fm(let index): return fmUpcoming.indices.contains(index) && fmUpcoming[index].id == candidate.track.id
+        }
+    }
+
+    /// Downloads belong to one account. Audio leased under the previous
+    /// account stops, and the offline queue scan starts over.
+    func activateAccount(scope: String?) {
+        guard offlineActivatedScope != scope else { return }
+        offlineActivatedScope = scope
+        offlineScan?.cancel()
+        offlineScan = nil
+        offlineScanID = UUID()
+        offlineIssue = nil
+        scheduleUpdatePrefetch()
+        guard offlinePlaybackLease != nil else { return }
+        resolveGeneration += 1
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        isPlaying = false
+        NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+    }
+
+    // MARK: - Scrobble
+
+    private func samplePlaybackReporting() {
+        guard !isScrubbing, pendingSeek == nil else { return }
+        samplePlaybackReporting(position: engine.currentPlaybackTime ?? progress,
+            advancing: isPlaying && !isBuffering && engine.state == .playing)
+    }
+
+
+    private func samplePlaybackReporting(position: TimeInterval, advancing: Bool) {
+        kugouReporter.sample(position: position, advancing: advancing)
+        cloudHistoryReporter.sample(position: position, advancing: advancing)
+    }
+
+    private func scrobbleStartIfNeeded() {
+        guard let track = currentTrack else { return }
+        if !isTrial { cloudHistoryReporter.begin(track) }
+        kugouReporter.begin(track: track, position: engine.currentPlaybackTime ?? progress)
+        guard historySession == nil else { return }
+        let sourceID = source.sourceID > 0 ? source.sourceID : track.album.id
+        historySession = historyReporter.start(trackID: track.id, sourceID: sourceID,
+            duration: track.duration, quality: servedQuality, fee: track.fee, bitrate: reportingBitrate)
+    }
+
+    private func scrobbleIfNeeded(completed: Bool) {
+        cloudHistoryReporter.finish()
+        if source.qishuiFeed != nil { qishuiContinuation.record(currentTrack, position: progress) }
+        kugouReporter.finish(position: engine.currentPlaybackTime ?? progress, completed: completed)
+        guard let session = historySession, !scrobbled else { return }
+        scrobbled = true
+        historyReporter.finish(session, playbackTime: progress, duration: duration, completed: completed)
+    }
+
+    // MARK: - Shuffle helpers
+
+    private func reshuffle(keeping first: Track) {
+        var rest = queue
+        if let index = rest.firstIndex(where: { $0.id == first.id }) { rest.remove(at: index) }
+        rest.shuffle()
+        shuffledQueue = [first] + rest
+    }
+
+    // MARK: - Persistence
+
+    private static let recentContextsLimit = 6
+
+    private func recordRecent(_ context: PlayContext) {
+        recentContexts.removeAll { $0 == context }
+        recentContexts.insert(context, at: 0)
+        if recentContexts.count > Self.recentContextsLimit {
+            recentContexts.removeLast(recentContexts.count - Self.recentContextsLimit)
+        }
+    }
+
+    /// Reloads a place from the recents list and starts playing it again.
+    func play(context: PlayContext) {
+        // Personal FM is a stream, not a fixed list — restart it in place.
+        guard context.kind != .fm else { return startFM() }
+        Task {
+            do {
+                guard let resolved = try await resolve(context) else { return }
+                play(tracks: resolved.tracks, source: resolved.source, context: context)
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
+    func resolve(_ context: PlayContext) async throws -> (tracks: [Track], source: PlaySource)? {
+        try await OfflineContextResolver.resolve(context, offline: usesOfflineQueue) { try await resolveOnline(context) }
+    }
+
+    private func resolveOnline(_ context: PlayContext) async throws -> (tracks: [Track], source: PlaySource)? {
+        switch context.kind {
+        case .fm:
+            return nil
+        case .album:
+            return (try await NeteaseAPI.album(id: context.id).songs, .album(context.id))
+        case .artist:
+            return (try await NeteaseAPI.artist(id: context.id).hotSongs, .artist(context.id))
+        case .daily:
+            return (try await NeteaseAPI.dailyRecommendSongs(), .daily)
+        case .cloud:
+            let songs = try await NeteaseAPI.cloudSongs().data?.compactMap(\.simpleSong) ?? []
+            return (songs, .cloud)
+        case .recents:
+            if MusicProviderContext.shared.current == .qishui {
+                return (try await NeteaseAPI.recentSongs().map(\.song), .none)
+            }
+            guard let uid = AccountStore.shared.profile?.userId else { return nil }
+            return (try await NeteaseAPI.playRecords(uid: uid, week: false).map(\.song), .none)
+        case .heartbeat:
+            // Regenerated from a fresh seed, the same way the Home card does it.
+            guard let liked = AccountStore.shared.likedSongsPlaylist,
+                  let seed = AccountStore.shared.likedTrackIDs.randomElement() else { return nil }
+            let tracks = try await NeteaseAPI.intelligenceList(songID: seed, playlistID: liked.id)
+            return (tracks, .playlist(liked.id))
+        case .playlist:
+            let response = try await NeteaseAPI.playlistDetail(id: context.id)
+            if response.playlist.qishuiFeed != nil {
+                return (response.playlist.tracks, response.playlist.playSource)
+            }
+            var tracks = response.playlist.tracks
+            // /v6/playlist/detail only carries the first page of tracks.
+            let remaining = response.playlist.trackIds.map(\.id).dropFirst(tracks.count)
+            for chunk in stride(from: 0, to: remaining.count, by: 500)
+                .map({ Array(remaining.dropFirst($0).prefix(500)) }) {
+                guard let more = try? await NeteaseAPI.songDetails(ids: chunk) else { break }
+                tracks += more.songs
+            }
+            return (tracks, .playlist(context.id))
+        }
+    }
+
+    var playbackSession: PlaybackSession? {
+        guard let currentTrack else { return nil }
+        return PlaybackSession(accountID: playbackAccountID, queue: queue, orderedQueue: activeQueue,
+                               currentIndex: currentIndex, currentTrack: currentTrack, playNext: playNextList,
+                               source: source, repeatMode: repeatMode.rawValue, shuffled: shuffleEnabled,
+                               automaticOrder: false, isFM: isFMMode, progress: progress)
+    }
+
+    func resume(_ session: PlaybackSession) throws {
+        let accountID = AccountStore.shared.authenticatedAccountID
+        try session.validateAccess(accountID: accountID)
+        scrobbleIfNeeded(completed: false)
+        pause()
+        applyPlaybackSession(session)
+        startPlaying(session.currentTrack, resumeAt: session.progress)
+    }
+
+    private func applyPlaybackSession(_ session: PlaybackSession) {
+        // Materialize a Mac AutoMix order on iOS, which has no AutoMix engine.
+        queue = session.automaticOrder ? session.orderedQueue : session.queue
+        shuffledQueue = session.shuffled ? session.orderedQueue : []
+        shuffleEnabled = session.shuffled
+        currentIndex = session.currentIndex
+        currentTrack = session.currentTrack
+        playbackAccountID = session.accountID
+        playNextList = session.playNext
+        qishuiContinuation.reset()
+        qishuiFeedDrained = false
+        source = PlatformMusicAPI.shared.restoredPlaySource(session.source)
+        if let mode = RepeatMode(rawValue: session.repeatMode) { repeatMode = mode }
+        isFMMode = session.isFM
+        fmUpcoming = []
+        progress = session.progress
+        duration = session.currentTrack.duration
+        scrobbled = true
+    }
+
+    func checkpointPlayback() { samplePlaybackReporting(); persistState() }
+
+    func finishPlaybackReporting() async {
+        pause()
+        kugouReporter.finish(position: engine.currentPlaybackTime ?? progress, completed: false)
+        await kugouReporter.waitForPendingSubmissions(timeout: 3)
+    }
+
+    func suspendForAccountChange() {
+        cloudHistoryReporter.finish()
+        resolveGeneration += 1
+        trackResolution?.task.cancel()
+        trackResolution = nil
+        cancelQishuiPrefetch()
+        scrobbled = true
+        pause()
+        clearEngine()
+        releaseCurrentPlaybackResources()
+    }
+
+    func resetForMusicAccountChange() {
+        suspendForAccountChange()
+        qishuiContinuation.reset()
+        qishuiFeedDrained = false
+        queue = []; shuffledQueue = []; playNextList = []
+        currentTrack = nil; currentIndex = -1
+        recentContexts = []; source = .none; fmUpcoming = []
+        progress = 0; duration = 0
+        isPlaying = false; isBuffering = false; isFMMode = false
+        showNowPlaying = false
+        audioQualityBadgeState = nil
+        lyricsLoad?.task.cancel(); lyricsLoad = nil
+        lyricsRequestID = UUID(); lyrics = nil
+        lyricsSourceLoading = false
+        persistState()
+        NowPlayingManager.shared.clear()
+    }
+
+    private func persistState() {
+        lastPlaybackCheckpoint = .now
+        let state = PlaybackState(session: playbackSession, recentContexts: recentContexts, audioQualityBadge: audioQualityBadgeState)
+        PlaybackStateStorage.save(state, to: Self.stateFileURL)
+    }
+
+    private func restoreState() {
+        guard let data = try? Data(contentsOf: Self.stateFileURL),
+              let state = try? JSONDecoder().decode(PlaybackState.self, from: data)
+        else { return }
+        // Recents outlive the queue: restore them before bailing out on an
+        // empty queue, or the next played track persists an empty list over
+        // them and the Dock menu loses its history for good.
+        recentContexts = Array((state.recentContexts ?? []).prefix(Self.recentContextsLimit))
+        if let session = state.session {
+            do {
+                try session.validate()
+                guard (session.currentTrack.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else { recentContexts = []; return }
+                session.queue.forEach { PlatformMusicAPI.shared.restore($0) }
+                applyPlaybackSession(session)
+                audioQualityBadgeState = state.audioQualityBadge
+                NowPlayingManager.shared.updateMetadata(for: session.currentTrack, duration: duration)
+            } catch { ToastCenter.shared.show(error.localizedDescription) }
+            return
+        }
+        guard MusicProviderContext.shared.current == .netease, let legacy = state.legacy, !legacy.queue.isEmpty else { return }
+        queue = legacy.queue
+        shuffleEnabled = legacy.shuffle
+        if shuffleEnabled {
+            shuffledQueue = queue.shuffled()
+        }
+        if let id = legacy.currentID,
+           let idx = activeQueue.firstIndex(where: { $0.id == id }) {
+            currentIndex = idx
+            currentTrack = activeQueue[idx]
+            duration = activeQueue[idx].duration
+            NowPlayingManager.shared.updateMetadata(for: activeQueue[idx], duration: duration)
+        }
+    }
+
+    private static var stateFileURL: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Heartbeat", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        return support.appendingPathComponent("player-state.json")
+    }
+}
+
+// MARK: - AutoMixCoordinatorDelegate (smart mixing)
+
+extension PlayerService: AutoMixCoordinatorDelegate {
+    /// Local file URL for analysis. The song cache first; when the song
+    /// has no cached copy and "分析网络歌曲" (`analyzesStreamingTracks`)
+    /// is on, the whole song is downloaded on demand through the
+    /// playback resolve ladder (`resolveCrossfadeAsset`: cache, then the
+    /// official URL, then custom sources) and staged in tmp for the
+    /// analyzer — MeloX's chain (full download, staged, max 3 files).
+    /// A staged file still counts as streaming (`isDownloaded` false),
+    /// so the coordinator's gate still decides. Any failure — no track,
+    /// no URL, download error — returns nil and the planner falls back
+    /// to the fixed crossfade; the song switch never waits on this.
+    /// With the switch off, uncached songs stay unanalyzed, exactly as
+    /// before. The analysis download never touches AudioCache (no lease
+    /// to hold across the analysis, no race with playback's own cache
+    /// writer); the incoming song still ends up cached the normal way,
+    /// by playback's resource loader while it plays.
+    func autoMixLocalAudio(forTrackID trackID: Int) async -> AutoMixLocalAudio? {
+        let settings = SettingsManager.shared
+        let quality = settings.preferredPlaybackQuality
+        if settings.enableAudioCache {
+            do {
+                if let cached = try await AudioCache.shared.entry(
+                    for: trackID,
+                    requestedQuality: quality.rawValue,
+                    requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
+                ) {
+                    return AutoMixLocalAudio(fileURL: cached.fileURL, isDownloaded: true)
+                }
+            } catch {
+                // No cached copy: try the on-demand download below.
+            }
+        }
+        guard settings.autoMix.analyzesStreamingTracks else { return nil }
+        guard let track = trackForAutoMix(trackID: trackID) else { return nil }
+        guard let asset = await resolveCrossfadeAsset(for: track) else { return nil }
+        // The ladder may have found a cached copy after all (raced with
+        // playback caching it): use it as a download, not a staged file.
+        if asset.url.isFileURL {
+            if let lease = asset.cacheLease { releaseAudioCacheLease(lease) }
+            return AutoMixLocalAudio(fileURL: asset.url, isDownloaded: true)
+        }
+        guard asset.url.scheme?.lowercased() == "https"
+                || asset.url.scheme?.lowercased() == "http" else { return nil }
+        do {
+            let staged = try await autoMixAnalysisDownloader.stagedFile(
+                forTrackID: trackID, remoteURL: asset.url
+            )
+            return AutoMixLocalAudio(fileURL: staged, isDownloaded: false)
+        } catch {
+            // Download failed: the planner falls back — never block the switch.
+            return nil
+        }
+    }
+
+    /// The track behind an AutoMix pair side: the outgoing side is the
+    /// current track, the incoming side is in the play-next list or the
+    /// active queue (same lookup as `autoMixPlaybackURL`).
+    private func trackForAutoMix(trackID: Int) -> Track? {
+        if currentTrack?.id == trackID { return currentTrack }
+        return playNextList.first(where: { $0.id == trackID })
+            ?? activeQueue.first(where: { $0.id == trackID })
+    }
+
+    /// Playable URL for the incoming track, from the same ladder the
+    /// crossfade arm uses (cached file first, then official/custom URL).
+    /// A retained cache lease is released at once: the arm re-resolves
+    /// and holds its own lease, so keeping this one would pin the entry.
+    func autoMixPlaybackURL(forTrackID trackID: Int) async -> URL? {
+        guard let track = playNextList.first(where: { $0.id == trackID })
+            ?? activeQueue.first(where: { $0.id == trackID }) else { return nil }
+        guard let asset = await resolveCrossfadeAsset(for: track) else { return nil }
+        if let lease = asset.cacheLease { releaseAudioCacheLease(lease) }
+        return asset.url
+    }
+
+    func autoMixCurrentPlaybackTime() -> TimeInterval? {
+        livePlaybackTime
+    }
+}
+#endif
+
+#if os(iOS)
+import os
+private let zzLog = Logger(subsystem: "com.5suodiaowei.heartbeat.zz", category: "seek")
+func zzTrace(_ m: String) { zzLog.notice("ZZ \(m, privacy: .public)") }
+#endif

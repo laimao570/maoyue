@@ -1,0 +1,166 @@
+import Foundation
+import os
+
+/// MV highlight loops on disk, one per song. Lookups run in the background;
+/// until one succeeds the spatial/still cover shows. Everything here fails
+/// silently: a song with no usable MV simply keeps its other covers.
+@MainActor
+final class MVCoverStore {
+    static let shared = MVCoverStore()
+
+    private static let log = Logger(subsystem: "com.tinyixia.app", category: "mv-cover")
+
+    struct Entry: Codable, Equatable {
+        /// File name of the loop; nil when no MV could be used (`checkedAt`
+        /// then bounds how long before another attempt is made).
+        var file: String?
+        var checkedAt: Date
+    }
+
+    nonisolated static let maximumBytes: Int64 = 300 * 1024 * 1024
+    private static let failureLifetime: TimeInterval = 86_400
+
+    private let directory: URL
+    private let now: () -> Date
+    private var entries: [String: Entry]
+    private var inflight: [String: Task<URL?, Never>] = [:]
+    private var generation = 0
+
+    init(directory: URL = MVCoverStore.defaultDirectory,
+         now: @escaping () -> Date = Date.init) {
+        self.directory = directory
+        self.now = now
+        entries = (try? JSONDecoder().decode(
+            [String: Entry].self,
+            from: Data(contentsOf: Self.index(in: directory)))) ?? [:]
+    }
+
+    /// caches/com.tinyixia.app/mv-covers, next to the motion/spatial caches.
+    nonisolated static var defaultDirectory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("com.tinyixia.app/mv-covers", isDirectory: true)
+    }
+
+    private static func index(in directory: URL) -> URL {
+        directory.appendingPathComponent("index.json")
+    }
+
+    /// Platform-independent key: the same song from any service shares a loop.
+    nonisolated static func songKey(_ track: Track) -> String? {
+        let title = MotionCoverMatcher.normalized(track.name)
+        guard !title.isEmpty,
+              let artist = track.artists.first.map({ MotionCoverMatcher.normalized($0.name) }),
+              !artist.isEmpty else { return nil }
+        return "\(artist)|\(title)"
+    }
+
+    /// The saved loop, without waiting.
+    func cached(for track: Track) -> URL? {
+        guard let key = Self.songKey(track), let file = entries[key]?.file else { return nil }
+        let url = directory.appendingPathComponent(file)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// The highlight loop for the song, fetched and rendered when needed.
+    func video(for track: Track) async -> URL? {
+        guard let key = Self.songKey(track) else { return nil }
+        if let url = cached(for: track) {
+            try? FileManager.default.setAttributes(
+                [.modificationDate: now()], ofItemAtPath: url.path)
+            return url
+        }
+        if let entry = entries[key], entry.file == nil,
+           now().timeIntervalSince(entry.checkedAt) < Self.failureLifetime {
+            return nil
+        }
+
+        // Not tied to the caller: skipping on quickly must not throw away a
+        // lookup the next play of the song would only start again. Repeated
+        // calls for the same song share the one task.
+        let task = inflight[key] ?? Task { await self.load(track, key: key) }
+        inflight[key] = task
+        defer { if inflight[key] == task { inflight[key] = nil } }
+        return await task.value
+    }
+
+    private func load(_ track: Track, key: String) async -> URL? {
+        let started = generation
+        let query = MVCoverQuery(track: track)
+        let qq = MVCoverQQCredentials.current()
+        let name = "mv-\(Self.stableHash(key)).mp4"
+        let destination = directory.appendingPathComponent(name)
+
+        var rendered = false
+        if let source = await MVCoverSource().downloadMV(for: query, qq: qq) {
+            defer { try? FileManager.default.removeItem(at: source) }
+            try? FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            rendered = await MVCoverRenderer.render(source: source, to: destination)
+        }
+
+        // Cleared meanwhile: leave nothing behind.
+        guard generation == started else {
+            if rendered { try? FileManager.default.removeItem(at: destination) }
+            return nil
+        }
+        if rendered {
+            entries[key] = Entry(file: name, checkedAt: now())
+            trim(keeping: name)
+            save()
+            Self.log.info("已生成 MV 高光循环（\(track.name, privacy: .public)）")
+            return destination
+        }
+        entries[key] = Entry(file: nil, checkedAt: now())
+        save()
+        return nil
+    }
+
+    func clear() {
+        generation += 1
+        entries = [:]
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func save() {
+        entries = entries.filter {
+            $0.value.file != nil
+                || now().timeIntervalSince($0.value.checkedAt) < Self.failureLifetime
+        }
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(entries).write(
+            to: Self.index(in: directory), options: .atomic)
+    }
+
+    /// Drops the loops unused for longest once the folder outgrows its limit.
+    private func trim(keeping current: String) {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        let files = ((try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys))) ?? [])
+            .filter { $0.pathExtension == "mp4" }
+            .compactMap { url in
+                (try? url.resourceValues(forKeys: keys)).map {
+                    (url: url,
+                     size: Int64($0.fileSize ?? 0),
+                     used: $0.contentModificationDate ?? .distantPast)
+                }
+            }
+        var total = files.reduce(0) { $0 + $1.size }
+        for file in files.sorted(by: { $0.used < $1.used })
+        where total > Self.maximumBytes && file.url.lastPathComponent != current {
+            try? FileManager.default.removeItem(at: file.url)
+            entries = entries.filter { $0.value.file != file.url.lastPathComponent }
+            total -= file.size
+        }
+    }
+
+    private static func stableHash(_ text: String) -> String {
+        // FNV-1a; stable across launches, unlike Hasher.
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return String(hash, radix: 16)
+    }
+}

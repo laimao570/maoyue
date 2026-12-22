@@ -1,0 +1,85 @@
+#if os(iOS)
+import CoreMotion
+import SwiftUI
+
+/// Device tilt for the spatial cover, smoothed and clamped. The parallax
+/// stays clearly visible — the subject pops from the background — without
+/// the frame lurching.
+@MainActor
+final class TiltProvider: ObservableObject {
+    @Published private(set) var roll: Double = 0
+    @Published private(set) var pitch: Double = 0
+
+    private let manager = CMMotionManager()
+    private var baseRoll: Double?
+    private var basePitch: Double?
+
+    func start() {
+        guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
+        manager.deviceMotionUpdateInterval = 1.0 / 60
+        manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] motion, _ in
+            guard let self, let attitude = motion?.attitude else { return }
+            if baseRoll == nil {
+                baseRoll = attitude.roll
+                basePitch = attitude.pitch
+            }
+            let targetRoll = min(max(attitude.roll - (baseRoll ?? 0), -0.4), 0.4)
+            let targetPitch = min(max(attitude.pitch - (basePitch ?? 0), -0.4), 0.4)
+            roll += (targetRoll - roll) * 0.12
+            pitch += (targetPitch - pitch) * 0.12
+        }
+    }
+
+    func stop() {
+        manager.stopDeviceMotionUpdates()
+        baseRoll = nil
+        basePitch = nil
+        roll = 0
+        pitch = 0
+    }
+}
+
+/// Spatial-scene cover in the player: blurred background and lifted subject
+/// drifting against each other as the phone tilts.
+struct SpatialCoverView: View {
+    let layers: SpatialCoverLayers
+    let isPlaying: Bool
+
+    @StateObject private var tilt = TiltProvider()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geometry in
+            let side = max(geometry.size.width, geometry.size.height)
+            // Foreground travels further than the background; the difference
+            // is the depth. Amplitudes are tuned to read clearly at arm's
+            // length without overshooting.
+            let foregroundX = reduceMotion ? 0 : tilt.roll * 42
+            let foregroundY = reduceMotion ? 0 : tilt.pitch * 30
+            let backgroundX = reduceMotion ? 0 : -tilt.roll * 24
+            let backgroundY = reduceMotion ? 0 : -tilt.pitch * 18
+            ZStack {
+                Image(uiImage: layers.background)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: side * 1.12, height: side * 1.12)
+                    .offset(x: backgroundX, y: backgroundY)
+                Image(uiImage: layers.foreground)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: side * 1.06, height: side * 1.06)
+                    .offset(x: foregroundX, y: foregroundY)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+        }
+        .onAppear { if isPlaying { tilt.start() } }
+        .onDisappear { tilt.stop() }
+        .onChange(of: isPlaying) { playing in
+            if playing { tilt.start() } else { tilt.stop() }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif

@@ -1,0 +1,6 @@
+// Shared product identity. Do not put signing credentials in this file.
+CODA_APP_NAME = tin一下
+CODA_BUNDLE_IDENTIFIER = com.tinyixia.app
+CODA_DEVELOPMENT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER).dev
+CODA_REPOSITORY = laimao570/tin-yixia
+CODA_DEVELOPER_NAME = laimao570

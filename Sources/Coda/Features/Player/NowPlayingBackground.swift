@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Adapted from MeloX 4934cc9 (GPL-3.0-only). See ThirdPartyNotices/MeloX.md.
+// MeloX's version reads `AppSettings` from the environment; this one
+// reads Heartbeat's `SettingsManager`. The flowing-light style is Coda's
+// Metal fluid background (see NowPlayingFluidBackground.swift), with the
+// colour slider wired into its shader saturation; the motion clock runs
+// at Coda's fixed speed; the blurred-artwork style is unchanged.
+
+import QuartzCore
+import SwiftUI
+
+/// Player background, switching on the `playerBackgroundStyle` setting:
+/// flowing light (Coda's fluid background) or blurred artwork.
+struct NowPlayingBackground: View {
+    @EnvironmentObject private var settings: SettingsManager
+    @Environment(\.accessibilityReduceMotion)
+    private var accessibilityReduceMotion
+
+    let artworkURL: URL?
+    let isPlaying: Bool
+    /// Freeze the animation on its last frame (a Menu is open over it).
+    var frozen: Bool = false
+
+    /// Artwork image and extracted colours for the fluid background,
+    /// loaded from the artwork URL. The palette transition interpolates
+    /// the colours over 0.8s on a song change instead of jumping.
+    @State private var fluidArtwork: PlatformImage?
+    @State private var paletteTransition = ArtworkPaletteTransition()
+
+    init(
+        artworkURL: URL?,
+        isPlaying: Bool,
+        frozen: Bool = false
+    ) {
+        self.artworkURL = artworkURL
+        self.isPlaying = isPlaying
+        self.frozen = frozen
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color.black
+
+                backgroundContent(in: proxy.size)
+                    .transition(.opacity)
+            }
+            .frame(
+                width: proxy.size.width,
+                height: proxy.size.height
+            )
+            .clipped()
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+        .animation(
+            accessibilityReduceMotion
+                ? nil
+                : .easeInOut(duration: 0.55),
+            value: settings.playerBackgroundStyle
+        )
+        .task(id: fluidArtworkTaskID) {
+            await loadFluidArtwork()
+        }
+    }
+
+    @ViewBuilder
+    private func backgroundContent(
+        in size: CGSize
+    ) -> some View {
+        switch settings.playerBackgroundStyle {
+        case .flowingLight:
+            NowPlayingFluidBackground(
+                artwork: fluidArtwork,
+                artworkKey: artworkURL?.absoluteString,
+                paletteTransition: paletteTransition,
+                playing: isPlaying && !frozen,
+                saturation: effectiveSaturation
+            )
+            .frame(
+                width: size.width,
+                height: size.height
+            )
+
+        case .blurredArtwork:
+            blurredArtworkBackground(in: size)
+        }
+    }
+
+    @ViewBuilder
+    private func blurredArtworkBackground(
+        in size: CGSize
+    ) -> some View {
+        AsyncImage(url: artworkURL) { phase in
+            if case .success(let image) = phase {
+                image
+                    .resizable()
+                    .scaledToFill()
+                    .frame(
+                        width: size.width,
+                        height: size.height
+                    )
+                    .clipped()
+                    .scaleEffect(1.0)
+                    .blur(
+                        radius:
+                            CGFloat(
+                                settings
+                                    .playerBackgroundBlur
+                            )
+                    )
+                    .saturation(
+                        effectiveSaturation
+                    )
+            }
+        }
+    }
+
+    /// Slider value (0...2.0) remapped so the direction reads
+    /// clearly: the raw value is too narrow on dark artwork — the
+    /// low end still looks coloured and the high end barely more
+    /// vivid, which reads as the slider working backwards. Squaring
+    /// keeps 100% at 1.0, pulls the low end to grey (0) and pushes
+    /// the high end to clearly vivid (4.0). Bigger slider =
+    /// more colour, smaller = greyer.
+    private var effectiveSaturation: Double {
+        let value = settings.playerBackgroundSaturation
+        return value * value
+    }
+
+    private var fluidArtworkTaskID: FluidArtworkTaskID {
+        FluidArtworkTaskID(
+            artworkURL: artworkURL,
+            usesFlowingLight:
+                settings.playerBackgroundStyle
+                    == .flowingLight
+        )
+    }
+
+    private func loadFluidArtwork() async {
+        guard settings.playerBackgroundStyle
+            == .flowingLight else {
+            return
+        }
+        guard let artworkURL else {
+            fluidArtwork = nil
+            paletteTransition.transition(to: .fallback, at: CACurrentMediaTime(), allowsAnimation: !accessibilityReduceMotion)
+            return
+        }
+        guard let image = await ImageCache.shared.image(for: artworkURL),
+              !Task.isCancelled
+        else {
+            fluidArtwork = nil
+            paletteTransition.transition(to: .fallback, at: CACurrentMediaTime(), allowsAnimation: !accessibilityReduceMotion)
+            return
+        }
+        fluidArtwork = image
+        paletteTransition.transition(
+            to: ArtworkPalette.extract(
+                from: image,
+                cacheKey: artworkURL.absoluteString
+            ),
+            at: CACurrentMediaTime(),
+            allowsAnimation: !accessibilityReduceMotion
+        )
+    }
+}
+
+private struct FluidArtworkTaskID: Equatable {
+    let artworkURL: URL?
+    let usesFlowingLight: Bool
+}
