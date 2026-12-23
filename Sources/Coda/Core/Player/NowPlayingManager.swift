@@ -18,6 +18,10 @@ final class NowPlayingManager {
     private var currentCover: PlatformImage?
     private var lastWrittenElapsed: TimeInterval?
     private var lastWrittenRate: Double?
+    /// Whether a 3:4 animated artwork is mounted for the current track.
+    /// The lock-screen fullscreen page needs the tall key; a square-only
+    /// placeholder must not count as "dynamic cover done".
+    private var hasTallAnimatedArtwork = false
 
     private init() {}
 
@@ -146,6 +150,20 @@ final class NowPlayingManager {
         NotificationCenter.default.publisher(for: AICoverStore.didCacheNotification)
             .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
             .store(in: &playbackStateCancellables)
+        // The element engine renders the lock-screen 3:4 cut in the
+        // background (square first for the player page); when it lands,
+        // mount it if the current track still has no tall artwork.
+        #if os(iOS)
+        NotificationCenter.default.publisher(
+            for: ElementMotionEngine.didRenderTallNotification)
+            .sink { [weak self] note in
+                guard let self, !self.hasTallAnimatedArtwork,
+                      note.userInfo?["key"] as? String == self.currentKey
+                else { return }
+                self.reapplyDynamicArtwork()
+            }
+            .store(in: &playbackStateCancellables)
+        #endif
     }
 
     private func reapplyDynamicArtwork() {
@@ -187,6 +205,7 @@ final class NowPlayingManager {
         currentKey = key
         currentTrack = track
         currentCover = nil
+        hasTallAnimatedArtwork = false
         lastWrittenElapsed = nil
         lastWrittenRate = nil
         info = [
@@ -320,13 +339,18 @@ final class NowPlayingManager {
         //    the lock screen is animated within seconds, not after a
         //    network lookup that may never answer.
         var spatialApplied = false
-        if !elementApplied, settings.spatialCoverEnabled {
+        // Also when the element layer only produced the square cut
+        // (tall still rendering in the background): the lock screen
+        // needs a 3:4 video to go fullscreen, so mount the spatial
+        // tall cut as placeholder without replacing the element square.
+        if !hasTallAnimatedArtwork, settings.spatialCoverEnabled {
             let videos = await withTimeout(25) {
                 await SpatialCoverEngine.sweepVideos(for: track, cover: cover)
             }
             guard current() else { return }
             if let videos, videos.tall != nil || videos.square != nil {
-                await setAnimatedArtwork(tall: videos.tall, square: videos.square,
+                await setAnimatedArtwork(tall: videos.tall,
+                                         square: elementApplied ? nil : videos.square,
                                          source: "spatial", key: key, cover: cover, generation: generation)
                 spatialApplied = true
             }
@@ -393,7 +417,8 @@ final class NowPlayingManager {
 
         // 6. No MV: keep the placeholder already applied; if none was
         //    (spatial disabled + weak/no element), guarantee a video.
-        if elementApplied || spatialApplied { return }
+        if hasTallAnimatedArtwork { return }
+        _ = elementApplied; _ = spatialApplied
         do {
             let videos = await withTimeout(25) {
                 await SpatialCoverEngine.sweepVideos(for: track, cover: cover)
@@ -411,15 +436,25 @@ final class NowPlayingManager {
     /// their inflight work and cache the result.
     private func withTimeout<T>(_ seconds: Double,
                                 _ operation: @escaping () async -> T?) async -> T? {
-        await withTaskGroup(of: T??.self) { group in
-            group.addTask { await operation() }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(seconds))
-                return nil
+        // True race via unstructured tasks: a task group would wait for
+        // a cancelled-but-uncooperative child (element/spatial renders
+        // ignore cancellation), so the "timeout" never actually fired
+        // and the lock-screen mount could stall for the whole render.
+        await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var resumed = false
+            func resume(_ value: T?) {
+                lock.lock()
+                let first = !resumed
+                resumed = true
+                lock.unlock()
+                if first { continuation.resume(returning: value) }
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? nil
+            Task { resume(await operation()) }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                resume(nil)
+            }
         }
     }
 
@@ -467,6 +502,10 @@ final class NowPlayingManager {
             changed = true
         }
         if changed, stillCurrent() {
+            if tall != nil,
+               info[MPNowPlayingInfoProperty3x4AnimatedArtwork] != nil {
+                hasTallAnimatedArtwork = true
+            }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
@@ -500,6 +539,9 @@ final class NowPlayingManager {
         // sample rate makes the system re-read (and can drop/reset) the
         // animated artwork. Write at most once a second, on rate change,
         // or on a seek jump; the system extrapolates between writes.
+        // Never write an elapsed-only dictionary before metadata: that
+        // would replace the system card with a blank one.
+        guard currentKey != nil, !info.isEmpty else { return }
         let rateChanged = lastWrittenRate == nil || abs((lastWrittenRate ?? 0) - rate) > 0.001
         let due = lastWrittenElapsed.map { abs(elapsed - $0) >= 1.0 } ?? true
         guard rateChanged || due else { return }
@@ -520,6 +562,7 @@ final class NowPlayingManager {
         currentKey = nil
         currentTrack = nil
         currentCover = nil
+        hasTallAnimatedArtwork = false
         lastWrittenElapsed = nil
         lastWrittenRate = nil
         info = [:]

@@ -88,6 +88,10 @@ struct CustomSourceTests {
         let second = try await store.importScript(Data(Self.script.utf8), fileName: "fixture.js")
         #expect(store.sources.count == 1)
         #expect(first.id == second.id)
+        // Import returns once saved; loading finishes in the background.
+        for _ in 0..<100 where store.sources[0].capabilities == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(store.sources[0].capabilities?["wy"] == ["128k", "320k", "flac"])
         #expect(CustomSourceStore(fileURL: file).sources.map(\.name) == ["Fixture Source"])
         await #expect(throws: CustomSourceStore.ImportError.self) {

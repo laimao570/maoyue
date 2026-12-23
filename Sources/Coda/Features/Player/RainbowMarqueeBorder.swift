@@ -2,7 +2,9 @@
 // Rainbow progress ring around the player-page cover, in the visual
 // language of a floating-button progress ring: a faint full track, the
 // played portion as a rainbow-gradient arc, marquee light dots running
-// along the played arc, and a glowing head dot at the progress tip.
+// along the played arc, and a soft head dot at the progress tip.
+// Style B (chosen): low-saturation pastel rainbow, thin ring, no
+// breathing/pulse, slow marquee dots.
 // Progress = live playback position / duration, read every frame from
 // the position closure, so it advances while playing, freezes on
 // pause, follows seeks, and resets on track change. Two weights for
@@ -16,15 +18,15 @@ enum RainbowMarqueeStyle {
 
     var lineWidth: CGFloat {
         switch self {
-        case .thin: return 3
-        case .thickGlow: return 7
+        case .thin: return 2.5
+        case .thickGlow: return 5
         }
     }
 
     var glowRadius: CGFloat {
         switch self {
-        case .thin: return 6
-        case .thickGlow: return 16
+        case .thin: return 3
+        case .thickGlow: return 8
         }
     }
 }
@@ -40,12 +42,12 @@ struct RainbowMarqueeBorder: View {
     /// Total track duration in seconds; 0 shows the empty track only.
     var duration: TimeInterval = 0
     /// Seconds per full hue-wheel turn.
-    var period: Double = 6
+    var period: Double = 18
 
     private var animating: Bool { isPlaying && !reduceMotion }
 
     var body: some View {
-        TimelineView(.animation(paused: !animating)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animating)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let phase = time.truncatingRemainder(dividingBy: period) / period
             ring(fraction: progressFraction, phase: phase, time: time)
@@ -75,17 +77,16 @@ struct RainbowMarqueeBorder: View {
                         gradient,
                         style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .round)
                     )
-                    .shadow(color: .pink.opacity(0.55), radius: style.glowRadius)
-                    .shadow(color: .cyan.opacity(0.45), radius: style.glowRadius)
+                    .shadow(color: .pink.opacity(0.22), radius: style.glowRadius)
                     if animating {
                         // Marquee light dots running along the played arc.
                         arc.stroke(
-                            Color.white.opacity(0.9),
+                            Color.white.opacity(0.75),
                             style: StrokeStyle(
                                 lineWidth: style.lineWidth + 1,
                                 lineCap: .round,
-                                dash: [0.1, 18],
-                                dashPhase: -time * 42
+                                dash: [0.1, 26],
+                                dashPhase: -time * 14
                             )
                         )
                     }
@@ -97,13 +98,12 @@ struct RainbowMarqueeBorder: View {
 
     private func headDot(fraction: Double, size: CGSize, time: Double) -> some View {
         let point = perimeterPoint(fraction: fraction, size: size)
-        let pulse: CGFloat = animating ? 1 + 0.18 * CGFloat(sin(time * 4)) : 1
-        let diameter = (style.lineWidth + 5) * pulse
+        // No breathing pulse (style B): fixed-size head dot.
+        let diameter = style.lineWidth + 4
         return Circle()
             .fill(Color.white)
             .frame(width: diameter, height: diameter)
-            .shadow(color: .pink.opacity(0.8), radius: style.glowRadius)
-            .shadow(color: .cyan.opacity(0.7), radius: style.glowRadius)
+            .shadow(color: .pink.opacity(0.35), radius: style.glowRadius)
             .position(point)
     }
 
@@ -112,7 +112,7 @@ struct RainbowMarqueeBorder: View {
     /// and the head dot always agree.
     private func progressPath(fraction: Double, size: CGSize) -> Path {
         var path = Path()
-        let steps = max(2, Int(fraction * 180))
+        let steps = max(2, Int(fraction * 96))
         for step in 0...steps {
             let point = perimeterPoint(
                 fraction: fraction * Double(step) / Double(steps), size: size)
@@ -190,7 +190,8 @@ struct RainbowMarqueeBorder: View {
         )
     }
 
-    static let rainbowColors: [Color] = [
-        .red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red,
-    ]
+    /// Low-saturation pastel rainbow (saturation ~0.38).
+    static let rainbowColors: [Color] = (0...8).map { step in
+        Color(hue: Double(step) / 8, saturation: 0.38, brightness: 0.96)
+    }
 }

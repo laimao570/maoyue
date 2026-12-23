@@ -147,7 +147,12 @@ struct NowPlayingBackground: View {
             paletteTransition.transition(to: .fallback, at: CACurrentMediaTime(), allowsAnimation: !accessibilityReduceMotion)
             return
         }
-        guard let image = await ImageCache.shared.image(for: artworkURL),
+        // Bound the decode: the fluid shader caps at 960px and the palette
+        // samples 10x10, so the original-size cover was decoded in full
+        // on page open for nothing. 768 matches the artwork decode and
+        // usually hits the same cache entry.
+        let boundedURL = artworkURL.absoluteString.resizedImageURL(768) ?? artworkURL
+        guard let image = await ImageCache.shared.image(for: boundedURL),
               !Task.isCancelled
         else {
             fluidArtwork = nil

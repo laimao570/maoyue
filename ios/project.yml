@@ -66,7 +66,6 @@ targets:
         CURRENT_PROJECT_VERSION: $(CURRENT_PROJECT_VERSION)
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
-
   HeartbeatCoreTests:
     type: bundle.unit-test
     platform: iOS
@@ -107,24 +106,11 @@ schemes:
     archive:
       config: Release
   MaoyueWidgets:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: MaoyueWidgets/MaoyueWidgets.swift
-      - path: ../Sources/Coda/Features/Widgets/WidgetSharedStore.swift
-    settings:
-      base:
-        PRODUCT_NAME: MaoyueWidgets
-        PRODUCT_BUNDLE_IDENTIFIER: $(CODA_BUNDLE_IDENTIFIER).widgets
-        INFOPLIST_FILE: MaoyueWidgets/Info.plist
-        CODE_SIGN_ENTITLEMENTS: MaoyueWidgets/MaoyueWidgets.entitlements
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 猫乐
-        MARKETING_VERSION: $(MARKETING_VERSION)
-        CURRENT_PROJECT_VERSION: $(CURRENT_PROJECT_VERSION)
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SKIP_INSTALL: YES
-
+    build:
+      targets:
+        MaoyueWidgets: all
+    run:
+      config: Debug
   HeartbeatCoreTests:
     build:
       targets:

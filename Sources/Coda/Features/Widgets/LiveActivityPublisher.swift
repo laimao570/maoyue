@@ -65,7 +65,7 @@ enum LiveActivityPublisher {
 
     // MARK: - Relay
 
-    /// Relays progress every 2 s (the system's per-animation cap)
+    /// Relays progress every 4 s (halved: the expanded bar is system-driven)
     /// while playing: extrapolated position + marquee phase. Paused
     /// playback sends one final static state with the frozen position.
     @available(iOS 16.1, *)
@@ -74,10 +74,10 @@ enum LiveActivityPublisher {
         guard let snapshot = lastSnapshot, snapshot.isPlaying else { return }
         relayTask = Task { @MainActor in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(4))
                 guard !Task.isCancelled, let current = lastSnapshot,
                       current.isPlaying, enabled else { return }
-                ringDegrees = (ringDegrees + 60)
+                ringDegrees = (ringDegrees + 120)
                     .truncatingRemainder(dividingBy: 360)
                 await upsert(snapshot: current)
             }

@@ -3,14 +3,32 @@ import UniformTypeIdentifiers
 
 /// Pickers and alerts for the custom-source section, hosted on the settings
 /// Form (iOS dismisses presentations hosted on a Section when the List re-renders).
+/// The one alert this section presents. Several `.alert` modifiers chained
+/// on the same view conflict in SwiftUI (only one reliably presents), which
+/// swallowed import-failure messages: the file was picked, nothing seemed
+/// to happen. Error and delete share this single alert; the link prompt is
+/// a sheet instead of a second alert.
+enum CustomSourcesAlert: Identifiable {
+    case error(String)
+    case delete(CustomSource)
+
+    var id: String {
+        switch self {
+        case .error(let message): return "error:\(message)"
+        case .delete(let source): return "delete:\(source.id)"
+        }
+    }
+}
+
 @MainActor
 final class CustomSourcesPresentation: ObservableObject {
     @Published var showsFileImporter = false
     @Published var showsLinkPrompt = false
     @Published var link = ""
     @Published var isImporting = false
-    @Published var importError: String?
-    @Published var pendingDeletion: CustomSource?
+    @Published var activeAlert: CustomSourcesAlert?
+
+    func showError(_ message: String) { activeAlert = .error(message) }
 
     func importFile(_ url: URL) { importFiles([url]) }
 
@@ -26,12 +44,11 @@ final class CustomSourcesPresentation: ObservableObject {
             for url in urls {
                 do {
                     let data = try await Self.readPickedFile(url)
+                    // Saved = imported. Script loading continues in the
+                    // background and its result shows on the row; it must
+                    // not turn a successful import into a failure message.
                     let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
-                    if case .failed(let message) = CustomSourceStore.shared.statuses[source.id] {
-                        failures.append("「\(source.name)」已导入但加载失败：\(message)")
-                    } else {
-                        imported.append(source.name)
-                    }
+                    imported.append(source.name)
                 } catch {
                     failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
                 }
@@ -42,7 +59,7 @@ final class CustomSourcesPresentation: ObservableObject {
                     : String(localized: "已导入 \(imported.count) 个音源"))
             }
             if !failures.isEmpty {
-                importError = failures.joined(separator: "\n")
+                showError(failures.joined(separator: "\n"))
             }
         }
     }
@@ -61,31 +78,45 @@ final class CustomSourcesPresentation: ObservableObject {
         }
         if let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
            values.isUbiquitousItem == true,
-           values.ubiquitousItemDownloadingStatus != .current {
+           values.ubiquitousItemDownloadingStatus == .notDownloaded {
+            // Only .notDownloaded needs waiting: .downloaded already has the
+            // bytes on disk, and waiting for .current stalled imports for
+            // the full poll window on files that were ready to read.
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            for _ in 0..<100 {
+            for _ in 0..<50 {
                 let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
                     .ubiquitousItemDownloadingStatus
-                if status == .current { break }
+                if status == .current || status == .downloaded { break }
                 try await Task.sleep(for: .milliseconds(200))
             }
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            let coordinator = NSFileCoordinator(filePresenter: nil)
-            var coordinationError: NSError?
-            coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
-                do {
-                    continuation.resume(returning: try Data(contentsOf: readURL))
-                } catch {
-                    continuation.resume(throwing: NSError(
-                        domain: "maoyue.custom-source", code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试（\(error.localizedDescription)）")]))
+        // Coordinated read first (file providers, iCloud); if coordination
+        // itself fails, fall back to a plain read before giving up, and
+        // report the real underlying error either way.
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                let resumed = ResumeGuard()
+                let coordinator = NSFileCoordinator(filePresenter: nil)
+                var coordinationError: NSError?
+                coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
+                    do {
+                        let data = try Data(contentsOf: readURL)
+                        if resumed.claim() { continuation.resume(returning: data) }
+                    } catch {
+                        if resumed.claim() { continuation.resume(throwing: error) }
+                    }
+                }
+                if let coordinationError, resumed.claim() {
+                    continuation.resume(throwing: coordinationError)
                 }
             }
-            if let coordinationError {
-                continuation.resume(throwing: NSError(
-                    domain: "maoyue.custom-source", code: 3,
-                    userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试（\(coordinationError.localizedDescription)）")]))
+        } catch {
+            do {
+                return try Data(contentsOf: url)
+            } catch {
+                let nsError = error as NSError
+                throw NSError(domain: "maoyue.custom-source", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试（\(nsError.domain) \(nsError.code)：\(nsError.localizedDescription)）")])
             }
         }
     }
@@ -99,14 +130,14 @@ final class CustomSourcesPresentation: ObservableObject {
             Platform.copyToPasteboard(string: try CustomSourceStore.shared.exportData())
             ToastCenter.shared.show(String(localized: "已复制 \(CustomSourceStore.shared.sources.count) 个音源到剪贴板"))
         } catch {
-            importError = error.localizedDescription
+            showError(error.localizedDescription)
         }
     }
 
     func importFromClipboard() {
         guard !isImporting else { return }
         guard let text = Platform.pasteboardString, !text.isEmpty else {
-            importError = String(localized: "剪贴板里没有音源")
+            showError(String(localized: "剪贴板里没有音源"))
             return
         }
         isImporting = true
@@ -116,7 +147,7 @@ final class CustomSourcesPresentation: ObservableObject {
                 let count = try await CustomSourceStore.shared.importData(text)
                 ToastCenter.shared.show(String(localized: "已从剪贴板导入 \(count) 个音源"))
             } catch {
-                importError = error.localizedDescription
+                showError(error.localizedDescription)
             }
         }
     }
@@ -128,15 +159,25 @@ final class CustomSourcesPresentation: ObservableObject {
             defer { isImporting = false }
             do {
                 let source = try await operation()
-                if case .failed(let message) = CustomSourceStore.shared.statuses[source.id] {
-                    importError = String(localized: "已导入「\(source.name)」，但加载失败：\(message)")
-                } else {
-                    ToastCenter.shared.show(String(localized: "已导入「\(source.name)」"))
-                }
+                ToastCenter.shared.show(String(localized: "已导入「\(source.name)」"))
             } catch {
-                importError = error.localizedDescription
+                showError(error.localizedDescription)
             }
         }
+    }
+}
+
+/// Claims a continuation resume exactly once (coordinator accessor and its
+/// error path must never both resume).
+private final class ResumeGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }
 
@@ -305,7 +346,7 @@ struct CustomSourcesSection: View {
             }
             Divider()
             Button(role: .destructive) {
-                presentation.pendingDeletion = source
+                presentation.activeAlert = .delete(source)
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -493,34 +534,62 @@ struct CustomSourcesPresenter: ViewModifier {
                 case .success(let urls):
                     presentation.importFiles(urls)
                 case .failure(let error):
-                    if (error as NSError).code != NSUserCancelledError { presentation.importError = error.localizedDescription }
+                    if (error as NSError).code != NSUserCancelledError { presentation.showError(error.localizedDescription) }
                 }
             }
-            .alert("从链接导入", isPresented: $presentation.showsLinkPrompt) {
-                TextField("https://", text: $presentation.link)
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                Button("导入") { presentation.importLink(presentation.link) }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("输入音源脚本的下载地址")
+            .sheet(isPresented: $presentation.showsLinkPrompt) {
+                CustomSourceLinkPrompt(presentation: presentation)
             }
-            .alert("导入失败", isPresented: Binding(get: { presentation.importError != nil },
-                                                set: { if !$0 { presentation.importError = nil } })) {
-                Button("好", role: .cancel) { presentation.importError = nil }
-            } message: {
-                Text(presentation.importError ?? "")
+            .alert(item: $presentation.activeAlert) { alert in
+                switch alert {
+                case .error(let message):
+                    Alert(title: Text("导入失败"), message: Text(message),
+                          dismissButton: .default(Text("好")))
+                case .delete(let source):
+                    Alert(title: Text("删除音源？"),
+                          message: Text("将删除「\(source.name)」，之后需要重新导入才能使用。"),
+                          primaryButton: .destructive(Text("删除")) { CustomSourceStore.shared.remove(source.id) },
+                          secondaryButton: .cancel(Text("取消")))
+                }
             }
-            .alert("删除音源？", isPresented: Binding(get: { presentation.pendingDeletion != nil },
-                                                 set: { if !$0 { presentation.pendingDeletion = nil } }),
-                   presenting: presentation.pendingDeletion) { source in
-                Button("删除", role: .destructive) { CustomSourceStore.shared.remove(source.id) }
-                Button("取消", role: .cancel) {}
-            } message: { source in
-                Text("将删除「\(source.name)」，之后需要重新导入才能使用。")
+    }
+}
+
+
+/// Link import as a small sheet, so the section needs only one alert.
+private struct CustomSourceLinkPrompt: View {
+    @ObservedObject var presentation: CustomSourcesPresentation
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("从链接导入").font(.headline)
+            Text("输入音源脚本的下载地址")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField("https://", text: $presentation.link)
+                #if os(iOS)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }
+                Button("导入") {
+                    presentation.importLink(presentation.link)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(presentation.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+        }
+        .padding(20)
+        #if os(iOS)
+        .presentationDetents([.height(220)])
+        #else
+        .frame(minWidth: 380)
+        #endif
     }
 }

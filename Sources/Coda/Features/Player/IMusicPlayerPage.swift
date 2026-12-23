@@ -1284,7 +1284,15 @@ struct IMusicPlayerPage: View {
                         .allowsHitTesting(false)
                 }
             }
-            .shadow(color: .black.opacity(size > 120 ? 0.32 : 0.2), radius: size > 120 ? 22 : 6, y: size > 120 ? 12 : 3)
+            // Shadow on a static background shape, not on the artwork
+            // stack: with a dynamic-cover video inside, .shadow on the
+            // stack forces an offscreen shadow pass every video frame.
+            .background {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(.black.opacity(0.01))
+                    .shadow(color: .black.opacity(size > 120 ? 0.32 : 0.2),
+                            radius: size > 120 ? 22 : 6, y: size > 120 ? 12 : 3)
+            }
             .frame(width: size, height: size)
             .accessibilityLabel("专辑封面")
             .accessibilityIdentifier(identifier)
@@ -1637,6 +1645,9 @@ struct IMusicScrubber: View {
             qualityProbeTask?.cancel()
         }
         .task {
+            // Let the page entrance finish before the network probe and
+            // its state churn compete with the presentation animation.
+            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
             startQualityProbe()
         }
     }

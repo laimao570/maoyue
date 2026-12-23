@@ -38,15 +38,17 @@ final class CustomSourceStore: ObservableObject {
     }
 
     enum ImportError: LocalizedError {
-        case empty, tooLarge, notScript, invalidURL, download(Int)
+        case empty, tooLarge, notScript, undecodable, invalidURL, download(Int), saveFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .empty: return String(localized: "文件为空")
             case .tooLarge: return String(localized: "脚本超过 5 MB")
             case .notScript: return String(localized: "不是落雪音源脚本（没找到 lx 接口），请确认选的是 .js 音源文件")
+            case .undecodable: return String(localized: "文件编码无法识别（不是 UTF-8/UTF-16/GBK 文本），请确认选的是 .js 音源文件")
             case .invalidURL: return String(localized: "请输入 http 或 https 链接")
             case .download(let status): return String(localized: "下载失败（HTTP \(status)）")
+            case .saveFailed(let reason): return String(localized: "保存音源失败：\(reason)")
             }
         }
     }
@@ -81,10 +83,15 @@ final class CustomSourceStore: ObservableObject {
         guard !data.isEmpty else { throw ImportError.empty }
         guard data.count <= Self.maximumScriptSize else { throw ImportError.tooLarge }
         guard let text = Self.decodeScript(data) else {
-            throw ImportError.notScript
+            throw ImportError.undecodable
         }
         let source = try upsert(script: text, fallbackName: (fileName as NSString).deletingPathExtension, sourceURL: sourceURL)
-        _ = try? await capabilities(of: source.id)
+        // Importing must not wait for the script to initialise: init can do
+        // network requests and take up to the 12 s timeout per file, so a
+        // batch import looked stuck and a slow script read as "cannot
+        // import" even though the source was already saved. Load in the
+        // background; the row shows 加载中/可用/失败 as it settles.
+        Task { _ = try? await capabilities(of: source.id) }
         return source
     }
 
@@ -131,13 +138,21 @@ final class CustomSourceStore: ObservableObject {
             isEnabled: isEnabled ?? existing.map { sources[$0].isEnabled } ?? true,
             importedAt: Date(),
             capabilities: nil)
+        let previous = sources
         if let existing {
             sources[existing] = source
         } else {
             sources.append(source)
         }
         unload(source.id)
-        save()
+        do {
+            try saveOrThrow()
+        } catch {
+            // Never report success for a source that did not reach disk:
+            // it would vanish on relaunch and look like a failed import.
+            sources = previous
+            throw ImportError.saveFailed(error.localizedDescription)
+        }
         return source
     }
 
@@ -192,7 +207,7 @@ final class CustomSourceStore: ObservableObject {
             return count
         }
         let source = try upsert(script: trimmed, fallbackName: "", sourceURL: nil)
-        _ = try? await capabilities(of: source.id)
+        Task { _ = try? await capabilities(of: source.id) }
         return 1
     }
 
@@ -318,10 +333,16 @@ final class CustomSourceStore: ObservableObject {
 
     private func save() {
         do {
-            let data = try JSONEncoder().encode(sources)
-            try data.write(to: fileURL, options: .atomic)
+            try saveOrThrow()
         } catch {
             Self.log.error("save error=\(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func saveOrThrow() throws {
+        let data = try JSONEncoder().encode(sources)
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: .atomic)
     }
 }

@@ -16,7 +16,7 @@ final class TiltProvider: ObservableObject {
 
     func start() {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
-        manager.deviceMotionUpdateInterval = 1.0 / 60
+        manager.deviceMotionUpdateInterval = 1.0 / 30
         manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] motion, _ in
             guard let self, let attitude = motion?.attitude else { return }
             if baseRoll == nil {
@@ -25,8 +25,12 @@ final class TiltProvider: ObservableObject {
             }
             let targetRoll = min(max(attitude.roll - (baseRoll ?? 0), -0.4), 0.4)
             let targetPitch = min(max(attitude.pitch - (basePitch ?? 0), -0.4), 0.4)
-            roll += (targetRoll - roll) * 0.12
-            pitch += (targetPitch - pitch) * 0.12
+            // Quantised publish: a still phone must not re-render the
+            // cover 30x/s for sub-pixel tilt noise.
+            let nextRoll = roll + (targetRoll - roll) * 0.12
+            let nextPitch = pitch + (targetPitch - pitch) * 0.12
+            if abs(nextRoll - roll) > 0.002 { roll = nextRoll }
+            if abs(nextPitch - pitch) > 0.002 { pitch = nextPitch }
         }
     }
 

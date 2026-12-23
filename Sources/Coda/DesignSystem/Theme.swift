@@ -2,9 +2,9 @@ import SwiftUI
 
 /// Design tokens: color, radius, spacing, layout metrics.
 enum Theme {
-    /// NetEase red, tuned slightly warmer for macOS.
-    static let accent = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
-    static let accentDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
+    /// Cat-series blue, matching the app icon base color.
+    static let accent = Color(red: 0.102, green: 0.431, blue: 0.878) // #1A6EE0
+    static let accentDeep = Color(red: 0.055, green: 0.322, blue: 0.702) // #0E52B3
 
     /// Shared translucent surface for the iPad navigation and playback bars.
     static let barMaterial: Material = .regular
@@ -33,7 +33,7 @@ enum Theme {
     }
 
     static let accentGradient = LinearGradient(
-        colors: [Color(red: 0.973, green: 0.357, blue: 0.357), accentDeep],
+        colors: [Color(red: 0.243, green: 0.561, blue: 0.949), accentDeep],
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
 

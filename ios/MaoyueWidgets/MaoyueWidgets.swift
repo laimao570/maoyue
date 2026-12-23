@@ -430,9 +430,13 @@ struct RainbowProgressRing: View {
     var body: some View {
         GeometryReader { geometry in
             let size = min(geometry.size.width, geometry.size.height)
+            // Style B: low-saturation pastel rainbow, matching the
+            // player-page ring; no breathing/pulse.
             let gradient = AngularGradient(
-                colors: [.red, .orange, .yellow, .green, .cyan,
-                         .blue, .purple, .pink, .red],
+                colors: (0...8).map { step in
+                    Color(hue: Double(step) / 8,
+                          saturation: 0.38, brightness: 0.96)
+                },
                 center: .center,
                 angle: .degrees(state.ringDegrees))
             ZStack {
@@ -446,16 +450,16 @@ struct RainbowProgressRing: View {
                                                    lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     if state.isPlaying {
-                        // Marquee dots along the played arc; dashPhase
-                        // rides the same 2 s relay as ringDegrees.
+                        // Slow marquee dots along the played arc;
+                        // dashPhase rides the relay as ringDegrees.
                         Circle()
                             .trim(from: 0, to: fraction)
-                            .stroke(Color.white.opacity(0.9),
+                            .stroke(Color.white.opacity(0.75),
                                     style: StrokeStyle(
                                         lineWidth: lineWidth + 0.5,
                                         lineCap: .round,
-                                        dash: [0.1, 7],
-                                        dashPhase: -state.ringDegrees / 6))
+                                        dash: [0.1, 10],
+                                        dashPhase: -state.ringDegrees / 18))
                             .rotationEffect(.degrees(-90))
                     }
                     headDot(size: size)
@@ -473,7 +477,7 @@ struct RainbowProgressRing: View {
         return Circle()
             .fill(Color.white)
             .frame(width: lineWidth + 3, height: lineWidth + 3)
-            .shadow(color: .pink.opacity(0.8), radius: 4)
+            .shadow(color: .pink.opacity(0.35), radius: 3)
             .position(
                 x: radius + CGFloat(cos(angle)) * radius,
                 y: radius + CGFloat(sin(angle)) * radius

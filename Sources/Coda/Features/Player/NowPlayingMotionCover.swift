@@ -123,6 +123,10 @@ struct LoopingVideo: UIViewRepresentable {
 
     func updateUIView(_ view: LoopingVideoView, context: Context) {
         view.onReady = onReady
+        // Layer upgrades (element -> MV -> real motion) reuse the same
+        // player/layer and only swap the item; previously the URL change
+        // was ignored and the placeholder video kept playing.
+        view.setURL(url)
         view.playing = playing
     }
 
@@ -141,8 +145,19 @@ final class LoopingVideoView: UIView {
     private var looper: AVPlayerLooper?
     private var readiness: NSKeyValueObservation?
     private var activation: NSObjectProtocol?
+    private var currentURL: URL
+
+    func setURL(_ url: URL) {
+        guard url != currentURL else { return }
+        currentURL = url
+        looper?.disableLooping()
+        player.removeAllItems()
+        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        apply()
+    }
 
     init(url: URL) {
+        currentURL = url
         super.init(frame: .zero)
         player.isMuted = true
         player.allowsExternalPlayback = false

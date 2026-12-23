@@ -45,15 +45,30 @@ struct ElementMotionAnalysis {
     /// Cover title text boxes (normalised, top-left origin): text moves
     /// too — a light sweep + breathing glow, never warped, stays legible.
     let textRects: [CGRect]
+    /// Text reveal (1989-style): per-glyph boxes in reading order
+    /// (normalised, top-left origin), the extracted glyph pixels for
+    /// each box (transparent elsewhere), and the cover with the text
+    /// area covered over. Empty/nil when extraction was not convincing;
+    /// the light sweep above is the fallback then.
+    let textGlyphRects: [CGRect]
+    let textGlyphImages: [CGImage]
+    let cleanCover: CGImage?
 
-    var hasMotion: Bool { !masks.isEmpty || !eyeRects.isEmpty || !textRects.isEmpty }
+    var hasMotion: Bool {
+        !masks.isEmpty || !eyeRects.isEmpty || !textRects.isEmpty
+            || textGlyphRects.count >= 2
+    }
 
     /// Strong = a real element visibly moves (flame/water/cloud/foliage/
-    /// neon/smoke covering a meaningful area, or blinking eyes). Weak =
-    /// only glow shimmer / text sweep / hair: pretty, but it must not
-    /// block the MV highlight loop from ever showing.
+    /// neon/smoke covering a meaningful area, blinking eyes, or title
+    /// text/numbers revealing glyph by glyph). Weak = only glow
+    /// shimmer / text sweep / hair: pretty, but it must not block the
+    /// MV highlight loop from ever showing. A typography cover with a
+    /// working text reveal is strong on its own — the reveal IS the
+    /// motion, it no longer falls through to MV.
     var isStrong: Bool {
         if !eyeRects.isEmpty { return true }
+        if textGlyphRects.count >= 2 { return true }
         let moving: [CoverElement] = [.flame, .water, .cloud, .vegetation, .neon, .smoke]
         return moving.reduce(0) { $0 + (coverage[$1] ?? 0) } >= 0.02
     }
@@ -76,7 +91,7 @@ enum ElementMotionEngine {
     static func analyse(cover: UIImage) async -> ElementMotionAnalysis? {
         let prepared = downscaled(cover)
         guard let cgImage = prepared.cgImage else { return nil }
-        return await Task.detached(priority: .userInitiated) {
+        return await Task.detached(priority: .utility) {
             analyse(cgImage: cgImage)
         }.value
     }
@@ -209,10 +224,11 @@ enum ElementMotionEngine {
             ? CGRect(x: particleMinX, y: particleMinY,
                      width: particleMaxX - particleMinX, height: particleMaxY - particleMinY)
             : nil
-        let textBoxes = textRects(cgImage: cgImage)
+        let textLayout = textLayout(cgImage: cgImage)
+        let textBoxes = textLayout.lines
         // Typography covers: large text area means the grey/white
         // glyphs were misread as smoke/cloud/water and would warp.
-        // Keep only the text sweep (weak), so MV can take over.
+        // Drop those masks; the text reveal below is the motion.
         let textArea = textBoxes.reduce(0) { $0 + $1.width * $1.height }
         if textArea > 0.15 {
             for kind in [CoverElement.smoke, .cloud, .water, .glow] {
@@ -220,28 +236,255 @@ enum ElementMotionEngine {
                 coverage[kind] = nil
             }
         }
+        let reveal = textReveal(cgImage: cgImage, glyphRects: textLayout.glyphs)
         let analysis = ElementMotionAnalysis(
             masks: masks, coverage: coverage, eyeRects: eyes, particleRegion: region,
-            textRects: textBoxes)
+            textRects: textBoxes,
+            textGlyphRects: reveal?.rects ?? [],
+            textGlyphImages: reveal?.images ?? [],
+            cleanCover: reveal?.cleanCover)
         guard analysis.hasMotion else { return nil }
-        log.info("元素动态识别：\(String(describing: coverage), privacy: .public) 眼睛 \(eyes.count)")
+        log.info("元素动态识别：\(String(describing: coverage), privacy: .public) 眼睛 \(eyes.count) 文字逐字 \(analysis.textGlyphRects.count)")
         return analysis
     }
 
-    /// Title text boxes via Vision OCR (geometry only, content unused).
-    private static func textRects(cgImage: CGImage) -> [CGRect] {
+    /// Title text layout via Vision OCR: line boxes plus per-glyph
+    /// boxes in reading order (lines top to bottom, glyphs left to
+    /// right), normalised with top-left origin. Glyph boxes come from
+    /// `VNRecognizedText.boundingBox(for:)` per character; when Vision
+    /// cannot place a character the line box is split evenly as an
+    /// approximation. Content itself is never used or stored.
+    private static func textLayout(cgImage: CGImage)
+        -> (lines: [CGRect], glyphs: [CGRect]) {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
+        request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         guard (try? handler.perform([request])) != nil,
-              let results = request.results else { return [] }
-        return results.compactMap { obs in
-            guard obs.topCandidates(1).first?.confidence ?? 0 > 0.3 else { return nil }
+              let results = request.results else { return ([], []) }
+        func topLeft(_ b: CGRect) -> CGRect {
+            CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        }
+        let observations = results.compactMap { obs -> (line: CGRect, glyphs: [CGRect])? in
+            guard let candidate = obs.topCandidates(1).first,
+                  candidate.confidence > 0.3 else { return nil }
             let b = obs.boundingBox // normalised, bottom-left origin
-            guard b.width > 0.08, b.height > 0.02, b.height < 0.3 else { return nil }
-            return CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
-        }.prefix(6).map { $0 }
+            guard b.width > 0.05, b.height > 0.015, b.height < 0.35 else { return nil }
+            let text = candidate.string
+            let characters = Array(text)
+            guard characters.count >= 2, characters.count <= 40 else {
+                return (topLeft(b), [])
+            }
+            var glyphs: [CGRect] = []
+            var placed = true
+            for index in characters.indices {
+                let range = NSRange(location: index, length: 1)
+                if let box = try? candidate.boundingBox(for: range) {
+                    glyphs.append(topLeft(box.boundingBox))
+                } else {
+                    placed = false
+                    break
+                }
+            }
+            if !placed || glyphs.count != characters.count {
+                // Even split approximation across the line box.
+                let step = b.width / CGFloat(characters.count)
+                glyphs = characters.indices.map { index in
+                    topLeft(CGRect(x: b.minX + step * CGFloat(index), y: b.minY,
+                                   width: step, height: b.height))
+                }
+            }
+            // Spaces and punctuation reveal with their neighbours: keep
+            // only boxes with real area, order preserved.
+            glyphs = glyphs.filter { $0.width > 0.004 && $0.height > 0.01 }
+            return (topLeft(b), glyphs)
+        }
+        .sorted { $0.line.minY < $1.line.minY }
+        .prefix(6)
+        let lines = observations.map { $0.line }
+        var glyphs = observations.flatMap { $0.glyphs }
+        if glyphs.count > 64 { glyphs = Array(glyphs.prefix(64)) }
+        return (lines, glyphs)
+    }
+
+    /// Extracts the glyph layer and a text-free base cover.
+    ///
+    /// For each glyph box (slightly expanded) the border ring's median
+    /// colour is taken as the local background; pixels far from it are
+    /// glyph pixels and keep their original colour with alpha scaled
+    /// by distance, so anti-aliased edges stay soft. The base cover
+    /// removes the glyphs morphologically (feathered), which hides
+    /// the original text without inventing detail. Returns nil when
+    /// extraction looks
+    /// unconvincing (too few/many glyph pixels) — the caller then
+    /// keeps the light-sweep fallback and MV can still take over.
+    private static func textReveal(cgImage: CGImage, glyphRects: [CGRect])
+        -> (rects: [CGRect], images: [CGImage], cleanCover: CGImage)? {
+        guard glyphRects.count >= 2 else { return nil }
+        let width = cgImage.width, height = cgImage.height
+        guard width >= 128, height >= 128,
+              let pixels = rgbaPixels(of: cgImage, width: width, height: height)
+        else { return nil }
+        var layer = [UInt8](repeating: 0, count: width * height * 4)
+        var glyphPixels = 0
+        var boxPixels = 0
+        var lightGlyphPixels = 0
+        var darkGlyphPixels = 0
+        for rect in glyphRects {
+            let expanded = rect.insetBy(dx: -rect.width * 0.08,
+                                        dy: -rect.height * 0.08)
+            let x0 = max(0, Int(expanded.minX * CGFloat(width)))
+            let x1 = min(width, Int(expanded.maxX * CGFloat(width)))
+            let y0 = max(0, Int(expanded.minY * CGFloat(height)))
+            let y1 = min(height, Int(expanded.maxY * CGFloat(height)))
+            guard x1 - x0 >= 4, y1 - y0 >= 4 else { continue }
+            // Border ring median = local background colour.
+            var ring: [(Int, Int, Int)] = []
+            for x in x0..<x1 {
+                for y in [y0, y1 - 1] {
+                    let i = (y * width + x) * 4
+                    ring.append((Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2])))
+                }
+            }
+            for y in y0..<y1 {
+                for x in [x0, x1 - 1] {
+                    let i = (y * width + x) * 4
+                    ring.append((Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2])))
+                }
+            }
+            guard !ring.isEmpty else { continue }
+            func median(_ values: [Int]) -> Int {
+                let sorted = values.sorted()
+                return sorted[sorted.count / 2]
+            }
+            let bgR = median(ring.map { $0.0 })
+            let bgG = median(ring.map { $0.1 })
+            let bgB = median(ring.map { $0.2 })
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    let i = (y * width + x) * 4
+                    let dr = Int(pixels[i]) - bgR
+                    let dg = Int(pixels[i + 1]) - bgG
+                    let db = Int(pixels[i + 2]) - bgB
+                    let distance = Double(dr * dr + dg * dg + db * db).squareRoot()
+                    boxPixels += 1
+                    // Below 36: background. Above 110: solid glyph.
+                    // Between: anti-aliased edge, partial alpha.
+                    guard distance > 36 else { continue }
+                    let alpha = min(1.0, (distance - 36) / 74)
+                    if alpha > 0.5 {
+                        glyphPixels += 1
+                        let glyphLuminance = Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2])
+                        if glyphLuminance > bgR + bgG + bgB {
+                            lightGlyphPixels += 1
+                        } else {
+                            darkGlyphPixels += 1
+                        }
+                    }
+                    let existing = Double(layer[i + 3]) / 255
+                    if alpha > existing {
+                        layer[i] = pixels[i]
+                        layer[i + 1] = pixels[i + 1]
+                        layer[i + 2] = pixels[i + 2]
+                        layer[i + 3] = UInt8(alpha * 255)
+                    }
+                }
+            }
+        }
+        guard boxPixels > 0 else { return nil }
+        let fill = Double(glyphPixels) / Double(boxPixels)
+        guard fill > 0.03, fill < 0.65 else { return nil }
+        guard let provider = CGDataProvider(data: Data(layer) as CFData),
+              let layerImage = CGImage(
+                width: width, height: height, bitsPerComponent: 8,
+                bitsPerPixel: 32, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue:
+                    CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil,
+                shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        // Per-glyph crops for the renderer (reading order preserved).
+        var rects: [CGRect] = []
+        var images: [CGImage] = []
+        for rect in glyphRects {
+            let expanded = rect.insetBy(dx: -rect.width * 0.08,
+                                        dy: -rect.height * 0.08)
+            let crop = CGRect(
+                x: max(0, expanded.minX * CGFloat(width)),
+                y: max(0, expanded.minY * CGFloat(height)),
+                width: min(CGFloat(width), expanded.width * CGFloat(width)),
+                height: min(CGFloat(height), expanded.height * CGFloat(height)))
+            guard crop.width >= 4, crop.height >= 4,
+                  let image = layerImage.cropping(to: crop) else { continue }
+            rects.append(expanded)
+            images.append(image)
+        }
+        guard rects.count >= 2,
+              let clean = cleanCover(cgImage: cgImage, glyphRects: rects,
+                                     glyphsAreLight: lightGlyphPixels >= darkGlyphPixels)
+        else { return nil }
+        return (rects, images, clean)
+    }
+
+    /// Cover with the glyphs removed morphologically: light glyphs on
+    /// a darker ground are erased by a minimum filter, dark glyphs by
+    /// a maximum filter (radius wider than a typical stroke), then a
+    /// light blur, composited only inside the feathered glyph boxes.
+    /// A pixellate/blur fill was tried first and left grey ghosts of
+    /// large display type — morphology actually removes the strokes.
+    /// Over busy artwork a soft patch can still remain; extraction
+    /// quality is device-verified, and the reveal only runs when the
+    /// fill gate above passed.
+    private static func cleanCover(cgImage: CGImage, glyphRects: [CGRect],
+                                   glyphsAreLight: Bool) -> CGImage? {
+        let size = CGSize(width: cgImage.width, height: cgImage.height)
+        let cover = CIImage(cgImage: cgImage)
+        let side = max(size.width, size.height)
+        let filled = cover.clampedToExtent()
+            .applyingFilter(glyphsAreLight ? "CIMorphologyMinimum" : "CIMorphologyMaximum",
+                            parameters: ["inputRadius": max(10, side * 0.035)])
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: side * 0.008)
+            .cropped(to: cover.extent)
+        // Feathered mask over the glyph boxes (CIImage bottom-left).
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let maskImage = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor.white.cgColor)
+            for rect in glyphRects {
+                let box = CGRect(
+                    x: rect.minX * size.width, y: rect.minY * size.height,
+                    width: rect.width * size.width, height: rect.height * size.height)
+                    .insetBy(dx: -size.width * 0.01, dy: -size.height * 0.01)
+                cg.fill(box)
+            }
+        }
+        guard let maskCI = CIImage(image: maskImage) else { return nil }
+        // Same construction as hairMask: UIKit-drawn mask and the cover
+        // share CIImage space, no manual flip.
+        let featheredMask = maskCI.clampedToExtent()
+            .applyingGaussianBlur(sigma: side * 0.006)
+            .cropped(to: cover.extent)
+        let composited = filled.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: cover,
+            kCIInputMaskImageKey: featheredMask,
+        ]).cropped(to: cover.extent)
+        return ciContext.createCGImage(composited, from: cover.extent)
+    }
+
+    private static func rgbaPixels(of cgImage: CGImage, width: Int, height: Int) -> [UInt8]? {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        // Bitmap memory row 0 is the image top, matching the
+        // normalised top-left glyph rects (same as rgbaPixels side:).
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return pixels
     }
 
     private static func rgbaPixels(of cgImage: CGImage, side: Int) -> [UInt8]? {
@@ -422,11 +665,78 @@ enum ElementMotionEngine {
     /// Renders (or reuses) element-motion loops: 720x960 for the lock
     /// screen, 720x720 for the player. Nil when analysis found nothing
     /// convincing — callers fall through to the sharp spatial layer.
+    // In-flight dedupe: the player page and the lock-screen path ask
+    // for the same track at the same moment; without this both analyse
+    // and render both cuts concurrently (double CPU, same tmp file).
+    private static let inFlightLock = NSLock()
+    private static var inFlight: [String: Task<(tall: URL?, square: URL?, strong: Bool)?, Never>] = [:]
+    private static var strongCache: [String: Bool] = [:]
+    /// Tall cuts currently rendering in the background, by file name, so a
+    /// later call for the same song doesn't start a second writer on the
+    /// same temporary file.
+    private static var tallRendering: Set<String> = []
+
+    /// Posted (userInfo["key"] = artworkKey) when a background tall cut
+    /// finishes, so the lock-screen path can mount the 3:4 artwork it
+    /// was missing. Without this the square-only placeholder stayed
+    /// mounted forever and the lock screen never went fullscreen.
+    nonisolated static let didRenderTallNotification =
+        Notification.Name("maoyue.elementMotion.didRenderTall")
+
+    private static func renderTallInBackground(analysis: ElementMotionAnalysis,
+                                               cover: UIImage, to url: URL, key: String) {
+        inFlightLock.lock()
+        guard !tallRendering.contains(url.lastPathComponent) else {
+            inFlightLock.unlock()
+            return
+        }
+        tallRendering.insert(url.lastPathComponent)
+        inFlightLock.unlock()
+        Task(priority: .utility) {
+            do {
+                try await render(analysis: analysis, cover: cover,
+                                 size: CGSize(width: 720, height: 960), to: url)
+                NotificationCenter.default.post(
+                    name: Self.didRenderTallNotification, object: nil,
+                    userInfo: ["key": key])
+            } catch {
+                log.warning("元素动态 3:4 后台渲染失败：\(String(describing: error), privacy: .public)")
+                try? FileManager.default.removeItem(at: url)
+            }
+            inFlightLock.lock()
+            tallRendering.remove(url.lastPathComponent)
+            inFlightLock.unlock()
+        }
+    }
+
     static func loopVideos(for track: Track, cover: UIImage)
         async -> (tall: URL?, square: URL?, strong: Bool)? {
         let key = MotionCoverStore.artworkKey(track)
+        inFlightLock.lock()
+        if let existing = inFlight[key] {
+            inFlightLock.unlock()
+            return await existing.value
+        }
+        let task = Task { await loopVideosImpl(for: track, cover: cover) }
+        inFlight[key] = task
+        inFlightLock.unlock()
+        let result = await task.value
+        inFlightLock.lock()
+        if inFlight[key] == task { inFlight[key] = nil }
+        if let result {
+            if strongCache.count > 64 { strongCache.removeAll() }
+            strongCache[key] = result.strong
+        }
+        inFlightLock.unlock()
+        return result
+    }
+
+    private static func loopVideosImpl(for track: Track, cover: UIImage)
+        async -> (tall: URL?, square: URL?, strong: Bool)? {
+        let key = MotionCoverStore.artworkKey(track)
         let directory = CodaPaths.elementMotionCovers
-        let stem = "element-v7-\(stableHash(key))"
+        // v8: text reveal layer; older cached loops lack it.
+        let stem = "element-v8-\(stableHash(key))"
         let tall = directory.appendingPathComponent("\(stem)-3x4.mp4")
         let square = directory.appendingPathComponent("\(stem)-1x1.mp4")
         func usable(_ url: URL) -> Bool {
@@ -434,23 +744,22 @@ enum ElementMotionEngine {
                 as? NSNumber)?.int64Value ?? 0
             return size > 10_000
         }
-        // Analyse even on a cache hit: callers need `strong` to decide
-        // whether element motion may block the MV layer.
+        // Cache hit with a known strength verdict skips analysis
+        // entirely (256x256 scan + Vision OCR/face/animal per song).
+        if usable(tall), usable(square) {
+            inFlightLock.lock()
+            let known = strongCache[key]
+            inFlightLock.unlock()
+            if let known { return (tall, square, known) }
+        }
         guard let analysis = await analyse(cover: cover) else { return nil }
         if usable(tall), usable(square) { return (tall, square, analysis.isStrong) }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var tallURL: URL? = usable(tall) ? tall : nil
         var squareURL: URL? = usable(square) ? square : nil
-        if tallURL == nil {
-            do {
-                try await render(analysis: analysis, cover: cover,
-                                 size: CGSize(width: 720, height: 960), to: tall)
-                if usable(tall) { tallURL = tall }
-            } catch {
-                log.warning("元素动态 3:4 渲染失败：\(String(describing: error), privacy: .public)")
-                try? FileManager.default.removeItem(at: tall)
-            }
-        }
+        // Square first: it is what the player page shows. The tall cut is
+        // only for the lock screen, so rendering it first made the detail
+        // page wait for two 240-frame renders before anything appeared.
         if squareURL == nil {
             do {
                 try await render(analysis: analysis, cover: cover,
@@ -459,6 +768,20 @@ enum ElementMotionEngine {
             } catch {
                 log.warning("元素动态 1:1 渲染失败：\(String(describing: error), privacy: .public)")
                 try? FileManager.default.removeItem(at: square)
+            }
+        }
+        if tallURL == nil, squareURL != nil {
+            // Player can show the square cut now; render tall in the
+            // background for the lock screen instead of blocking on it.
+            renderTallInBackground(analysis: analysis, cover: cover, to: tall, key: key)
+        } else if tallURL == nil {
+            do {
+                try await render(analysis: analysis, cover: cover,
+                                 size: CGSize(width: 720, height: 960), to: tall)
+                if usable(tall) { tallURL = tall }
+            } catch {
+                log.warning("元素动态 3:4 渲染失败：\(String(describing: error), privacy: .public)")
+                try? FileManager.default.removeItem(at: tall)
             }
         }
         guard tallURL != nil || squareURL != nil else { return nil }
@@ -509,7 +832,8 @@ enum ElementMotionEngine {
         let prepared = downscaled(cover)
         guard let coverCI = CIImage(image: prepared) else { throw ElementMotionError.writerSetup }
         let noise = noiseImage(side: 512)
-        let queue = DispatchQueue(label: "com.maoyue.element-motion-render")
+        let base = composeBase(analysis: analysis, cover: coverCI, size: size)
+        let queue = DispatchQueue(label: "com.maoyue.element-motion-render", qos: .utility)
         var index = 0
         var appendFailed = false
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -522,7 +846,7 @@ enum ElementMotionEngine {
                     guard let buffer = pixelBuffer else { appendFailed = true; break }
                     let phase = Double(index) / Double(total)
                     let frame = compose(analysis: analysis, cover: coverCI, noise: noise,
-                                        size: size, phase: phase)
+                                        size: size, phase: phase, base: base)
                     ciContext.render(frame, to: buffer,
                                      bounds: CGRect(origin: .zero, size: size),
                                      colorSpace: CGColorSpaceCreateDeviceRGB())
@@ -558,20 +882,51 @@ enum ElementMotionEngine {
     /// One frame. Base = blurred edge fill + sharp cover (same clarity
     /// contract as the spatial layer); each element then moves only
     /// inside its feathered mask.
-    private static func compose(analysis: ElementMotionAnalysis, cover: CIImage,
-                                noise: CIImage, size: CGSize, phase: Double) -> CIImage {
+    /// Frame-invariant parts of compose(), built once per render instead
+    /// of per frame: the blurred edge-fill base (a sigma-18 Gaussian over
+    /// the whole cover, 240x per cut before) and the placed masks.
+    private struct ComposeBase {
+        let frame: CIImage
+        let coverRect: CGRect
+        let placedMasks: [CoverElement: CIImage]
+    }
+
+    private static func composeBase(analysis: ElementMotionAnalysis, cover: CIImage,
+                                    size: CGSize) -> ComposeBase {
         let coverRect = fitRect(of: cover.extent.size, into: size)
-        let blurred = cover.clampedToExtent()
+        // Text reveal: the base is the text-free cover; glyphs are
+        // drawn back per frame in reading order. Element layers still
+        // displace the original cover inside their masks, so flame /
+        // water etc. stack with the reveal instead of replacing it.
+        let baseCover = analysis.cleanCover.map { CIImage(cgImage: $0) } ?? cover
+        let blurred = baseCover.clampedToExtent()
             .applyingGaussianBlur(sigma: 18)
-            .cropped(to: cover.extent)
+            .cropped(to: baseCover.extent)
         var frame = place(blurred, in: CGRect(origin: .zero, size: size), fill: true)
             .applyingFilter("CIColorControls", parameters: [
                 kCIInputBrightnessKey: -0.06, kCIInputSaturationKey: 1.05])
-        frame = place(cover, in: coverRect, fill: false).composited(over: frame)
+        frame = place(baseCover, in: coverRect, fill: false).composited(over: frame)
+        // Rasterise the static base once; otherwise the blur re-runs on
+        // every one of the 240 frames.
+        if let cg = ciContext.createCGImage(frame, from: CGRect(origin: .zero, size: size)) {
+            frame = CIImage(cgImage: cg)
+        }
+        var placedMasks: [CoverElement: CIImage] = [:]
+        for (kind, mask) in analysis.masks {
+            placedMasks[kind] = place(mask, in: coverRect, fill: false)
+        }
+        return ComposeBase(frame: frame, coverRect: coverRect, placedMasks: placedMasks)
+    }
+
+    private static func compose(analysis: ElementMotionAnalysis, cover: CIImage,
+                                noise: CIImage, size: CGSize, phase: Double,
+                                base: ComposeBase) -> CIImage {
+        let coverRect = base.coverRect
+        var frame = base.frame
 
         let t = phase * 2 * .pi
-        for (kind, mask) in analysis.masks {
-            let placedMask = place(mask, in: coverRect, fill: false)
+        for (kind, _) in analysis.masks {
+            guard let placedMask = base.placedMasks[kind] else { continue }
             let layer: CIImage
             switch kind {
             case .flame:
@@ -650,8 +1005,12 @@ enum ElementMotionEngine {
         let blink = blinkAmount(phase: phase)
         let needsEyes = blink > 0.02 && !analysis.eyeRects.isEmpty
         let needsParticles = analysis.particleRegion != nil
-        let needsText = !analysis.textRects.isEmpty
-        guard needsEyes || needsParticles || needsText,
+        let needsReveal = analysis.textGlyphRects.count >= 2
+            && analysis.textGlyphImages.count == analysis.textGlyphRects.count
+        // Light sweep only when extraction failed; with a reveal the
+        // glyphs themselves move and a sweep on top would double up.
+        let needsText = !needsReveal && !analysis.textRects.isEmpty
+        guard needsEyes || needsParticles || needsText || needsReveal,
               let cgFrame = ciContext.createCGImage(frame, from: CGRect(origin: .zero, size: size))
         else { return frame }
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
@@ -678,6 +1037,52 @@ enum ElementMotionEngine {
                     ui.fillEllipse(in: CGRect(x: eye.minX - eye.width * 0.15,
                                               y: eye.midY - lidHeight / 2,
                                               width: eye.width * 1.3, height: lidHeight))
+                }
+            }
+            if needsReveal {
+                // 1989-style reveal over the 8s loop. Phase 0 shows the
+                // full text, so the first frame matches the static
+                // cover (lock-screen preview consistency); glyphs then
+                // fade out in reading order, rest briefly, reveal one
+                // by one (fade + slight rise + left-to-right wipe, a
+                // stroke-writing approximation — true stroke order is
+                // not recoverable from a raster cover), hold, and loop
+                // seamlessly back to the full-text first frame.
+                let count = analysis.textGlyphRects.count
+                for index in 0..<count {
+                    let order = count > 1 ? Double(index) / Double(count - 1) : 0
+                    let fadeOutStart = 0.05 + order * 0.07
+                    let revealStart = 0.26 + order * 0.30
+                    let progress: Double
+                    if phase < fadeOutStart {
+                        progress = 1
+                    } else if phase < fadeOutStart + 0.05 {
+                        progress = 1 - (phase - fadeOutStart) / 0.05
+                    } else if phase < revealStart {
+                        progress = 0
+                    } else if phase < revealStart + 0.07 {
+                        progress = (phase - revealStart) / 0.07
+                    } else {
+                        progress = 1
+                    }
+                    guard progress > 0.01 else { continue }
+                    let eased = progress * progress * (3 - 2 * progress)
+                    let rect = analysis.textGlyphRects[index]
+                    var box = CGRect(
+                        x: coverRect.minX + rect.minX * coverRect.width,
+                        y: coverRect.minY + rect.minY * coverRect.height,
+                        width: rect.width * coverRect.width,
+                        height: rect.height * coverRect.height)
+                    box.origin.y += (1 - eased) * min(10, box.height * 0.12)
+                    ui.saveGState()
+                    // Wipe: reveal left to right like a stroke being
+                    // written, combined with the fade.
+                    ui.clip(to: CGRect(x: box.minX, y: box.minY,
+                                       width: box.width * (0.25 + 0.75 * eased),
+                                       height: box.height))
+                    UIImage(cgImage: analysis.textGlyphImages[index])
+                        .draw(in: box, blendMode: .normal, alpha: eased)
+                    ui.restoreGState()
                 }
             }
             if needsText {

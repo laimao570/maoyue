@@ -62,6 +62,16 @@ final class DynamicCoverModel: ObservableObject {
         }
         if case .motion = content, motionResolved || !motionEnabled { return }
 
+        // Cached layers above apply instantly; everything below is heavy
+        // (Vision segmentation, element analysis + video render, network
+        // lookups). Starting it in the same frame as the detail page's
+        // entrance animation made opening the page stutter, so let the
+        // presentation settle first. Track changes cancel via .task(id:).
+        if content == nil {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard albumKey == key else { return }
+        }
+
         // Show the spatial scene right away instead of leaving the still
         // cover up for the whole motion-artwork network lookup; if real
         // motion artwork turns up below, it replaces the spatial scene.
