@@ -18,10 +18,10 @@ env:
   # step, which overwrites this). Release asset filenames use the ASCII
   # ASSET_PREFIX instead: Chinese asset names are mangled by some download
   # and sideloading tools. The .app bundle inside the Mac zip keeps the
-  # display name (tin一下.app); the iOS .app inside the IPA keeps its
-  # internal target name (Heartbeat.app) with display name tin一下.
-  APP_NAME: tin一下
-  ASSET_PREFIX: tin-yixia
+  # display name (猫乐.app); the iOS .app inside the IPA keeps its
+  # internal target name (Heartbeat.app) with display name 猫乐.
+  APP_NAME: 猫乐
+  ASSET_PREFIX: maoyue
   SPARKLE_VERSION: "2.9.5"
   SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
   CODA_SPARKLE_PUBLIC_ED_KEY: ${{ vars.CODA_SPARKLE_PUBLIC_ED_KEY }}
@@ -219,7 +219,7 @@ jobs:
             gh release delete "v$VERSION" --yes
           fi
           gh release create "v$VERSION" --target "$GITHUB_SHA" \
-            --title "$APP_NAME $VERSION" \
+            --title "maoyue $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "${ASSETS[@]}"
 
