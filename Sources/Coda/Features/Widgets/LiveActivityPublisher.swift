@@ -68,6 +68,7 @@ enum LiveActivityPublisher {
     /// Relays progress every 2 s (the system's per-animation cap)
     /// while playing: extrapolated position + marquee phase. Paused
     /// playback sends one final static state with the frozen position.
+    @available(iOS 16.1, *)
     private static func restartRelay() {
         relayTask?.cancel()
         guard let snapshot = lastSnapshot, snapshot.isPlaying else { return }
