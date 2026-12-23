@@ -481,7 +481,7 @@ private struct FullMVPlayerControllerView: UIViewControllerRepresentable {
         let controller = AVPlayerViewController()
         controller.player = player
         controller.showsPlaybackControls = true
-        controller.videoGravity = .resizeAspectFit
+        controller.videoGravity = .resizeAspect
         controller.allowsPictureInPicturePlayback = false
         controller.canStartPictureInPictureAutomaticallyFromInline = false
         return controller

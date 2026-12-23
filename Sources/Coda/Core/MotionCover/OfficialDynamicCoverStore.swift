@@ -63,7 +63,7 @@ final class OfficialDynamicCoverStore {
     /// Whole-source budget: search, guest registration, stream exchange
     /// and download included.
     private static let sourceBudget: TimeInterval = 12
-    private static let maximumFileBytes = MotionCoverStore.maximumFileBytes
+    private nonisolated static let maximumFileBytes = MotionCoverStore.maximumFileBytes
     /// Cap for this store's own files; the Apple store trims the shared
     /// directory separately and may evict these, which only costs a
     /// re-download (existence is always checked before use).
@@ -961,7 +961,7 @@ final class OfficialDynamicCoverStore {
         }
     }
 
-    private static func isMP4(head: Data) -> Bool {
+    private nonisolated static func isMP4(head: Data) -> Bool {
         guard head.count >= 12 else { return false }
         let bytes = [UInt8](head.prefix(12))
         guard String(decoding: bytes[4..<8], as: UTF8.self) == "ftyp" else { return false }
