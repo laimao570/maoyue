@@ -22,6 +22,7 @@ enum WidgetPublisher {
 
     static func publish(player: PlayerService) {
         guard let track = player.currentTrack else {
+            LiveActivityPublisher.stop()
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
             }
@@ -58,6 +59,7 @@ enum WidgetPublisher {
             duration: player.duration > 0 ? player.duration : track.duration,
             updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming
         )
+        LiveActivityPublisher.publish(snapshot: snapshot)
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
         if trackChanged {

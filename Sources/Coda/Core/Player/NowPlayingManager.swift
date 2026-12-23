@@ -135,18 +135,29 @@ final class NowPlayingManager {
                           settings.$mvCoverEnabled.dropFirst(),
                           settings.$elementMotionCoverEnabled.dropFirst())
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self, let track = self.currentTrack, let cover = self.currentCover else { return }
-                self.dynamicArtworkGeneration += 1
-                let generation = self.dynamicArtworkGeneration
-                self.artworkTask?.cancel()
-                self.artworkTask = Task { [weak self] in
-                    #if os(iOS)
-                    await self?.applyDynamicArtwork(for: track, cover: cover, generation: generation)
-                    #endif
-                }
-            }
+            .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
             .store(in: &playbackStateCancellables)
+        Publishers.Merge(settings.$aiLibraryCoverEnabled.dropFirst(),
+                         settings.$aiGenerateEnabled.dropFirst())
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
+            .store(in: &playbackStateCancellables)
+        // A finished AI generation upgrades the current cover in place.
+        NotificationCenter.default.publisher(for: AICoverStore.didCacheNotification)
+            .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
+            .store(in: &playbackStateCancellables)
+    }
+
+    private func reapplyDynamicArtwork() {
+        guard let track = currentTrack, let cover = currentCover else { return }
+        dynamicArtworkGeneration += 1
+        let generation = dynamicArtworkGeneration
+        artworkTask?.cancel()
+        artworkTask = Task { [weak self] in
+            #if os(iOS)
+            await self?.applyDynamicArtwork(for: track, cover: cover, generation: generation)
+            #endif
+        }
     }
 
     /// Reflects the current track's hearted state on the like command.
@@ -261,8 +272,12 @@ final class NowPlayingManager {
     /// valid local animated video on the 3x4 key — that is what makes the
     /// lock screen go fullscreen and move. Layers apply progressively
     /// with per-layer timeouts, so a slow or failing layer never leaves
-    /// the lock screen static. Priority: real motion > element motion >
-    /// spatial (sharp cover, blurred edges) > MV > still.
+    /// the lock screen static. Priority: real motion > AI prebuilt
+    /// library > AI generation (user key) > MV highlight > element
+    /// distortion > spatial fallback > still. Element/spatial apply
+    /// first as placeholders so the screen moves within seconds, then
+    /// higher layers upgrade them. (Spatial used to sit above MV and
+    /// always succeeds, so MV was unreachable.)
     /// The static artwork stays as preview/fallback throughout.
     private func applyDynamicArtwork(for track: Track, cover: UIImage, generation: Int) async {
         guard #available(iOS 26, *) else { return }
@@ -277,9 +292,17 @@ final class NowPlayingManager {
             return
         }
 
-        // 2. Element motion next: the cover's own elements move
+        // 1b. Cached AI cover (prebuilt library or earlier generation).
+        if settings.aiLibraryCoverEnabled || settings.aiGenerateEnabled,
+           let url = AICoverStore.shared.cached(for: track) {
+            await setAnimatedArtwork(video: url, source: "ai", key: key, cover: cover, generation: generation)
+            return
+        }
+
+        // 2. Element distortion placeholder: the cover's own elements move
         // (flame/water/cloud/glow/eyes), everything else sharp.
         var elementApplied = false
+        var elementStrong = false
         if settings.elementMotionCoverEnabled {
             let videos = await withTimeout(30) {
                 await ElementMotionEngine.loopVideos(for: track, cover: cover)
@@ -289,6 +312,7 @@ final class NowPlayingManager {
                 await setAnimatedArtwork(tall: videos.tall, square: videos.square,
                                          source: "element", key: key, cover: cover, generation: generation)
                 elementApplied = true
+                elementStrong = videos.strong
             }
         }
 
@@ -321,15 +345,43 @@ final class NowPlayingManager {
                 return
             }
         }
-        if elementApplied || spatialApplied { return }
+        _ = elementStrong // distortion is a placeholder now; MV outranks it
 
-        // 5. MV highlight loop.
+        // 4b. AI prebuilt library (free, hosted with the software source).
+        if settings.aiLibraryCoverEnabled {
+            let url = await withTimeout(20) {
+                await AICoverStore.shared.libraryVideo(for: track)
+            }
+            guard current() else { return }
+            if let url {
+                await setAnimatedArtwork(video: url, source: "ai", key: key, cover: cover, generation: generation)
+                return
+            }
+        }
+
+        // 4c. AI generation with the user's own key (off by default, paid
+        // per album). Cached result applies now; a fresh generation runs
+        // in the background and upgrades via notification when it lands,
+        // while MV / distortion show meanwhile.
+        if settings.aiGenerateEnabled {
+            if let url = AICoverStore.shared.generatedCached(for: track) {
+                await setAnimatedArtwork(video: url, source: "ai", key: key, cover: cover, generation: generation)
+                return
+            }
+            let prompt = settings.aiCoverPrompt.isEmpty
+                ? AICoverPrompt.defaultTemplate : settings.aiCoverPrompt
+            AICoverStore.shared.requestGeneration(
+                for: track, coverURL: track.album.picUrl, prompt: prompt)
+        }
+
+        // 5. MV highlight loop (cached first, then fetch; replaces the
+        //    spatial/weak placeholder when it arrives).
         if settings.mvCoverEnabled {
             if let cached = MVCoverStore.shared.cached(for: track) {
                 await setAnimatedArtwork(video: cached, source: "mv", key: key, cover: cover, generation: generation)
                 return
             }
-            let url = await withTimeout(30) {
+            let url = await withTimeout(45) {
                 await MVCoverStore.shared.video(for: track)
             }
             guard current() else { return }
@@ -339,9 +391,10 @@ final class NowPlayingManager {
             }
         }
 
-        // 6. Everything above off or failed: still guarantee a video.
-        //    (Spatial disabled + no motion + no MV must not mean static.)
-        if !settings.spatialCoverEnabled {
+        // 6. No MV: keep the placeholder already applied; if none was
+        //    (spatial disabled + weak/no element), guarantee a video.
+        if elementApplied || spatialApplied { return }
+        do {
             let videos = await withTimeout(25) {
                 await SpatialCoverEngine.sweepVideos(for: track, cover: cover)
             }

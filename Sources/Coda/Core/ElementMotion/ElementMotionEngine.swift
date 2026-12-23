@@ -47,6 +47,16 @@ struct ElementMotionAnalysis {
     let textRects: [CGRect]
 
     var hasMotion: Bool { !masks.isEmpty || !eyeRects.isEmpty || !textRects.isEmpty }
+
+    /// Strong = a real element visibly moves (flame/water/cloud/foliage/
+    /// neon/smoke covering a meaningful area, or blinking eyes). Weak =
+    /// only glow shimmer / text sweep / hair: pretty, but it must not
+    /// block the MV highlight loop from ever showing.
+    var isStrong: Bool {
+        if !eyeRects.isEmpty { return true }
+        let moving: [CoverElement] = [.flame, .water, .cloud, .vegetation, .neon, .smoke]
+        return moving.reduce(0) { $0 + (coverage[$1] ?? 0) } >= 0.02
+    }
 }
 
 /// Seam for AI-pregenerated or third-party animated covers. Nothing is
@@ -80,6 +90,36 @@ enum ElementMotionEngine {
             maskBytes[kind] = [UInt8](repeating: 0, count: side * side)
         }
         var particleMinX = 1.0, particleMinY = 1.0, particleMaxX = 0.0, particleMaxY = 0.0
+        // Foam gate for muted grey seas: bright, pale pixels in the
+        // lower half (whitecaps / surf). Without foam, grey lower-half
+        // pixels are just as likely clothing or rock, so muted-water
+        // detection stays off; saturated blue-teal water always counts.
+        var foamCount = 0
+        for y in (side / 2)..<side {
+            for x in 0..<side {
+                let i = (y * side + x) * 4
+                let r = Double(pixels[i]) / 255, g = Double(pixels[i + 1]) / 255
+                let b = Double(pixels[i + 2]) / 255
+                let mx = max(r, g, b), mn = min(r, g, b)
+                if mx > 0.55, mx == 0 || (mx - mn) / mx < 0.30 { foamCount += 1 }
+            }
+        }
+        let hasFoam = Double(foamCount) / Double(side * side) > 0.005
+        // Flame core pre-pass: white-hot / pink tongues only count when
+        // a real saturated-orange core exists nearby in the artwork.
+        // Without this, skin, wood, sand and snow all read as fire
+        // (measured up to 55% of a desert cover under the old rule).
+        var flameCoreCount = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Double(pixels[i]) / 255, g = Double(pixels[i + 1]) / 255
+            let b = Double(pixels[i + 2]) / 255
+            let mx = max(r, g, b), mn = min(r, g, b)
+            let saturation = mx == 0 ? 0 : (mx - mn) / mx
+            if r > 0.5, r >= g * 1.15, r - b > 0.22, saturation > 0.38, mx > 0.55 {
+                flameCoreCount += 1
+            }
+        }
+        let hasFlameCore = Double(flameCoreCount) / Double(side * side) >= 0.003
         for y in 0..<side {
             for x in 0..<side {
                 let i = (y * side + x) * 4
@@ -89,25 +129,44 @@ enum ElementMotionEngine {
                 let saturation = mx == 0 ? 0 : (mx - mn) / mx
                 let vBand = Double(y) / Double(side) // 0 top
                 var kind: CoverElement?
-                if r > 0.55, r > g * 1.35, g > b * 1.5, saturation > 0.45 {
-                    kind = .flame // saturated warm: red/orange/yellow fire tones
-                } else if b > 0.25, b >= g, g > r * 1.15, saturation > 0.18, vBand > 0.35 {
-                    kind = .water // blue-teal in the lower two thirds
-                } else if vBand < 0.55, mx > 0.55, saturation < 0.28, b >= r {
+                // Neon first when very saturated pink/cyan/green:
+                // signage must not be swallowed by flame/water rules
+                // (measured: neon street was only 2.8% neon, rest
+                // misread as water; now ~12.5%).
+                if saturation > 0.5, mx > 0.4,
+                   (r > 0.45 && b > 0.4 && g < r * 0.8)
+                    || (g > 0.45 && b > 0.35 && r < g * 0.7)
+                    || (b > 0.5 && r > g * 1.4) {
+                    kind = .neon
+                } else if r > 0.5, r >= g * 1.15, r - b > 0.22,
+                          saturation > 0.38, mx > 0.55 {
+                    kind = .flame // saturated orange/yellow core
+                } else if hasFlameCore, mx > 0.82, r >= g, g >= b,
+                          r - b > 0.06, saturation > 0.08 {
+                    kind = .flame // white-hot tongue, core-gated
+                } else if hasFlameCore, r > 0.55, r >= g, b > g,
+                          saturation > 0.18, mx > 0.55 {
+                    kind = .flame // pink tongue, core-gated
+                } else if vBand > 0.48, b > 0.30, b >= g, g > r * 1.18,
+                          saturation > 0.28 {
+                    kind = .water // saturated blue-teal water
+                } else if hasFoam, vBand > 0.50, saturation < 0.32,
+                          mx > 0.12, mx < 0.68, b >= r * 0.88, g >= r * 0.88 {
+                    // Muted warm-grey sea, foam-gated (see above).
+                    kind = .water
+                } else if vBand < 0.55, mx > 0.55, saturation < 0.28, b > r * 1.03 {
                     kind = .cloud // bright, pale, blue-leaning sky area
                 } else if g > r * 1.25, g > b * 1.15, saturation > 0.25, mx > 0.15 {
                     kind = .vegetation // green foliage: gentle sway
-                } else if saturation > 0.55, mx > 0.45, (r > 0.5 && b > 0.45) || (b > 0.5 && r > g * 1.4) {
-                    kind = .neon // saturated pink/purple signage: flicker
-                } else if mx > 0.92, saturation < 0.35 {
-                    kind = .glow // near-white sparkle / light spots / stars / snow
-                } else if saturation < 0.16, mx > 0.25, mx < 0.75, vBand < 0.7 {
-                    kind = .smoke // pale grey haze: slow drift
+                } else if mx > 0.80, saturation < 0.40 {
+                    kind = .glow // sparkle / stars / snow glints / light spots
+                } else if saturation < 0.14, mx > 0.35, mx < 0.75, vBand < 0.60 {
+                    kind = .smoke // pale grey haze / steam: slow drift
                 }
                 guard let kind else { continue }
                 counts[kind, default: 0] += 1
                 maskBytes[kind]?[y * side + x] = 255
-                if kind == .flame || kind == .glow {
+                if kind == .flame {
                     particleMinX = min(particleMinX, Double(x) / Double(side))
                     particleMaxX = max(particleMaxX, Double(x) / Double(side))
                     particleMinY = min(particleMinY, vBand)
@@ -121,7 +180,14 @@ enum ElementMotionEngine {
             let fraction = Double(counts[kind] ?? 0) / Double(side * side)
             // Too little is noise; too much means the heuristic swallowed
             // the whole artwork (e.g. an all-blue cover is not all water).
-            let range: ClosedRange<Double> = kind == .glow ? 0.002...0.25 : 0.015...0.65
+            let range: ClosedRange<Double>
+            switch kind {
+            case .glow: range = 0.002...0.25
+            case .neon: range = 0.005...0.65
+            case .flame, .water: range = 0.003...0.70 // small tongues / grey seas count
+            case .smoke, .cloud: range = 0.015...0.45 // never swallow the artwork
+            default: range = 0.01...0.65
+            }
             guard range.contains(fraction), let bytes = maskBytes[kind],
                   let mask = maskImage(bytes: bytes, side: side,
                                        target: CGSize(width: cgImage.width, height: cgImage.height))
@@ -143,9 +209,20 @@ enum ElementMotionEngine {
             ? CGRect(x: particleMinX, y: particleMinY,
                      width: particleMaxX - particleMinX, height: particleMaxY - particleMinY)
             : nil
+        let textBoxes = textRects(cgImage: cgImage)
+        // Typography covers: large text area means the grey/white
+        // glyphs were misread as smoke/cloud/water and would warp.
+        // Keep only the text sweep (weak), so MV can take over.
+        let textArea = textBoxes.reduce(0) { $0 + $1.width * $1.height }
+        if textArea > 0.15 {
+            for kind in [CoverElement.smoke, .cloud, .water, .glow] {
+                masks[kind] = nil
+                coverage[kind] = nil
+            }
+        }
         let analysis = ElementMotionAnalysis(
             masks: masks, coverage: coverage, eyeRects: eyes, particleRegion: region,
-            textRects: textRects(cgImage: cgImage))
+            textRects: textBoxes)
         guard analysis.hasMotion else { return nil }
         log.info("元素动态识别：\(String(describing: coverage), privacy: .public) 眼睛 \(eyes.count)")
         return analysis
@@ -192,9 +269,17 @@ enum ElementMotionEngine {
         let image = CIImage(cgImage: cg)
         let scaled = image.transformed(by: CGAffineTransform(
             scaleX: target.width / CGFloat(side), y: target.height / CGFloat(side)))
-        // Feather the edges so motion fades into the still artwork.
-        return scaled.clampedToExtent()
-            .applyingGaussianBlur(sigma: max(target.width, target.height) * 0.012)
+        // Dilate so the whole element (not just its hottest pixels)
+        // moves, feather the edge, then boost contrast: a faint mask
+        // blends the moving layer at partial alpha and looks static.
+        let side = max(target.width, target.height)
+        let dilated = scaled.clampedToExtent().applyingFilter(
+            "CIMorphologyMaximum", parameters: ["inputRadius": side * 0.014])
+        let feathered = dilated.clampedToExtent()
+            .applyingGaussianBlur(sigma: side * 0.008)
+            .cropped(to: CGRect(origin: .zero, size: target))
+        return feathered.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 2.2, kCIInputBrightnessKey: 0.12])
             .cropped(to: CGRect(origin: .zero, size: target))
     }
 
@@ -337,10 +422,11 @@ enum ElementMotionEngine {
     /// Renders (or reuses) element-motion loops: 720x960 for the lock
     /// screen, 720x720 for the player. Nil when analysis found nothing
     /// convincing — callers fall through to the sharp spatial layer.
-    static func loopVideos(for track: Track, cover: UIImage) async -> (tall: URL?, square: URL?)? {
+    static func loopVideos(for track: Track, cover: UIImage)
+        async -> (tall: URL?, square: URL?, strong: Bool)? {
         let key = MotionCoverStore.artworkKey(track)
         let directory = CodaPaths.elementMotionCovers
-        let stem = "element-v5-\(stableHash(key))"
+        let stem = "element-v7-\(stableHash(key))"
         let tall = directory.appendingPathComponent("\(stem)-3x4.mp4")
         let square = directory.appendingPathComponent("\(stem)-1x1.mp4")
         func usable(_ url: URL) -> Bool {
@@ -348,8 +434,10 @@ enum ElementMotionEngine {
                 as? NSNumber)?.int64Value ?? 0
             return size > 10_000
         }
-        if usable(tall), usable(square) { return (tall, square) }
+        // Analyse even on a cache hit: callers need `strong` to decide
+        // whether element motion may block the MV layer.
         guard let analysis = await analyse(cover: cover) else { return nil }
+        if usable(tall), usable(square) { return (tall, square, analysis.isStrong) }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var tallURL: URL? = usable(tall) ? tall : nil
         var squareURL: URL? = usable(square) ? square : nil
@@ -374,7 +462,7 @@ enum ElementMotionEngine {
             }
         }
         guard tallURL != nil || squareURL != nil else { return nil }
-        return (tallURL, squareURL)
+        return (tallURL, squareURL, analysis.isStrong)
     }
 
     private static func stableHash(_ text: String) -> String {
@@ -462,7 +550,8 @@ enum ElementMotionEngine {
         let random = CIFilter(name: "CIRandomGenerator")?.outputImage ?? CIImage(color: .gray)
         return random.cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
             .clampedToExtent()
-            .applyingGaussianBlur(sigma: 6)
+            .applyingGaussianBlur(sigma: 3)
+            .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.8])
             .cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
     }
 
@@ -486,34 +575,44 @@ enum ElementMotionEngine {
             let layer: CIImage
             switch kind {
             case .flame:
-                // Fast, upward-flowing displacement: flicker.
-                layer = displaced(cover, noise: noise, dx: sin(t * 3) * 6,
-                                  dy: -phase * 220, scale: 26)
+                // Tongues visibly lick and sway: strong displacement on
+                // a seamless circular noise path + brightness breathing.
+                // (Old: scale 26 through a faint mask = invisible.)
+                let flicker: Double = 0.05 + 0.07 * (0.5 + 0.5 * sin(t * 6))
+                // A huge warm area is sand/wood/skin, not fire:
+                // damp displacement so it only heat-shimmers.
+                let flameScale: CGFloat = (analysis.coverage[.flame] ?? 0) > 0.15 ? 28 : 64
+                layer = displaced(cover, noise: noise, dx: cos(t * 2) * 55,
+                                  dy: sin(t * 3) * 55, scale: flameScale)
+                    .applyingFilter("CIColorControls", parameters: [
+                        kCIInputBrightnessKey: flicker, kCIInputSaturationKey: 1.18])
             case .water:
-                // Slow swell.
-                layer = displaced(cover, noise: noise, dx: sin(t) * 30,
-                                  dy: sin(t * 2) * 8, scale: 18)
+                // Waves visibly swell and roll across the surface.
+                let swell: Double = 0.02 + 0.03 * (0.5 + 0.5 * sin(t * 2))
+                let waterScale: CGFloat = (analysis.coverage[.water] ?? 0) > 0.25 ? 26 : 48
+                layer = displaced(cover, noise: noise, dx: cos(t) * 70,
+                                  dy: sin(t * 2) * 34, scale: waterScale)
+                    .applyingFilter("CIColorControls", parameters: [
+                        kCIInputBrightnessKey: swell, kCIInputSaturationKey: 1.08])
             case .cloud:
-                // Slow horizontal drift of the sky layer itself.
-                layer = cover.transformed(by: CGAffineTransform(
-                    translationX: sin(t) * cover.extent.width * 0.012, y: 0))
+                layer = displaced(cover, noise: noise, dx: cos(t) * 60,
+                                  dy: sin(t) * 16, scale: 26)
             case .hair:
-                // Barely-there sway, a few points at most.
-                layer = displaced(cover, noise: noise, dx: sin(t) * 3,
-                                  dy: sin(t * 2) * 2, scale: 5)
+                layer = displaced(cover, noise: noise, dx: cos(t * 2) * 22,
+                                  dy: sin(t * 2) * 12, scale: 16)
             case .vegetation:
-                layer = displaced(cover, noise: noise, dx: sin(t * 2) * 5,
-                                  dy: sin(t) * 2, scale: 8)
+                layer = displaced(cover, noise: noise, dx: cos(t * 2) * 34,
+                                  dy: sin(t) * 14, scale: 26)
             case .neon:
                 let flicker = 0.06 + 0.10 * abs(sin(t * 6)) * (0.5 + 0.5 * sin(t))
                 layer = cover.applyingFilter("CIColorControls", parameters: [
                     kCIInputBrightnessKey: flicker, kCIInputSaturationKey: 1.25])
             case .smoke:
-                layer = displaced(cover, noise: noise, dx: phase * 160,
-                                  dy: -phase * 60, scale: 14)
+                layer = displaced(cover, noise: noise, dx: cos(t) * 55,
+                                  dy: sin(t) * 30, scale: 30)
             case .glow:
                 // Shimmer: brighten inside the mask, pulsing.
-                let pulse = 0.10 + 0.10 * (0.5 + 0.5 * sin(t * 4))
+                let pulse = 0.14 + 0.16 * (0.5 + 0.5 * sin(t * 4))
                 layer = cover.applyingFilter("CIColorControls", parameters: [
                     kCIInputBrightnessKey: pulse, kCIInputSaturationKey: 1.1])
             }
@@ -614,15 +713,15 @@ enum ElementMotionEngine {
             }
             if let region = analysis.particleRegion {
                 // Deterministic embers rising inside the flame/glow area.
-                for i in 0..<36 {
+                for i in 0..<14 {
                     let seed = Double((i * 2654435761) % 10000) / 10000
                     let seed2 = Double((i * 40503) % 10000) / 10000
                     let life = (phase + seed).truncatingRemainder(dividingBy: 1)
                     let x = coverRect.minX + (region.minX + seed2 * region.width) * coverRect.width
                         + sin((phase * 4 + seed) * 2 * .pi) * 6
                     let y = coverRect.minY + (region.maxY - life * (region.height + 0.12)) * coverRect.height
-                    let radius = 1.5 + seed * 2.5
-                    let alpha = sin(life * .pi) * 0.85
+                    let radius = 1.0 + seed * 1.6
+                    let alpha = sin(life * .pi) * 0.45
                     ui.setFillColor(UIColor(red: 1, green: 0.72, blue: 0.35,
                                             alpha: alpha).cgColor)
                     ui.fillEllipse(in: CGRect(x: x - radius, y: y - radius,

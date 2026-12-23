@@ -12,6 +12,9 @@ struct NowPlayingPortraitArtwork: View {
     let isArtworkPage: Bool
     let isPlaying: Bool
     var track: Track? = nil
+    /// Live position/duration feeding the cover progress ring.
+    var position: () -> TimeInterval = { 0 }
+    var duration: TimeInterval = 0
 
     @EnvironmentObject private var settings: SettingsManager
     @AppStorage(PlayerAppearanceKeys.colorTheme)
@@ -44,7 +47,9 @@ struct NowPlayingPortraitArtwork: View {
                     motionEnabled: settings.motionCoverEnabled,
                     mvEnabled: settings.mvCoverEnabled,
                     spatialEnabled: settings.spatialCoverEnabled,
-                    elementEnabled: settings.elementMotionCoverEnabled
+                    elementEnabled: settings.elementMotionCoverEnabled,
+                        aiLibraryEnabled: settings.aiLibraryCoverEnabled,
+                        aiGenerateEnabled: settings.aiGenerateEnabled
                 )
             }
         }
@@ -55,6 +60,14 @@ struct NowPlayingPortraitArtwork: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            if isArtworkPage, settings.rainbowMarqueeEnabled {
+                RainbowMarqueeBorder(isPlaying: isPlaying, style: .thin, cornerRadius: 16,
+                                     position: position, duration: duration)
+                    .padding(-7)
+                    .allowsHitTesting(false)
+            }
+        }
         .playerSkin(PlayerSkin(rawValue: skinRaw) ?? .classic,
                     isPlaying: isPlaying,
                     accent: (PlayerColorTheme(rawValue: themeRaw) ?? .classicBlue).accent)

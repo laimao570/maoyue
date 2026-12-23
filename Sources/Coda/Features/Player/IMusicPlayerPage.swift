@@ -1265,12 +1265,25 @@ struct IMusicPlayerPage: View {
                         motionEnabled: settings.motionCoverEnabled,
                         mvEnabled: settings.mvCoverEnabled,
                         spatialEnabled: settings.spatialCoverEnabled,
-                        elementEnabled: settings.elementMotionCoverEnabled
+                        elementEnabled: settings.elementMotionCoverEnabled,
+                        aiLibraryEnabled: settings.aiLibraryCoverEnabled,
+                        aiGenerateEnabled: settings.aiGenerateEnabled
                     )
                 }
             }
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                if size > 120, settings.rainbowMarqueeEnabled {
+                    RainbowMarqueeBorder(
+                        isPlaying: player.isPlaying, style: .thin,
+                        cornerRadius: cornerRadius + 4,
+                        position: { player.livePlaybackTime },
+                        duration: player.duration)
+                        .padding(-7)
+                        .allowsHitTesting(false)
+                }
+            }
             .shadow(color: .black.opacity(size > 120 ? 0.32 : 0.2), radius: size > 120 ? 22 : 6, y: size > 120 ? 12 : 3)
             .frame(width: size, height: size)
             .accessibilityLabel("专辑封面")

@@ -20,6 +20,9 @@
 // When nothing is granted, every entry point returns nil/false and callers
 // degrade to a placeholder instead of crashing or showing stale data.
 import Foundation
+#if os(iOS)
+import ActivityKit
+#endif
 
 /// One future lyric line, pre-scheduled by the app so the widget timeline
 /// can advance lyrics on its own without burning reload budget per line.
@@ -202,3 +205,29 @@ enum WidgetSharedStore {
         return (snapshot, artwork ?? nil)
     }
 }
+
+#if os(iOS)
+/// Live Activity attributes shared by the app and the widget extension.
+/// Payload stays tiny (well under the 4 KB system limit): no artwork
+/// data crosses here, the extension reads the cover from the App Group.
+@available(iOS 16.1, *)
+struct MaoyueActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var title: String
+        var artist: String
+        var isPlaying: Bool
+        /// Marquee phase in degrees, advanced by the app on each update.
+        /// The ring is a progress ring: played arc = progress/duration
+        /// (progress extrapolated from updatedAt while playing), marquee
+        /// dots ride this phase. Live Activities cannot run a continuous
+        /// animation (system cap: 2 s per transition), so updates are a
+        /// relay and may be throttled by the system.
+        var ringDegrees: Double
+        var progress: TimeInterval
+        var duration: TimeInterval
+        var updatedAt: Date
+    }
+
+    var trackID: Int
+}
+#endif

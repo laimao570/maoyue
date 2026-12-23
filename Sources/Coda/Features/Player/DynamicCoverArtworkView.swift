@@ -2,9 +2,11 @@
 import SwiftUI
 
 /// Resolves what stands in for the still cover, in priority order:
-/// real motion artwork > element motion (flame/water/cloud/glow/eyes
-/// move, everything else sharp and still) > spatial scene (sharp cover,
-/// blurred edges) > MV highlight loop > still cover.
+/// real motion artwork > AI prebuilt library > AI generation (user
+/// key) > MV highlight loop > element distortion > spatial fallback >
+/// still cover. Distortion/spatial show first as placeholders and get
+/// upgraded. (Spatial always succeeds, so above MV it made MV
+/// unreachable.)
 @MainActor
 final class DynamicCoverModel: ObservableObject {
     enum Content {
@@ -29,7 +31,9 @@ final class DynamicCoverModel: ObservableObject {
 
     func load(track: Track?, cover: UIImage?,
               motionEnabled: Bool, mvEnabled: Bool, spatialEnabled: Bool,
-              elementEnabled: Bool = true) async {
+              elementEnabled: Bool = true,
+              aiLibraryEnabled: Bool = true,
+              aiGenerateEnabled: Bool = false) async {
         guard let track else {
             albumKey = nil
             content = nil
@@ -50,6 +54,12 @@ final class DynamicCoverModel: ObservableObject {
             contentKey = key
             return
         }
+        if aiLibraryEnabled || aiGenerateEnabled,
+           let cached = AICoverStore.shared.cached(for: track) {
+            content = .motion(cached)
+            contentKey = key
+            return
+        }
         if case .motion = content, motionResolved || !motionEnabled { return }
 
         // Show the spatial scene right away instead of leaving the still
@@ -66,14 +76,16 @@ final class DynamicCoverModel: ObservableObject {
 
         // Element motion outranks the spatial scene: render (or reuse)
         // the local loop and swap it in over the spatial placeholder.
+        var elementStrong = false
         if elementEnabled, let cover {
             if let videos = await ElementMotionEngine.loopVideos(for: track, cover: cover),
                let square = videos.square {
                 guard !Task.isCancelled, albumKey == key else { return }
                 content = .motion(square)
                 contentKey = key
-                // Still let a real motion cover upgrade it below.
-                if !motionEnabled || motionResolved { return }
+                elementStrong = videos.strong
+                // Distortion is a placeholder: real motion, AI and MV
+                // below all upgrade it.
             }
         }
 
@@ -89,7 +101,29 @@ final class DynamicCoverModel: ObservableObject {
                 return
             }
         }
-        if content != nil { return }
+        _ = elementStrong
+
+        if aiLibraryEnabled {
+            if let url = await AICoverStore.shared.libraryVideo(for: track) {
+                guard !Task.isCancelled, albumKey == key else { return }
+                content = .motion(url)
+                contentKey = key
+                return
+            }
+        }
+        if aiGenerateEnabled {
+            if let url = AICoverStore.shared.generatedCached(for: track) {
+                guard albumKey == key else { return }
+                content = .motion(url)
+                contentKey = key
+                return
+            }
+            let settings = SettingsManager.shared
+            let prompt = settings.aiCoverPrompt.isEmpty
+                ? AICoverPrompt.defaultTemplate : settings.aiCoverPrompt
+            AICoverStore.shared.requestGeneration(
+                for: track, coverURL: track.album.picUrl, prompt: prompt)
+        }
 
         if mvEnabled {
             if let cached = MVCoverStore.shared.cached(for: track) {
@@ -121,6 +155,8 @@ struct DynamicCoverArtworkView: View {
     let mvEnabled: Bool
     let spatialEnabled: Bool
     var elementEnabled: Bool = true
+    var aiLibraryEnabled: Bool = true
+    var aiGenerateEnabled: Bool = false
 
     @StateObject private var model = DynamicCoverModel()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -145,7 +181,9 @@ struct DynamicCoverArtworkView: View {
                              motionEnabled: motionEnabled,
                              mvEnabled: mvEnabled,
                              spatialEnabled: spatialEnabled,
-                             elementEnabled: elementEnabled)
+                             elementEnabled: elementEnabled,
+                             aiLibraryEnabled: aiLibraryEnabled,
+                             aiGenerateEnabled: aiGenerateEnabled)
         }
     }
 
@@ -153,7 +191,7 @@ struct DynamicCoverArtworkView: View {
         // Cover presence, not object identity: a re-decoded cover image for
         // the same song must not cancel and restart the whole load.
         let album = track.map { DynamicCoverModel.coverKey($0) } ?? ""
-        return "\(album)|\(cover != nil)|\(motionEnabled)|\(mvEnabled)|\(spatialEnabled)|\(elementEnabled)"
+        return "\(album)|\(cover != nil)|\(motionEnabled)|\(mvEnabled)|\(spatialEnabled)|\(elementEnabled)|\(aiLibraryEnabled)|\(aiGenerateEnabled)"
     }
 }
 #endif

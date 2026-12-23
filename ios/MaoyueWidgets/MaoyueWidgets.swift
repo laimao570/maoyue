@@ -232,6 +232,9 @@ struct MaoyueNowPlayingWidget: Widget {
 struct MaoyueWidgetsBundle: WidgetBundle {
     var body: some Widget {
         MaoyueNowPlayingWidget()
+        if #available(iOSApplicationExtension 16.1, *) {
+            MaoyueLiveActivityWidget()
+        }
     }
 }
 
@@ -269,3 +272,231 @@ private struct WidgetBackground: ViewModifier {
         }
     }
 }
+
+// MARK: - Live Activity rainbow progress ring (Dynamic Island)
+//
+// The island's outer edge is system-owned; this ring lives inside the
+// expanded / compact / minimal regions. It is a progress ring in the
+// floating-button visual language: faint track, rainbow played arc,
+// marquee dots along the arc, glowing head dot at the tip. Progress
+// comes from the state's position/duration/updatedAt, extrapolated to
+// render time. Continuous animation is not supported in Live
+// Activities (2 s cap per update), so the app relays updates every
+// 2 s and the arc animates between them — the system may throttle,
+// making the motion step instead of flow. The expanded bottom region
+// also carries a system timer-interval progress bar, which the system
+// advances itself between updates.
+
+#if canImport(ActivityKit)
+import ActivityKit
+
+@available(iOSApplicationExtension 16.1, *)
+struct MaoyueLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: MaoyueActivityAttributes.self) { context in
+            lockScreenView(context: context)
+                .activityBackgroundTint(Color.black.opacity(0.85))
+                .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    coverWithRing(size: 52, state: context.state)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    WaveformIcon(isPlaying: context.state.isPlaying, font: .title3)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(context.state.title)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(context.state.artist)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                        progressBar(state: context.state)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } compactLeading: {
+                coverWithRing(size: 22, state: context.state)
+            } compactTrailing: {
+                WaveformIcon(isPlaying: context.state.isPlaying, font: .body)
+            } minimal: {
+                RainbowProgressRing(state: context.state, lineWidth: 3)
+                    .frame(width: 20, height: 20)
+            }
+            .keylineTint(.purple)
+        }
+    }
+
+    private func lockScreenView(
+        context: ActivityViewContext<MaoyueActivityAttributes>
+    ) -> some View {
+        HStack(spacing: 12) {
+            coverWithRing(size: 48, state: context.state)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(context.state.title)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(context.state.artist)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(1)
+            }
+            Spacer()
+            WaveformIcon(isPlaying: context.state.isPlaying, font: .title3)
+        }
+        .padding(14)
+    }
+
+    private func coverWithRing(
+        size: CGFloat, state: MaoyueActivityAttributes.ContentState
+    ) -> some View {
+        ZStack {
+            if let artwork = sharedArtwork() {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                Circle()
+                    .fill(Color(red: 0.102, green: 0.431, blue: 0.878))
+                    .frame(width: size, height: size)
+                    .overlay {
+                        Image(systemName: "music.note")
+                            .foregroundStyle(.white)
+                    }
+            }
+            RainbowProgressRing(state: state, lineWidth: size > 30 ? 3.5 : 2.5)
+                .frame(width: size + 6, height: size + 6)
+        }
+    }
+
+    /// System-driven progress bar: while playing, the timer-interval
+    /// form advances itself between app updates; paused shows the
+    /// frozen fraction. This is the smoothest progress the system
+    /// allows inside a Live Activity — still not per-frame custom
+    /// drawing, and the rainbow arc above updates on the 2 s relay.
+    @ViewBuilder
+    private func progressBar(
+        state: MaoyueActivityAttributes.ContentState
+    ) -> some View {
+        if state.duration > 0 {
+            if state.isPlaying {
+                let start = state.updatedAt.addingTimeInterval(-state.progress)
+                let end = start.addingTimeInterval(state.duration)
+                ProgressView(timerInterval: start...end, countsDown: false) {
+                    EmptyView()
+                } currentValueLabel: {
+                    EmptyView()
+                }
+                .progressViewStyle(.linear)
+                .tint(.pink)
+            } else {
+                ProgressView(
+                    value: min(max(state.progress, 0), state.duration),
+                    total: state.duration
+                )
+                .progressViewStyle(.linear)
+                .tint(.pink)
+            }
+        }
+    }
+
+    private func sharedArtwork() -> UIImage? {
+        WidgetSharedStore.read()?.artworkData.flatMap(UIImage.init(data:))
+    }
+}
+
+@available(iOSApplicationExtension 16.1, *)
+struct RainbowProgressRing: View {
+    let state: MaoyueActivityAttributes.ContentState
+    var lineWidth: CGFloat = 3
+
+    /// Played fraction extrapolated from the last app update.
+    private var fraction: Double {
+        guard state.duration > 0 else { return 0 }
+        var position = state.progress
+        if state.isPlaying {
+            position += Date().timeIntervalSince(state.updatedAt)
+        }
+        return min(max(position / state.duration, 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let gradient = AngularGradient(
+                colors: [.red, .orange, .yellow, .green, .cyan,
+                         .blue, .purple, .pink, .red],
+                center: .center,
+                angle: .degrees(state.ringDegrees))
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.18), lineWidth: lineWidth)
+                if fraction > 0 {
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(gradient,
+                                style: StrokeStyle(lineWidth: lineWidth,
+                                                   lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    if state.isPlaying {
+                        // Marquee dots along the played arc; dashPhase
+                        // rides the same 2 s relay as ringDegrees.
+                        Circle()
+                            .trim(from: 0, to: fraction)
+                            .stroke(Color.white.opacity(0.9),
+                                    style: StrokeStyle(
+                                        lineWidth: lineWidth + 0.5,
+                                        lineCap: .round,
+                                        dash: [0.1, 7],
+                                        dashPhase: -state.ringDegrees / 6))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    headDot(size: size)
+                }
+            }
+            .frame(width: size, height: size)
+            .animation(.linear(duration: 2), value: fraction)
+            .animation(.linear(duration: 2), value: state.ringDegrees)
+        }
+    }
+
+    private func headDot(size: CGFloat) -> some View {
+        let angle = (fraction * 360 - 90) * Double.pi / 180
+        let radius = size / 2
+        return Circle()
+            .fill(Color.white)
+            .frame(width: lineWidth + 3, height: lineWidth + 3)
+            .shadow(color: .pink.opacity(0.8), radius: 4)
+            .position(
+                x: radius + CGFloat(cos(angle)) * radius,
+                y: radius + CGFloat(sin(angle)) * radius
+            )
+    }
+}
+
+@available(iOSApplicationExtension 16.1, *)
+struct WaveformIcon: View {
+    let isPlaying: Bool
+    var font: Font = .body
+
+    var body: some View {
+        if #available(iOSApplicationExtension 17.0, *) {
+            Image(systemName: isPlaying ? "waveform" : "pause.fill")
+                .font(font)
+                .foregroundStyle(.white)
+                .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+        } else {
+            Image(systemName: isPlaying ? "waveform" : "pause.fill")
+                .font(font)
+                .foregroundStyle(.white)
+        }
+    }
+}
+#endif

@@ -215,6 +215,12 @@ final class SettingsManager: ObservableObject {
         static let mvCover = "settings.mvCoverEnabled"
         /// Whether cover elements (flame/water/cloud/glow/eyes) animate locally.
         static let elementMotionCover = "settings.elementMotionCoverEnabled"
+        static let rainbowMarquee = "settings.rainbowMarqueeEnabled"
+        static let liveActivityRainbow = "settings.liveActivityRainbowEnabled"
+        static let aiLibraryCover = "settings.aiLibraryCoverEnabled"
+        static let aiGenerateCover = "settings.aiGenerateCoverEnabled"
+        static let aiProvider = "settings.aiCoverProvider"
+        static let aiPrompt = "settings.aiCoverPrompt"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
     }
@@ -275,6 +281,41 @@ final class SettingsManager: ObservableObject {
     /// Sits between real motion artwork and the spatial scene.
     @Published var elementMotionCoverEnabled: Bool {
         didSet { UserDefaults.standard.set(elementMotionCoverEnabled, forKey: Keys.elementMotionCover) }
+    }
+
+    /// Rainbow marquee ring around the player-page cover. On by default
+    /// (preview pending user choice); pauses with playback / reduce motion.
+    @Published var rainbowMarqueeEnabled: Bool {
+        didSet { UserDefaults.standard.set(rainbowMarqueeEnabled, forKey: Keys.rainbowMarquee) }
+    }
+
+    /// Live Activity rainbow ring in the Dynamic Island. The island's
+    /// outer edge is system-owned and cannot be ringed; this draws inside
+    /// the expanded / compact / minimal regions only. On by default.
+    @Published var liveActivityRainbowEnabled: Bool {
+        didSet { UserDefaults.standard.set(liveActivityRainbowEnabled, forKey: Keys.liveActivityRainbow) }
+    }
+
+    /// AI prebuilt dynamic-cover library (hosted with the software
+    /// source). On by default: free, matched by artist/album.
+    @Published var aiLibraryCoverEnabled: Bool {
+        didSet { UserDefaults.standard.set(aiLibraryCoverEnabled, forKey: Keys.aiLibraryCover) }
+    }
+
+    /// AI generation with the user's own provider key. Off by default:
+    /// it costs money per album and needs a key in the Keychain.
+    @Published var aiGenerateEnabled: Bool {
+        didSet { UserDefaults.standard.set(aiGenerateEnabled, forKey: Keys.aiGenerateCover) }
+    }
+
+    /// AIProvider raw value for generation.
+    @Published var aiProvider: String {
+        didSet { UserDefaults.standard.set(aiProvider, forKey: Keys.aiProvider) }
+    }
+
+    /// Editable generation prompt; empty means the default template.
+    @Published var aiCoverPrompt: String {
+        didSet { UserDefaults.standard.set(aiCoverPrompt, forKey: Keys.aiPrompt) }
     }
 
     /// When the player page keeps the screen awake.
@@ -521,6 +562,12 @@ final class SettingsManager: ObservableObject {
         spatialCoverEnabled = defaults.object(forKey: Keys.spatialCover) as? Bool ?? true
         mvCoverEnabled = defaults.object(forKey: Keys.mvCover) as? Bool ?? true
         elementMotionCoverEnabled = defaults.object(forKey: Keys.elementMotionCover) as? Bool ?? true
+        rainbowMarqueeEnabled = defaults.object(forKey: Keys.rainbowMarquee) as? Bool ?? true
+        liveActivityRainbowEnabled = defaults.object(forKey: Keys.liveActivityRainbow) as? Bool ?? true
+        aiLibraryCoverEnabled = defaults.object(forKey: Keys.aiLibraryCover) as? Bool ?? true
+        aiGenerateEnabled = defaults.object(forKey: Keys.aiGenerateCover) as? Bool ?? false
+        aiProvider = defaults.string(forKey: Keys.aiProvider) ?? "wanxiang"
+        aiCoverPrompt = defaults.string(forKey: Keys.aiPrompt) ?? ""
         playerScreenAwakeMode = defaults.string(forKey: Keys.playerScreenAwakeMode).flatMap(PlayerScreenAwakeMode.init(rawValue:)) ?? .lyrics
         volumeControlMode = defaults.string(forKey: Keys.volumeControlMode).flatMap(PlaybackVolumeControlMode.init(rawValue:)) ?? .system
         alwaysHighestAudioQuality = defaults.bool(forKey: Keys.highestQuality)

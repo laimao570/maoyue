@@ -53,6 +53,12 @@ enum CodaPaths {
             .appendingPathComponent(CodaIdentity.namespace + "/element-motion-covers", isDirectory: true)
     }
 
+    /// AI dynamic covers: prebuilt-library downloads + user-key generations.
+    static var aiCovers: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(CodaIdentity.namespace + "/ai-covers", isDirectory: true)
+    }
+
     static var storageRoots: [URL] {
         if isOfflineUITest { return [applicationSupport] }
         #if os(iOS)

@@ -18,7 +18,7 @@ final class MVCoverStore {
     }
 
     nonisolated static let maximumBytes: Int64 = 300 * 1024 * 1024
-    private static let failureLifetime: TimeInterval = 86_400
+    private static let failureLifetime: TimeInterval = 21_600 // 6h: a network hiccup must not hide MV for a day
 
     private let directory: URL
     private let now: () -> Date
@@ -110,6 +110,7 @@ final class MVCoverStore {
             Self.log.info("已生成 MV 高光循环（\(track.name, privacy: .public)）")
             return destination
         }
+        Self.log.warning("MV 高光未取到（\(track.name, privacy: .public)），6 小时后重试")
         entries[key] = Entry(file: nil, checkedAt: now())
         save()
         return nil
