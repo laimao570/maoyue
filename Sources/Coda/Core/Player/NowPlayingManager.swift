@@ -18,10 +18,33 @@ final class NowPlayingManager {
     private var currentCover: PlatformImage?
     private var lastWrittenElapsed: TimeInterval?
     private var lastWrittenRate: Double?
+    private var lastElapsedWriteDate: Date?
+    /// Shared dynamic-cover gate token for the current track (see
+    /// CoverWorkGate): a skip cancels renders/lookups per frame.
+    private var coverToken: CoverWorkToken?
     /// Whether a 3:4 animated artwork is mounted for the current track.
     /// The lock-screen fullscreen page needs the tall key; a square-only
     /// placeholder must not count as "dynamic cover done".
     private var hasTallAnimatedArtwork = false
+    /// Artwork IDs currently mounted, by now-playing key: re-applying
+    /// the same layer (settings toggle, tall-ready notification,
+    /// duplicate metadata) must not rewrite nowPlayingInfo and make
+    /// the system re-read the animated artwork again.
+    private var mountedArtworkIDs: [String: String] = [:]
+
+    /// 「锁屏只显示黑卡」: while on, nothing is written to
+    /// MPNowPlayingInfoCenter, so the system lock-screen card (and with
+    /// it the fullscreen dynamic cover, system controls and scrubbing)
+    /// disappears and only the black Live Activity card remains.
+    /// Remote commands stay registered, but without now-playing info
+    /// the system may not route headphone / CarPlay commands to us.
+    private var suppressSystemCard: Bool {
+        #if os(iOS)
+        SettingsManager.shared.lockScreenBlackCardOnlyEnabled
+        #else
+        false
+        #endif
+    }
 
     private init() {}
 
@@ -134,35 +157,52 @@ final class NowPlayingManager {
         // Toggling a dynamic-cover switch re-applies to the current song
         // immediately instead of waiting for the next track.
         let settings = SettingsManager.shared
-        Publishers.Merge4(settings.$motionCoverEnabled.dropFirst(),
-                          settings.$spatialCoverEnabled.dropFirst(),
+        Publishers.Merge3(settings.$motionCoverEnabled.dropFirst(),
                           settings.$mvCoverEnabled.dropFirst(),
-                          settings.$elementMotionCoverEnabled.dropFirst())
+                          settings.$lyricCoverEnabled.dropFirst())
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
             .store(in: &playbackStateCancellables)
-        Publishers.Merge(settings.$aiLibraryCoverEnabled.dropFirst(),
-                         settings.$aiGenerateEnabled.dropFirst())
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
-            .store(in: &playbackStateCancellables)
-        // A finished AI generation upgrades the current cover in place.
-        NotificationCenter.default.publisher(for: AICoverStore.didCacheNotification)
-            .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
-            .store(in: &playbackStateCancellables)
-        // The element engine renders the lock-screen 3:4 cut in the
-        // background (square first for the player page); when it lands,
-        // mount it if the current track still has no tall artwork.
-        #if os(iOS)
-        NotificationCenter.default.publisher(
-            for: ElementMotionEngine.didRenderTallNotification)
-            .sink { [weak self] note in
-                guard let self, !self.hasTallAnimatedArtwork,
-                      note.userInfo?["key"] as? String == self.currentKey
-                else { return }
-                self.reapplyDynamicArtwork()
+        // 「锁屏只显示黑卡」 toggled: suppress or restore the system card
+        // for the current song immediately.
+        settings.$lockScreenBlackCardOnlyEnabled.dropFirst()
+            .sink { [weak self] blackCardOnly in
+                guard let self else { return }
+                if blackCardOnly {
+                    self.dynamicArtworkGeneration += 1
+                    self.artworkTask?.cancel()
+                    self.artworkTask = nil
+                    self.hasTallAnimatedArtwork = false
+                    self.mountedArtworkIDs = [:]
+                    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                } else if let track = self.currentTrack {
+                    self.currentKey = nil
+                    self.info = [:]
+                    self.updateMetadata(
+                        for: track,
+                        duration: self.player?.duration ?? track.duration)
+                    if let player = self.player {
+                        self.updateElapsed(player.livePlaybackTime,
+                                           rate: player.isPlaying ? 1 : 0)
+                    }
+                }
             }
             .store(in: &playbackStateCancellables)
+        // Black-card buttons (Live Activity intents run in this process
+        // and post these notifications; see WidgetSharedStore).
+        #if os(iOS)
+        for (name, action) in [
+            (MaoyuePlaybackIntentNotification.togglePlayPause,
+             { [weak player] in player?.togglePlayPause() }),
+            (MaoyuePlaybackIntentNotification.next,
+             { [weak player] in player?.next() }),
+            (MaoyuePlaybackIntentNotification.previous,
+             { [weak player] in player?.previous() }),
+        ] {
+            NotificationCenter.default.publisher(for: name)
+                .sink { _ in action() }
+                .store(in: &playbackStateCancellables)
+        }
         #endif
     }
 
@@ -170,10 +210,15 @@ final class NowPlayingManager {
         guard let track = currentTrack, let cover = currentCover else { return }
         dynamicArtworkGeneration += 1
         let generation = dynamicArtworkGeneration
+        // Same key: returns the existing token, settle clock and
+        // in-flight work for this song are untouched.
+        let token = CoverWorkGate.noteTrack(key: MotionCoverStore.artworkKey(track))
+        coverToken = token
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
             #if os(iOS)
-            await self?.applyDynamicArtwork(for: track, cover: cover, generation: generation)
+            await self?.applyDynamicArtwork(for: track, cover: cover,
+                                            generation: generation, token: token)
             #endif
         }
     }
@@ -190,9 +235,18 @@ final class NowPlayingManager {
 
     func updateMetadata(for track: Track, duration: TimeInterval) {
         let key = MotionCoverStore.artworkKey(track)
+        // First surface to see the track starts the settle clock;
+        // a new key cancels the previous song's cover work at once.
+        let token = CoverWorkGate.noteTrack(key: key)
+        coverToken = token
         // Same song reported again (seek, quality switch, session restore):
         // refresh the fields but never reset the dictionary or cancel the
         // artwork work — that dropped the animated artwork every time.
+        if suppressSystemCard {
+            currentTrack = track
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
         if key == currentKey, !info.isEmpty {
             info[MPMediaItemPropertyTitle] = track.name
             info[MPMediaItemPropertyArtist] = track.artistNames
@@ -205,9 +259,22 @@ final class NowPlayingManager {
         currentKey = key
         currentTrack = track
         currentCover = nil
+        if suppressSystemCard {
+            // Black-card-only: remember the track for restore, write
+            // nothing to the system, skip artwork/dynamic-cover work.
+            artworkTask?.cancel()
+            dynamicArtworkGeneration += 1
+            hasTallAnimatedArtwork = false
+            info = [:]
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            refreshLikeState()
+            return
+        }
         hasTallAnimatedArtwork = false
+        mountedArtworkIDs = [:]
         lastWrittenElapsed = nil
         lastWrittenRate = nil
+        lastElapsedWriteDate = nil
         info = [
             MPMediaItemPropertyTitle: track.name,
             MPMediaItemPropertyArtist: track.artistNames,
@@ -245,9 +312,15 @@ final class NowPlayingManager {
             var cover: PlatformImage?
             if let url {
                 let apply: ImageCache.CachedImageHandler = { [weak self] image in
-                    guard let self, !Task.isCancelled, generation == self.dynamicArtworkGeneration else { return }
+                    guard let self, !Task.isCancelled, generation == self.dynamicArtworkGeneration,
+                          !self.suppressSystemCard else { return }
                     self.currentCover = image
-                    let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                    // Static artwork handed to the system is bounded
+                    // to 1024px: some platform covers decode at
+                    // original size, and the system re-reads this
+                    // image on every now-playing write.
+                    let bounded = Self.boundedArtwork(image, maxSide: 1024)
+                    let artwork = MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
                     self.info[MPMediaItemPropertyArtwork] = artwork
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
                 }
@@ -261,15 +334,39 @@ final class NowPlayingManager {
             if cover == nil { cover = Self.generatedCover(for: track) }
             if let cover {
                 currentCover = cover
-                if info[MPMediaItemPropertyArtwork] == nil {
+                if info[MPMediaItemPropertyArtwork] == nil, !suppressSystemCard {
+                    let bounded = Self.boundedArtwork(cover, maxSide: 1024)
                     info[MPMediaItemPropertyArtwork] =
-                        MPMediaItemArtwork(boundsSize: cover.size) { _ in cover }
+                        MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
                 }
-                await applyDynamicArtwork(for: track, cover: cover, generation: generation)
+                await applyDynamicArtwork(for: track, cover: cover,
+                                          generation: generation, token: token)
             }
             #endif
         }
+    }
+
+    /// Downscales to at most `maxSide` pixels on the long edge;
+    /// returns the image untouched when already within bounds.
+    private static func boundedArtwork(_ image: PlatformImage, maxSide: CGFloat) -> PlatformImage {
+        let side = max(image.size.width, image.size.height)
+        guard side > maxSide else { return image }
+        let scale = maxSide / side
+        let size = CGSize(width: image.size.width * scale,
+                          height: image.size.height * scale)
+        #if os(iOS)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        #else
+        let resized = NSImage(size: size)
+        resized.lockFocus()
+        image.draw(in: CGRect(origin: .zero, size: size))
+        resized.unlockFocus()
+        return resized
+        #endif
     }
 
     #if os(iOS)
@@ -289,144 +386,85 @@ final class NowPlayingManager {
 
     /// Lock-screen dynamic cover (iOS 26+). Every song must end up with a
     /// valid local animated video on the 3x4 key — that is what makes the
-    /// lock screen go fullscreen and move. Layers apply progressively
-    /// with per-layer timeouts, so a slow or failing layer never leaves
-    /// the lock screen static. Priority: real motion > AI prebuilt
-    /// library > AI generation (user key) > MV highlight > element
-    /// distortion > spatial fallback > still. Element/spatial apply
-    /// first as placeholders so the screen moves within seconds, then
-    /// higher layers upgrade them. (Spatial used to sit above MV and
-    /// always succeeds, so MV was unreachable.)
+    /// lock screen go fullscreen and move. Only three layers exist:
+    /// 1. official motion (Apple -> NetEase -> QQ), 2. official MV
+    /// highlight on the lock screen, 3. animated lyric cover.
+    ///
+    /// Two phases, shared with the player page through CoverWorkGate:
+    /// 1. Cache phase (instant, no settle wait): the best cached
+    ///    layer mounts in ONE now-playing write. Mounting layers in
+    ///    succession made the system re-read the artwork repeatedly —
+    ///    the double-card / ghost frames on track change.
+    /// 2. Heavy phase (only after the track stayed current for the
+    ///    settle window): renders and network lookups, serialised
+    ///    one at a time and cancelled per frame / per await when
+    ///    the song changes. Skipping through songs starts none of
+    ///    it, and a skip mid-render stops it within a frame.
     /// The static artwork stays as preview/fallback throughout.
-    private func applyDynamicArtwork(for track: Track, cover: UIImage, generation: Int) async {
+    private func applyDynamicArtwork(for track: Track, cover: UIImage,
+                                     generation: Int, token: CoverWorkToken) async {
         guard #available(iOS 26, *) else { return }
         let settings = SettingsManager.shared
         let key = MotionCoverStore.artworkKey(track)
-        func current() -> Bool { generation == dynamicArtworkGeneration && !Task.isCancelled }
-
-        // 1. Cached real motion artwork: instant.
-        if settings.motionCoverEnabled,
-           let url = MotionCoverStore.shared.cached(for: track) {
-            await setAnimatedArtwork(video: url, source: "motion", key: key, cover: cover, generation: generation)
-            return
+        func current() -> Bool {
+            generation == dynamicArtworkGeneration && !Task.isCancelled && !token.isCancelled
+        }
+        func mount(_ url: URL, _ source: String) async {
+            await setAnimatedArtwork(video: url, source: source, key: key, cover: cover, generation: generation)
         }
 
-        // 1b. Cached AI cover (prebuilt library or earlier generation).
-        if settings.aiLibraryCoverEnabled || settings.aiGenerateEnabled,
-           let url = AICoverStore.shared.cached(for: track) {
-            await setAnimatedArtwork(video: url, source: "ai", key: key, cover: cover, generation: generation)
-            return
-        }
-
-        // 2. Element distortion placeholder: the cover's own elements move
-        // (flame/water/cloud/glow/eyes), everything else sharp.
-        var elementApplied = false
-        var elementStrong = false
-        if settings.elementMotionCoverEnabled {
-            let videos = await withTimeout(30) {
-                await ElementMotionEngine.loopVideos(for: track, cover: cover)
-            }
-            guard current() else { return }
-            if let videos, videos.tall != nil || videos.square != nil {
-                await setAnimatedArtwork(tall: videos.tall, square: videos.square,
-                                         source: "element", key: key, cover: cover, generation: generation)
-                elementApplied = true
-                elementStrong = videos.strong
-            }
-        }
-
-        // 3. Spatial sweep (fast, local, guaranteed fallback layers):
-        //    the lock screen is animated within seconds, not after a
-        //    network lookup that may never answer.
-        var spatialApplied = false
-        // Also when the element layer only produced the square cut
-        // (tall still rendering in the background): the lock screen
-        // needs a 3:4 video to go fullscreen, so mount the spatial
-        // tall cut as placeholder without replacing the element square.
-        if !hasTallAnimatedArtwork, settings.spatialCoverEnabled {
-            let videos = await withTimeout(25) {
-                await SpatialCoverEngine.sweepVideos(for: track, cover: cover)
-            }
-            guard current() else { return }
-            if let videos, videos.tall != nil || videos.square != nil {
-                await setAnimatedArtwork(tall: videos.tall,
-                                         square: elementApplied ? nil : videos.square,
-                                         source: "spatial", key: key, cover: cover, generation: generation)
-                spatialApplied = true
-            }
-        }
-
-        // 4. Real motion artwork lookup, time-boxed; upgrades the element/spatial
-        //    sweep when found. The underlying lookup keeps running and
-        //    caches for the player/next song even past the timeout.
+        // Cache phase in priority order, one mount, no settle wait.
         if settings.motionCoverEnabled {
-            let url = await withTimeout(15) {
-                await MotionCoverStore.shared.video(for: track)
+            if let url = MotionCoverStore.shared.cached(for: track) { await mount(url, "motion"); return }
+            if let url = OfficialDynamicCoverStore.shared.cached(for: track) { await mount(url, "official"); return }
+        }
+        if settings.mvCoverEnabled, let url = FullMVStore.shared.cachedHighlight(for: track) {
+            await mount(url, "mv"); return
+        }
+        if settings.lyricCoverEnabled, let lyrics = PlayerService.shared.lyrics,
+           PlayerService.shared.currentTrack?.id == track.id {
+            let cached = LyricCoverRenderer.cached(for: track, lyrics: lyrics.synchronizedLines)
+            if cached.tall != nil || cached.square != nil {
+                await setAnimatedArtwork(tall: cached.tall, square: cached.square, source: "lyric",
+                                         key: key, cover: cover, generation: generation); return
+            }
+        }
+
+        guard await CoverWorkGate.waitUntilSettled(token), current() else { return }
+
+        // 1. Official motion: Apple -> NetEase -> QQ.
+        if settings.motionCoverEnabled {
+            if let url = await withTimeout(15, { await MotionCoverStore.shared.video(for: track, token: token) }) {
+                guard current() else { return }; await mount(url, "motion"); return
             }
             guard current() else { return }
-            if let url {
-                await setAnimatedArtwork(video: url, source: "motion", key: key, cover: cover, generation: generation)
-                return
-            }
-        }
-        _ = elementStrong // distortion is a placeholder now; MV outranks it
-
-        // 4b. AI prebuilt library (free, hosted with the software source).
-        if settings.aiLibraryCoverEnabled {
-            let url = await withTimeout(20) {
-                await AICoverStore.shared.libraryVideo(for: track)
+            if let url = await withTimeout(30, { await OfficialDynamicCoverStore.shared.video(for: track, token: token) }) {
+                guard current() else { return }; await mount(url, "official"); return
             }
             guard current() else { return }
-            if let url {
-                await setAnimatedArtwork(video: url, source: "ai", key: key, cover: cover, generation: generation)
-                return
-            }
         }
 
-        // 4c. AI generation with the user's own key (off by default, paid
-        // per album). Cached result applies now; a fresh generation runs
-        // in the background and upgrades via notification when it lands,
-        // while MV / distortion show meanwhile.
-        if settings.aiGenerateEnabled {
-            if let url = AICoverStore.shared.generatedCached(for: track) {
-                await setAnimatedArtwork(video: url, source: "ai", key: key, cover: cover, generation: generation)
-                return
-            }
-            let prompt = settings.aiCoverPrompt.isEmpty
-                ? AICoverPrompt.defaultTemplate : settings.aiCoverPrompt
-            AICoverStore.shared.requestGeneration(
-                for: track, coverURL: track.album.picUrl, prompt: prompt)
-        }
-
-        // 5. MV highlight loop (cached first, then fetch; replaces the
-        //    spatial/weak placeholder when it arrives).
+        // 2. Official MV: complete file in the player; the lock
+        // screen can only take a local animated artwork file, so it
+        // mounts the highlight segment (never pretend it is complete).
         if settings.mvCoverEnabled {
-            if let cached = MVCoverStore.shared.cached(for: track) {
-                await setAnimatedArtwork(video: cached, source: "mv", key: key, cover: cover, generation: generation)
-                return
-            }
-            let url = await withTimeout(45) {
-                await MVCoverStore.shared.video(for: track)
+            _ = await withTimeout(60, { await FullMVStore.shared.fullVideo(for: track, token: token) })
+            guard current() else { return }
+            if let url = await withTimeout(45, { await FullMVStore.shared.highlightVideo(for: track, token: token) }) {
+                guard current() else { return }; await mount(url, "mv"); return
             }
             guard current() else { return }
-            if let url {
-                await setAnimatedArtwork(video: url, source: "mv", key: key, cover: cover, generation: generation)
-                return
-            }
         }
 
-        // 6. No MV: keep the placeholder already applied; if none was
-        //    (spatial disabled + weak/no element), guarantee a video.
-        if hasTallAnimatedArtwork { return }
-        _ = elementApplied; _ = spatialApplied
-        do {
-            let videos = await withTimeout(25) {
-                await SpatialCoverEngine.sweepVideos(for: track, cover: cover)
-            }
+        // 3. Animated lyric cover rendered to a local loop (24fps).
+        if settings.lyricCoverEnabled, let lyrics = PlayerService.shared.lyrics,
+           PlayerService.shared.currentTrack?.id == track.id, !lyrics.synchronizedLines.isEmpty {
+            let rendered = await LyricCoverRenderer.renderLoop(
+                for: track, cover: cover, lyrics: lyrics.synchronizedLines, token: token)
             guard current() else { return }
-            if let videos {
-                await setAnimatedArtwork(tall: videos.tall, square: videos.square,
-                                         source: "spatial", key: key, cover: cover, generation: generation)
+            if rendered.tall != nil || rendered.square != nil {
+                await setAnimatedArtwork(tall: rendered.tall, square: rendered.square, source: "lyric",
+                                         key: key, cover: cover, generation: generation)
             }
         }
     }
@@ -437,8 +475,8 @@ final class NowPlayingManager {
     private func withTimeout<T>(_ seconds: Double,
                                 _ operation: @escaping () async -> T?) async -> T? {
         // True race via unstructured tasks: a task group would wait for
-        // a cancelled-but-uncooperative child (element/spatial renders
-        // ignore cancellation), so the "timeout" never actually fired
+        // a cancelled-but-uncooperative child, so the "timeout" never
+        // actually fired
         // and the lock-screen mount could stall for the whole render.
         await withCheckedContinuation { continuation in
             let lock = NSLock()
@@ -476,29 +514,43 @@ final class NowPlayingManager {
         // must never mount over the current one. Checked again after
         // every await below, right before writing nowPlayingInfo.
         func stillCurrent() -> Bool {
-            generation == dynamicArtworkGeneration && key == currentKey && !Task.isCancelled
+            generation == dynamicArtworkGeneration && key == currentKey
+                && !Task.isCancelled && !suppressSystemCard
         }
         guard stillCurrent() else { return }
         let keys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        let tallID = tall.map { "\(key)-\(source)-\($0.lastPathComponent)" }
+        let squareID = square.map { "\(key)-\(source)-\($0.lastPathComponent)" }
+        // Already mounted exactly this: no preview extraction, no
+        // now-playing rewrite, no system artwork re-read.
+        let tallDone = tall == nil
+            || !keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork)
+            || mountedArtworkIDs[MPNowPlayingInfoProperty3x4AnimatedArtwork] == tallID
+        let squareDone = square == nil
+            || !keys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork)
+            || mountedArtworkIDs[MPNowPlayingInfoProperty1x1AnimatedArtwork] == squareID
+        if tallDone, squareDone { return }
         var changed = false
-        if let tall, keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) {
+        if let tall, let tallID, !tallDone {
             let preview = await Self.previewImage(for: tall, fallback: cover)
             guard stillCurrent() else { return }
             info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = MPMediaItemAnimatedArtwork(
-                artworkID: "\(key)-\(source)-\(tall.lastPathComponent)",
+                artworkID: tallID,
                 previewImageRequestHandler: { _ in preview },
                 videoAssetFileURLRequestHandler: { _ in tall }
             )
+            mountedArtworkIDs[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallID
             changed = true
         }
-        if let square, keys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
+        if let square, let squareID, !squareDone {
             let preview = await Self.previewImage(for: square, fallback: cover)
             guard stillCurrent() else { return }
             info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = MPMediaItemAnimatedArtwork(
-                artworkID: "\(key)-\(source)-\(square.lastPathComponent)",
+                artworkID: squareID,
                 previewImageRequestHandler: { _ in preview },
                 videoAssetFileURLRequestHandler: { _ in square }
             )
+            mountedArtworkIDs[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareID
             changed = true
         }
         if changed, stillCurrent() {
@@ -510,27 +562,50 @@ final class NowPlayingManager {
         }
     }
 
+    /// Preview frames and aspect ratios by file identity, so
+    /// re-mounting or upgrading layers does not re-decode frame
+    /// zero from the same file every time.
+    private static var previewCache: [String: UIImage] = [:]
+    private static var aspectCache: [String: Double] = [:]
+
+    private static func fileIdentity(_ url: URL) -> String {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        return "\(url.path)|\(values?.fileSize ?? 0)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+    }
+
     private static func aspectRatio(of url: URL) async -> Double {
+        let identity = fileIdentity(url)
+        if let cached = aspectCache[identity] { return cached }
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize),
               let transform = try? await track.load(.preferredTransform) else { return 0.75 }
         let rect = CGRect(origin: .zero, size: size).applying(transform)
         guard rect.height > 0 else { return 0.75 }
-        return Double(abs(rect.width) / abs(rect.height))
+        let ratio = Double(abs(rect.width) / abs(rect.height))
+        if aspectCache.count > 64 { aspectCache.removeAll() }
+        aspectCache[identity] = ratio
+        return ratio
     }
 
     /// The preview must match the video's first frame, or the system can
     /// reject the animated artwork: extract frame zero from the file
     /// itself instead of handing over the square cover.
     private static func previewImage(for url: URL, fallback: UIImage) async -> UIImage {
+        let identity = fileIdentity(url)
+        if let cached = previewCache[identity] { return cached }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
+        // Bounded decode: the preview never needs more than the
+        // 720-wide video frame itself.
         generator.maximumSize = CGSize(width: 720, height: 960)
         if let cgImage = try? await generator.image(at: .zero).image {
-            return UIImage(cgImage: cgImage)
+            let preview = UIImage(cgImage: cgImage)
+            if previewCache.count > 24 { previewCache.removeAll() }
+            previewCache[identity] = preview
+            return preview
         }
-        return fallback
+        return boundedArtwork(fallback, maxSide: 720)
     }
     #endif
 
@@ -541,12 +616,24 @@ final class NowPlayingManager {
         // or on a seek jump; the system extrapolates between writes.
         // Never write an elapsed-only dictionary before metadata: that
         // would replace the system card with a blank one.
-        guard currentKey != nil, !info.isEmpty else { return }
+        guard !suppressSystemCard, currentKey != nil, !info.isEmpty else { return }
         let rateChanged = lastWrittenRate == nil || abs((lastWrittenRate ?? 0) - rate) > 0.001
-        let due = lastWrittenElapsed.map { abs(elapsed - $0) >= 1.0 } ?? true
-        guard rateChanged || due else { return }
+        let elapsedDelta = lastWrittenElapsed.map { abs(elapsed - $0) } ?? .infinity
+        // Wall-clock floor as well as elapsed delta: callers on a
+        // fast tick (engine state, clock sampling) could otherwise
+        // rewrite the whole dictionary — artwork included — many
+        // times a second whenever elapsed jumped around. At most
+        // one write per second, except a rate change (pause must
+        // land at once) or a real seek jump.
+        let wallDue = lastElapsedWriteDate.map {
+            Date().timeIntervalSince($0) >= 0.95
+        } ?? true
+        let due = elapsedDelta >= 1.0 && wallDue
+        let seekJump = elapsedDelta > 2.5
+        guard rateChanged || due || seekJump else { return }
         lastWrittenElapsed = elapsed
         lastWrittenRate = rate
+        lastElapsedWriteDate = Date()
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -556,6 +643,8 @@ final class NowPlayingManager {
     }
 
     func clear() {
+        CoverWorkGate.cancelCurrent()
+        coverToken = nil
         dynamicArtworkGeneration += 1
         artworkTask?.cancel()
         artworkTask = nil
@@ -563,8 +652,10 @@ final class NowPlayingManager {
         currentTrack = nil
         currentCover = nil
         hasTallAnimatedArtwork = false
+        mountedArtworkIDs = [:]
         lastWrittenElapsed = nil
         lastWrittenRate = nil
+        lastElapsedWriteDate = nil
         info = [:]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped

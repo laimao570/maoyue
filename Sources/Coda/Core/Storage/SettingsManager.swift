@@ -209,18 +209,13 @@ final class SettingsManager: ObservableObject {
         static let enableAudioCache = "settings.enableAudioCache"
         /// Whether matched Apple Music motion artwork replaces the still cover.
         static let motionCover = "settings.motionCoverEnabled"
-        /// Whether covers without motion artwork get the spatial-scene treatment.
-        static let spatialCover = "settings.spatialCoverEnabled"
         /// Whether an MV highlight loop stands in when there is no motion artwork.
         static let mvCover = "settings.mvCoverEnabled"
-        /// Whether cover elements (flame/water/cloud/glow/eyes) animate locally.
-        static let elementMotionCover = "settings.elementMotionCoverEnabled"
         static let rainbowMarquee = "settings.rainbowMarqueeEnabled"
         static let liveActivityRainbow = "settings.liveActivityRainbowEnabled"
-        static let aiLibraryCover = "settings.aiLibraryCoverEnabled"
-        static let aiGenerateCover = "settings.aiGenerateCoverEnabled"
-        static let aiProvider = "settings.aiCoverProvider"
-        static let aiPrompt = "settings.aiCoverPrompt"
+        static let lockScreenBlackCardOnly = "settings.lockScreenBlackCardOnlyEnabled"
+        static let coverDiscSpin = "settings.coverDiscSpinEnabled"
+        static let lyricCover = "settings.lyricCoverEnabled"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
     }
@@ -263,24 +258,9 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCover) }
     }
 
-    /// Spatial-scene fallback for covers with no motion artwork: gentle
-    /// tilt parallax in the player, a rendered sweep loop on the lock
-    /// screen. On by default.
-    @Published var spatialCoverEnabled: Bool {
-        didSet { UserDefaults.standard.set(spatialCoverEnabled, forKey: Keys.spatialCover) }
-    }
-
-    /// MV highlight loop, after motion artwork and the spatial scene in
-    /// priority. On by default.
+    /// Official MV layer, after official motion artwork. On by default.
     @Published var mvCoverEnabled: Bool {
         didSet { UserDefaults.standard.set(mvCoverEnabled, forKey: Keys.mvCover) }
-    }
-
-    /// Element motion: flames flicker, water swells, clouds drift,
-    /// eyes blink — locally rendered, everything else sharp and still.
-    /// Sits between real motion artwork and the spatial scene.
-    @Published var elementMotionCoverEnabled: Bool {
-        didSet { UserDefaults.standard.set(elementMotionCoverEnabled, forKey: Keys.elementMotionCover) }
     }
 
     /// Rainbow marquee ring around the player-page cover. On by default
@@ -296,26 +276,27 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(liveActivityRainbowEnabled, forKey: Keys.liveActivityRainbow) }
     }
 
-    /// AI prebuilt dynamic-cover library (hosted with the software
-    /// source). On by default: free, matched by artist/album.
-    @Published var aiLibraryCoverEnabled: Bool {
-        didSet { UserDefaults.standard.set(aiLibraryCoverEnabled, forKey: Keys.aiLibraryCover) }
+    /// Lock screen shows only the black Live Activity card: the system
+    /// Now Playing card is suppressed (no MPNowPlayingInfoCenter writes).
+    /// Off by default: the lock screen shows the system card with
+    /// the fullscreen dynamic cover. Turning it on removes that
+    /// fullscreen cover and the system playback controls, and
+    /// headphone / CarPlay remote commands may stop being routed.
+    @Published var lockScreenBlackCardOnlyEnabled: Bool {
+        didSet { UserDefaults.standard.set(lockScreenBlackCardOnlyEnabled, forKey: Keys.lockScreenBlackCardOnly) }
     }
 
-    /// AI generation with the user's own provider key. Off by default:
-    /// it costs money per album and needs a key in the Keychain.
-    @Published var aiGenerateEnabled: Bool {
-        didSet { UserDefaults.standard.set(aiGenerateEnabled, forKey: Keys.aiGenerateCover) }
+    /// Circular cover on the black card / Dynamic Island spins like a
+    /// record (one revolution per ~12 s) while playing, pauses frozen.
+    /// On by default. Live Activities cannot animate continuously, so
+    /// the spin advances in steps on the relay (see LiveActivityPublisher).
+    @Published var coverDiscSpinEnabled: Bool {
+        didSet { UserDefaults.standard.set(coverDiscSpinEnabled, forKey: Keys.coverDiscSpin) }
     }
 
-    /// AIProvider raw value for generation.
-    @Published var aiProvider: String {
-        didSet { UserDefaults.standard.set(aiProvider, forKey: Keys.aiProvider) }
-    }
-
-    /// Editable generation prompt; empty means the default template.
-    @Published var aiCoverPrompt: String {
-        didSet { UserDefaults.standard.set(aiCoverPrompt, forKey: Keys.aiPrompt) }
+    /// Animated lyric cover (third priority layer). On by default.
+    @Published var lyricCoverEnabled: Bool {
+        didSet { UserDefaults.standard.set(lyricCoverEnabled, forKey: Keys.lyricCover) }
     }
 
     /// When the player page keeps the screen awake.
@@ -559,15 +540,12 @@ final class SettingsManager: ObservableObject {
         playerBackgroundSaturation = min(max(storedSaturation, 0), 2.0)
         shrinksPausedArtwork = defaults.object(forKey: Keys.shrinksPausedArtwork) as? Bool ?? true
         motionCoverEnabled = defaults.object(forKey: Keys.motionCover) as? Bool ?? true
-        spatialCoverEnabled = defaults.object(forKey: Keys.spatialCover) as? Bool ?? true
         mvCoverEnabled = defaults.object(forKey: Keys.mvCover) as? Bool ?? true
-        elementMotionCoverEnabled = defaults.object(forKey: Keys.elementMotionCover) as? Bool ?? true
         rainbowMarqueeEnabled = defaults.object(forKey: Keys.rainbowMarquee) as? Bool ?? true
         liveActivityRainbowEnabled = defaults.object(forKey: Keys.liveActivityRainbow) as? Bool ?? true
-        aiLibraryCoverEnabled = defaults.object(forKey: Keys.aiLibraryCover) as? Bool ?? true
-        aiGenerateEnabled = defaults.object(forKey: Keys.aiGenerateCover) as? Bool ?? false
-        aiProvider = defaults.string(forKey: Keys.aiProvider) ?? "wanxiang"
-        aiCoverPrompt = defaults.string(forKey: Keys.aiPrompt) ?? ""
+        lockScreenBlackCardOnlyEnabled = defaults.object(forKey: Keys.lockScreenBlackCardOnly) as? Bool ?? false
+        coverDiscSpinEnabled = defaults.object(forKey: Keys.coverDiscSpin) as? Bool ?? true
+        lyricCoverEnabled = defaults.object(forKey: Keys.lyricCover) as? Bool ?? true
         playerScreenAwakeMode = defaults.string(forKey: Keys.playerScreenAwakeMode).flatMap(PlayerScreenAwakeMode.init(rawValue:)) ?? .lyrics
         volumeControlMode = defaults.string(forKey: Keys.volumeControlMode).flatMap(PlaybackVolumeControlMode.init(rawValue:)) ?? .system
         alwaysHighestAudioQuality = defaults.bool(forKey: Keys.highestQuality)

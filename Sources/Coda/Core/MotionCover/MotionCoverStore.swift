@@ -45,7 +45,7 @@ final class MotionCoverStore {
 
     /// Identity for dynamic-cover purposes, never nil: album key when
     /// known, otherwise artist/title/track id (singles, some platforms).
-    /// A nil album key must not skip spatial/MV/lock-screen layers.
+    /// A nil album key must not skip MV/lock-screen layers.
     nonisolated static func coverKey(_ track: Track) -> String {
         if let album = albumKey(track) { return album }
         let artist = MotionCoverMatcher.normalized(track.artists.first?.name ?? "")
@@ -54,7 +54,7 @@ final class MotionCoverStore {
     }
 
     /// Per-track artwork identity: album key alone made same-album tracks
-    /// share element/spatial renders and made Now Playing treat a track
+    /// share cover renders and made Now Playing treat a track
     /// switch as the same song, leaving the previous cover mounted.
     /// Includes track/album ids and the cover URL so different covers
     /// never collide in cache.
@@ -83,8 +83,11 @@ final class MotionCoverStore {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// The video for the song's album, matched and downloaded when needed.
-    func video(for track: Track) async -> URL? {
+    /// The video for the song's album, matched and downloaded when
+    /// needed. The token cancels the lookup when the song changes;
+    /// a cancelled lookup records no failure cooldown.
+    func video(for track: Track, token: CoverWorkToken) async -> URL? {
+        if token.isCancelled { return nil }
         guard let album = Self.albumKey(track) else { return nil }
         if let url = cached(for: track) {
             try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
@@ -94,14 +97,18 @@ final class MotionCoverStore {
         if isCurrent(entries[album]) || isCurrent(entries[song]) { return nil }
         if let failed = failures[song], now().timeIntervalSince(failed) < Self.failureLifetime { return nil }
 
-        // Not tied to the caller: skipping on quickly must not throw away a
-        // lookup that the next song of the album would start again.
+        // Shared between the player page and the lock screen for
+        // the same song, but tied to the track token: skipping
+        // cancels the lookup instead of letting it run (and burn
+        // network/CPU) for a song nobody is hearing.
         let task = inflight[song] ?? Task { try await self.load(track, album: album, song: song) }
         inflight[song] = task
+        token.onCancel { task.cancel() }
         defer { if inflight[song] == task { inflight[song] = nil } }
         do {
             return try await task.value
         } catch {
+            if token.isCancelled { return nil }
             failures[song] = now()
             Self.log.warning("动态封面查找失败：\(String(describing: error), privacy: .public)")
             return nil

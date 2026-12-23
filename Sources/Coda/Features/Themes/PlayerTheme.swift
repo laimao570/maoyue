@@ -95,7 +95,7 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
 
 /// Layout variant for the artwork on the player page. Skins only
 /// re-frame the existing artwork view (still image, dynamic cover,
-/// spatial scene or MV loop, whichever is active); they never swap
+/// official MV or lyric cover, whichever is active); they never swap
 /// the cover source, so the cover priority chain is untouched.
 enum PlayerSkin: String, CaseIterable, Identifiable {
     /// The original large rounded-square cover, unchanged.

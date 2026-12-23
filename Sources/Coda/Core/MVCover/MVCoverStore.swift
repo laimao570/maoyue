@@ -2,7 +2,7 @@ import Foundation
 import os
 
 /// MV highlight loops on disk, one per song. Lookups run in the background;
-/// until one succeeds the spatial/still cover shows. Everything here fails
+/// until one succeeds the lyric/still cover shows. Everything here fails
 /// silently: a song with no usable MV simply keeps its other covers.
 @MainActor
 final class MVCoverStore {
@@ -35,7 +35,7 @@ final class MVCoverStore {
             from: Data(contentsOf: Self.index(in: directory)))) ?? [:]
     }
 
-    /// caches/com.maoyue.app/mv-covers, next to the motion/spatial caches.
+    /// caches/com.maoyue.app/mv-covers, next to the motion cache.
     nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.maoyue.app/mv-covers", isDirectory: true)
@@ -61,8 +61,11 @@ final class MVCoverStore {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// The highlight loop for the song, fetched and rendered when needed.
-    func video(for track: Track) async -> URL? {
+    /// The highlight loop for the song, fetched and rendered when
+    /// needed. The token cancels download + render on a skip; a
+    /// cancelled attempt records no failure cooldown.
+    func video(for track: Track, token: CoverWorkToken) async -> URL? {
+        if token.isCancelled { return nil }
         guard let key = Self.songKey(track) else { return nil }
         if let url = cached(for: track) {
             try? FileManager.default.setAttributes(
@@ -74,16 +77,18 @@ final class MVCoverStore {
             return nil
         }
 
-        // Not tied to the caller: skipping on quickly must not throw away a
-        // lookup the next play of the song would only start again. Repeated
-        // calls for the same song share the one task.
-        let task = inflight[key] ?? Task { await self.load(track, key: key) }
+        // Repeated calls for the same song share the one task, but
+        // it is tied to the track token: a skip stops the download
+        // and the render instead of finishing both for a song that
+        // is no longer playing.
+        let task = inflight[key] ?? Task { await self.load(track, key: key, token: token) }
         inflight[key] = task
+        token.onCancel { task.cancel() }
         defer { if inflight[key] == task { inflight[key] = nil } }
         return await task.value
     }
 
-    private func load(_ track: Track, key: String) async -> URL? {
+    private func load(_ track: Track, key: String, token: CoverWorkToken) async -> URL? {
         let started = generation
         let query = MVCoverQuery(track: track)
         let qq = MVCoverQQCredentials.current()
@@ -93,9 +98,18 @@ final class MVCoverStore {
         var rendered = false
         if let source = await MVCoverSource().downloadMV(for: query, qq: qq) {
             defer { try? FileManager.default.removeItem(at: source) }
-            try? FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true)
-            rendered = await MVCoverRenderer.render(source: source, to: destination)
+            if !token.isCancelled {
+                try? FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true)
+                rendered = await MVCoverRenderer.render(source: source, to: destination,
+                                                         token: token)
+            }
+        }
+        // Skipped meanwhile: leave no failure record behind, or the
+        // song would be locked out of MV covers for 6 hours.
+        if token.isCancelled {
+            if rendered { try? FileManager.default.removeItem(at: destination) }
+            return nil
         }
 
         // Cleared meanwhile: leave nothing behind.

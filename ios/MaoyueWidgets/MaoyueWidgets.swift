@@ -315,7 +315,14 @@ struct MaoyueLiveActivityWidget: Widget {
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.7))
                             .lineLimit(1)
+                        if let lyric = context.state.lyricLine, !lyric.isEmpty {
+                            Text(lyric)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.9))
+                                .lineLimit(1)
+                        }
                         progressBar(state: context.state)
+                        playbackControls(state: context.state)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -334,22 +341,83 @@ struct MaoyueLiveActivityWidget: Widget {
     private func lockScreenView(
         context: ActivityViewContext<MaoyueActivityAttributes>
     ) -> some View {
-        HStack(spacing: 12) {
-            coverWithRing(size: 48, state: context.state)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(context.state.title)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(context.state.artist)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                coverWithRing(size: 48, state: context.state)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context.state.title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(context.state.artist)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(1)
+                }
+                Spacer()
+                WaveformIcon(isPlaying: context.state.isPlaying, font: .title3)
+            }
+            if let lyric = context.state.lyricLine, !lyric.isEmpty {
+                Text(lyric)
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.9))
                     .lineLimit(1)
             }
-            Spacer()
-            WaveformIcon(isPlaying: context.state.isPlaying, font: .title3)
+            playbackControls(state: context.state)
         }
         .padding(14)
+    }
+
+    /// Previous / play-pause / next on the black card (and island
+    /// expanded region). Interactive Live Activity buttons need
+    /// iOS 17+; below that the card degrades to display-only.
+    /// There is no scrub bar — Live Activities cannot host one.
+    @ViewBuilder
+    private func playbackControls(
+        state: MaoyueActivityAttributes.ContentState
+    ) -> some View {
+        if #available(iOSApplicationExtension 17.0, *) {
+            HStack(spacing: 36) {
+                Button(intent: MaoyuePreviousTrackIntent()) {
+                    Image(systemName: "backward.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                Button(intent: MaoyueTogglePlayPauseIntent()) {
+                    Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                Button(intent: MaoyueNextTrackIntent()) {
+                    Image(systemName: "forward.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Record-spin angle for the circular cover: one revolution per
+    /// ~12 s of playback, derived from the extrapolated position so
+    /// pausing freezes it and seeking jumps with the song. Total
+    /// degrees (not modulo) so relay updates animate forward instead
+    /// of unwinding. Live Activities cap each transition's animation
+    /// at 2 s and updates relay every 4 s, so on the lock screen and
+    /// island the spin steps rather than flowing per-frame; the
+    /// system may throttle updates and make it jump.
+    private func discDegrees(
+        state: MaoyueActivityAttributes.ContentState
+    ) -> Double {
+        guard state.discSpinEnabled ?? true else { return 0 }
+        var position = state.progress
+        if state.isPlaying {
+            position += Date().timeIntervalSince(state.updatedAt)
+        }
+        return max(position, 0) / 12 * 360
     }
 
     private func coverWithRing(
@@ -362,6 +430,21 @@ struct MaoyueLiveActivityWidget: Widget {
                     .aspectRatio(contentMode: .fill)
                     .frame(width: size, height: size)
                     .clipShape(Circle())
+                    .rotationEffect(.degrees(discDegrees(state: state)))
+                    .animation(
+                        (state.discSpinEnabled ?? true) && state.isPlaying
+                            ? .linear(duration: 2) : nil,
+                        value: discDegrees(state: state))
+                    .overlay {
+                        // Record centre hole, stays put while art spins.
+                        Circle()
+                            .fill(Color.black.opacity(0.85))
+                            .frame(width: size * 0.16, height: size * 0.16)
+                            .overlay {
+                                Circle().stroke(
+                                    Color.white.opacity(0.5), lineWidth: 1)
+                            }
+                    }
             } else {
                 Circle()
                     .fill(Color(red: 0.102, green: 0.431, blue: 0.878))

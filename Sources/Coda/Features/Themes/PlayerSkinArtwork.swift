@@ -7,7 +7,7 @@ extension View {
     /// Re-frames the player artwork according to the chosen skin.
     ///
     /// The content is the existing artwork view (still cover plus any
-    /// dynamic-cover / spatial / MV overlay already composited inside
+    /// dynamic-cover / MV / lyric overlay already composited inside
     /// it), so skins compose with every cover source instead of
     /// replacing it. `size` is the artwork's square side when the
     /// caller knows it (the phone player, whose artwork flies between

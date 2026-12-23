@@ -57,7 +57,7 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                 Text("猫乐 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
                 Text("基于 Heartbeat 二次开发，感谢原作者。")
-                Text("致谢：Heartbeat、Moumusic、Coda、Kumone、Neiro、Aloha 等开源项目，猫乐借鉴其思路并二次开发，许可证见「开源许可与致谢」。")
+                Text("致谢：Heartbeat、Moumusic、Coda、Kumone、Neiro、Aloha、Lyrimuse 等开源项目，猫乐借鉴其思路并二次开发，许可证见「开源许可与致谢」。")
                 Text("猫乐 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
             }
         }

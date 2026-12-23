@@ -7,6 +7,7 @@
 
 #if os(iOS)
 import Foundation
+import ImageIO
 import UIKit
 import WidgetKit
 
@@ -14,6 +15,8 @@ import WidgetKit
 enum WidgetPublisher {
     private static var lastTrackID: Int?
     private static var artworkTask: Task<Void, Never>?
+    private static var lastPublishedSignature: String?
+    private static var lastPublishedProgress: (progress: TimeInterval, isPlaying: Bool, updatedAt: Date)?
 
     /// Whether app and widget can exchange data under the current
     /// signing. Surfaced in Settings so a placeholder widget is
@@ -22,6 +25,8 @@ enum WidgetPublisher {
 
     static func publish(player: PlayerService) {
         guard let track = player.currentTrack else {
+            lastPublishedSignature = nil
+            lastPublishedProgress = nil
             LiveActivityPublisher.stop()
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
@@ -52,6 +57,30 @@ enum WidgetPublisher {
         }
         let trackChanged = lastTrackID != track.id
         lastTrackID = track.id
+        // Duplicate publish (play-state didSet + scrobble start):
+        // same track/state/lyric/upcoming lines and progress where
+        // extrapolation expects it — skip the App Group write and
+        // the WidgetKit timeline reload.
+        let signature = "\(track.id)|\(player.isPlaying)|\(currentLine ?? "")|"
+            + "\(upcoming.count)|\(upcoming.first?.date.timeIntervalSince1970 ?? 0)"
+        if !trackChanged, signature == lastPublishedSignature,
+           let last = lastPublishedProgress {
+            var expected = last.progress
+            if last.isPlaying {
+                expected += now.timeIntervalSince(last.updatedAt)
+            }
+            if abs(position - expected) <= 1.5 {
+                LiveActivityPublisher.publish(snapshot: WidgetNowPlayingSnapshot(
+                    trackID: track.id, title: track.name, artist: track.artistNames,
+                    album: track.album.name, lyricLine: currentLine, nextLyricLine: nextLine,
+                    isPlaying: player.isPlaying, progress: position,
+                    duration: player.duration > 0 ? player.duration : track.duration,
+                    updatedAt: now, hasArtwork: true, upcomingLyrics: upcoming))
+                return
+            }
+        }
+        lastPublishedSignature = signature
+        lastPublishedProgress = (position, player.isPlaying, now)
         let snapshot = WidgetNowPlayingSnapshot(
             trackID: track.id, title: track.name, artist: track.artistNames,
             album: track.album.name, lyricLine: currentLine, nextLyricLine: nextLine,
@@ -67,13 +96,33 @@ enum WidgetPublisher {
         }
     }
 
+    /// ImageIO thumbnail decode bounded to `maxSide` pixels.
+    private static func thumbnail(_ data: Data, maxSide: Int) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData, sourceOptions as CFDictionary) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
     private static func fetchArtwork(for track: Track, snapshot: WidgetNowPlayingSnapshot) {
         artworkTask?.cancel()
         guard let url = track.album.picUrl?.resizedImageURL(512) else { return }
         artworkTask = Task {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   !Task.isCancelled, lastTrackID == track.id,
-                  let image = UIImage(data: data),
+                  // Bounded decode: some platform covers ignore the
+                  // requested 512px and arrive at original size;
+                  // UIImage(data:) would decode all of it just to
+                  // re-encode a widget thumbnail.
+                  let image = Self.thumbnail(data, maxSide: 512),
                   let jpeg = image.jpegData(compressionQuality: 0.85)
             else { return }
             var updated = snapshot

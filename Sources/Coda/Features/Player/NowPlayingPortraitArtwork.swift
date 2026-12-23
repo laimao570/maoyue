@@ -46,10 +46,7 @@ struct NowPlayingPortraitArtwork: View {
                     isPlaying: isPlaying,
                     motionEnabled: settings.motionCoverEnabled,
                     mvEnabled: settings.mvCoverEnabled,
-                    spatialEnabled: settings.spatialCoverEnabled,
-                    elementEnabled: settings.elementMotionCoverEnabled,
-                        aiLibraryEnabled: settings.aiLibraryCoverEnabled,
-                        aiGenerateEnabled: settings.aiGenerateEnabled
+                        lyricEnabled: settings.lyricCoverEnabled
                 )
             }
         }

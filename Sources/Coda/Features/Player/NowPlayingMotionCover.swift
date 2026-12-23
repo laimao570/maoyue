@@ -44,20 +44,23 @@ final class MotionCoverModel: ObservableObject {
 
     init() { store = .shared }
 
-    /// Runs inside the view's task; a track change cancels the wait, not the
-    /// lookup itself.
+    /// Runs inside the view's task. Shares the dynamic-cover gate
+    /// with the player page and lock screen: cached covers show
+    /// instantly, the lookup waits for the settle window, and a
+    /// skip cancels it instead of letting it run on.
     func load(_ track: Track?) async {
         guard let track else { album = nil; return show(nil) }
+        let token = CoverWorkGate.noteTrack(key: MotionCoverStore.artworkKey(track))
         let saved = store.cached(for: track)
         album = track.album
         // The next song of the album keeps the video running.
         if let saved, saved == cover?.url { return objectWillChange.send() }
         show(nil)
         if saved == nil {
-            // Skipping through songs should not search for each of them.
-            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+            guard await CoverWorkGate.waitUntilSettled(token) else { return }
         }
-        guard let url = await store.video(for: track), !Task.isCancelled else { return }
+        guard let url = await store.video(for: track, token: token),
+              !Task.isCancelled, !token.isCancelled else { return }
         let loaded = await MotionCover.load(url)
         guard !Task.isCancelled else { return }
         show(loaded)

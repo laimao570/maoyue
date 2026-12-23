@@ -591,11 +591,12 @@ extension String {
                 of: #"(T00[12])R\d+x\d+(M000)"#, with: "$1$2", options: .regularExpression)
         }
         if Self.isByteDanceImageHost(host) {
-            #if os(macOS)
-            // Keep the CDN path and query intact; ImageCache uses the local
-            // fragment to distinguish decoded sizes of the same response.
+            // Keep the CDN path and query intact; ImageCache uses the
+            // local fragment to distinguish decoded sizes of the same
+            // response and to bound the decode. This was macOS-only,
+            // so on iOS these covers decoded at original size (the
+            // lock-screen artwork among them).
             components.fragment = "coda-image-pixels=\(size)"
-            #endif
             return components.url
         }
         // Category playlist covers arrive with a multi-segment imageView /

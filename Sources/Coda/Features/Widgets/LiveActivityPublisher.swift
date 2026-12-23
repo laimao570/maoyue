@@ -31,10 +31,23 @@ enum LiveActivityPublisher {
     private static var lastSnapshot: WidgetNowPlayingSnapshot?
     private static var ringDegrees: Double = 0
     private static var relayTask: Task<Void, Never>?
+    /// Signature + time of the last state actually sent, so the
+    /// publish path and the relay cannot send the same ring/lyric/
+    /// disc state twice (the system throttles Live Activity
+    /// updates; duplicates waste the budget and can make the card
+    /// step). Ring, lyric line and disc spin all ride the one
+    /// ContentState, so one dedupe covers all three.
+    private static var lastSentSignature: String?
+    private static var lastSentAt: Date?
 
     private static var enabled: Bool {
-        UserDefaults.standard.object(
+        let rainbow = UserDefaults.standard.object(
             forKey: "settings.liveActivityRainbowEnabled") as? Bool ?? true
+        // Black-card-only mode must keep the card even if the rainbow
+        // ring toggle is off — otherwise the lock screen shows nothing.
+        let blackCardOnly = UserDefaults.standard.object(
+            forKey: "settings.lockScreenBlackCardOnlyEnabled") as? Bool ?? false
+        return rainbow || blackCardOnly
     }
 
     static func publish(snapshot: WidgetNowPlayingSnapshot) {
@@ -46,6 +59,26 @@ enum LiveActivityPublisher {
         if lastSnapshot?.trackID != snapshot.trackID {
             ringDegrees = 0
         }
+        // Duplicate publish (play-state didSet + scrobble start +
+        // relay refill all publish): same track/state/lyric with
+        // progress where extrapolation expects it, and no new
+        // upcoming lines, changes nothing — skip the upsert and
+        // do not restart (and thereby delay) the relay.
+        if let last = lastSnapshot, last.trackID == snapshot.trackID,
+           last.isPlaying == snapshot.isPlaying,
+           last.lyricLine == snapshot.lyricLine,
+           last.title == snapshot.title, last.artist == snapshot.artist,
+           last.upcomingLyrics.count == snapshot.upcomingLyrics.count,
+           last.upcomingLyrics.first?.date == snapshot.upcomingLyrics.first?.date {
+            var expected = last.progress
+            if last.isPlaying {
+                expected += Date().timeIntervalSince(last.updatedAt)
+            }
+            if abs(snapshot.progress - expected) <= 1.5 {
+                lastSnapshot = snapshot
+                return
+            }
+        }
         lastSnapshot = snapshot
         Task { @MainActor in await upsert(snapshot: snapshot) }
         restartRelay()
@@ -55,6 +88,8 @@ enum LiveActivityPublisher {
         relayTask?.cancel()
         relayTask = nil
         lastSnapshot = nil
+        lastSentSignature = nil
+        lastSentAt = nil
         guard #available(iOS 16.1, *) else { return }
         Task { @MainActor in
             for activity in Activity<MaoyueActivityAttributes>.activities {
@@ -66,20 +101,54 @@ enum LiveActivityPublisher {
     // MARK: - Relay
 
     /// Relays progress every 4 s (halved: the expanded bar is system-driven)
-    /// while playing: extrapolated position + marquee phase. Paused
-    /// playback sends one final static state with the frozen position.
+    /// while playing: extrapolated position + marquee phase. Lyric lines
+    /// ride the same relay: wake at whichever comes first, the 4 s tick
+    /// or the next pre-scheduled lyric line, and only send an update
+    /// when the line actually changes or the tick is due — the system
+    /// throttles Live Activity updates, so per-word lyrics are out and
+    /// a line can land a second or two late. Paused playback sends one
+    /// final static state with the frozen position.
     @available(iOS 16.1, *)
     private static func restartRelay() {
         relayTask?.cancel()
         guard let snapshot = lastSnapshot, snapshot.isPlaying else { return }
         relayTask = Task { @MainActor in
+            var nextTick = Date().addingTimeInterval(4)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
-                guard !Task.isCancelled, let current = lastSnapshot,
+                guard let current = lastSnapshot,
                       current.isPlaying, enabled else { return }
-                ringDegrees = (ringDegrees + 120)
-                    .truncatingRemainder(dividingBy: 360)
-                await upsert(snapshot: current)
+                let now = Date()
+                let nextLyric = current.upcomingLyrics.first { $0.date > now }
+                let wake = min(nextTick, nextLyric?.date ?? nextTick)
+                let delay = max(wake.timeIntervalSince(now), 0.05)
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, var latest = lastSnapshot,
+                      latest.isPlaying, enabled else { return }
+                let tickDue = Date() >= nextTick
+                // Advance through every lyric line that came due.
+                var lyricChanged = false
+                while let due = latest.upcomingLyrics.first,
+                      due.date <= Date() {
+                    latest.lyricLine = due.text
+                    latest.nextLyricLine = due.nextText
+                    latest.upcomingLyrics.removeFirst()
+                    lyricChanged = true
+                }
+                if lyricChanged { lastSnapshot = latest }
+                guard tickDue || lyricChanged else { continue }
+                if tickDue {
+                    nextTick = Date().addingTimeInterval(4)
+                    ringDegrees = (ringDegrees + 120)
+                        .truncatingRemainder(dividingBy: 360)
+                }
+                await upsert(snapshot: latest)
+                // Pre-scheduled lines exhausted mid-song: ask the app
+                // for a fresh snapshot (more lines) instead of letting
+                // the lyric freeze. Republishing restarts this relay.
+                if latest.upcomingLyrics.isEmpty {
+                    WidgetPublisher.publish(player: PlayerService.shared)
+                    return
+                }
             }
         }
     }
@@ -105,7 +174,10 @@ enum LiveActivityPublisher {
             ringDegrees: ringDegrees,
             progress: position,
             duration: snapshot.duration,
-            updatedAt: now
+            updatedAt: now,
+            lyricLine: snapshot.lyricLine,
+            discSpinEnabled: UserDefaults.standard.object(
+                forKey: "settings.coverDiscSpinEnabled") as? Bool ?? true
         )
     }
 
@@ -113,6 +185,18 @@ enum LiveActivityPublisher {
     private static func upsert(snapshot: WidgetNowPlayingSnapshot) async {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let newState = state(for: snapshot)
+        // One merged update for ring + lyric + disc; an identical
+        // state sent again within a second (publish racing the
+        // relay tick) is dropped.
+        let signature = "\(snapshot.trackID ?? 0)|\(newState.isPlaying)|"
+            + "\(newState.ringDegrees)|\(newState.lyricLine ?? "")|"
+            + "\(newState.discSpinEnabled)|\(Int(newState.progress))"
+        if signature == lastSentSignature,
+           let lastSentAt, Date().timeIntervalSince(lastSentAt) < 1 {
+            return
+        }
+        lastSentSignature = signature
+        lastSentAt = Date()
         let trackID = snapshot.trackID ?? 0
         if let activity = Activity<MaoyueActivityAttributes>.activities
             .first(where: { $0.attributes.trackID == trackID }) {

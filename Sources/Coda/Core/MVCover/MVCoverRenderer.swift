@@ -19,19 +19,30 @@ enum MVCoverRenderer {
         case unusableSource, exportFailed, tooLarge
     }
 
-    /// Renders `source` onto `destination` (replacing it). False on any
-    /// failure, leaving no partial file behind.
-    static func render(source: URL, to destination: URL) async -> Bool {
+    /// Renders `source` onto `destination` (replacing it). False on
+    /// any failure, leaving no partial file behind. Serialised
+    /// through the heavy slot and cancelled by token — an MV export
+    /// used to run on top of other renders, for every song skipped
+    /// through.
+    static func render(source: URL, to destination: URL,
+                       token: CoverWorkToken) async -> Bool {
+        guard await CoverWorkGate.acquireHeavy(token) else { return false }
+        let rendered: Bool
         do {
-            try await renderThrowing(source: source, to: destination)
-            return true
+            try await renderThrowing(source: source, to: destination, token: token)
+            rendered = true
         } catch {
-            log.warning("MV 高光渲染失败：\(String(describing: error), privacy: .public)")
-            return false
+            if !token.isCancelled {
+                log.warning("MV 高光渲染失败：\(String(describing: error), privacy: .public)")
+            }
+            rendered = false
         }
+        await CoverWorkGate.releaseHeavy()
+        return rendered
     }
 
-    private static func renderThrowing(source: URL, to destination: URL) async throws {
+    private static func renderThrowing(source: URL, to destination: URL,
+                                       token: CoverWorkToken) async throws {
         let asset = AVURLAsset(url: source)
         let duration = CMTimeGetSeconds(try await asset.load(.duration))
         guard duration.isFinite, duration > 0,
@@ -47,12 +58,13 @@ enum MVCoverRenderer {
         // half a second shorter. Kept inside the middle 80% of the MV.
         let clip = min(10.5, duration * 0.8)
         guard clip - fadeSeconds >= 8 else { throw Failure.unusableSource }
-        let start = await highlightStart(asset: asset, duration: duration, clip: clip)
+        let start = await highlightStart(asset: asset, duration: duration, clip: clip, token: token)
+        if token.isCancelled { throw Failure.exportFailed }
 
         let composition = try makeComposition(
             track: track, start: start, clip: clip,
             naturalSize: naturalSize, preferredTransform: preferredTransform)
-        try await export(composition, to: destination)
+        try await export(composition, to: destination, token: token)
     }
 
     // MARK: - Highlight selection
@@ -64,7 +76,7 @@ enum MVCoverRenderer {
     /// cut or strobe cannot dominate, and near-black frames count against
     /// a window.
     private static func highlightStart(asset: AVAsset, duration: Double,
-                                       clip: Double) async -> Double {
+                                       clip: Double, token: CoverWorkToken) async -> Double {
         let usableStart = duration * 0.1
         let latestStart = duration * 0.9 - clip
         guard latestStart > usableStart else { return max(0, usableStart) }
@@ -81,6 +93,8 @@ enum MVCoverRenderer {
         var samples: [(time: Double, gray: [UInt8], luminance: Double)] = []
         var time = usableStart
         while time <= duration * 0.9 {
+            // ~160 frame extractions: stop as soon as the song changes.
+            if token.isCancelled { return fallback }
             let moment = CMTime(seconds: time, preferredTimescale: 600)
             if let image = try? await generator.image(at: moment).image,
                let gray = grayscale(image) {
@@ -248,7 +262,7 @@ enum MVCoverRenderer {
         _ built: (composition: AVMutableComposition,
                   videoComposition: AVMutableVideoComposition,
                   tracks: [AVCompositionTrack]),
-        to destination: URL
+        to destination: URL, token: CoverWorkToken
     ) async throws {
         let temporary = destination.deletingLastPathComponent()
             .appendingPathComponent(".mv-cover-\(UUID().uuidString).tmp.mp4")
@@ -287,13 +301,23 @@ enum MVCoverRenderer {
         }
         writer.startSession(atSourceTime: .zero)
 
-        let queue = DispatchQueue(label: "com.maoyue.mv-cover-render")
+        let queue = DispatchQueue(label: "com.maoyue.mv-cover-render", qos: .utility)
         var finished = false
         var appendFailed = false
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             input.requestMediaDataWhenReady(on: queue) {
                 guard !finished else { return }
                 while input.isReadyForMoreMediaData {
+                    // Per-sample token check (dispatch-queue closure:
+                    // Task.isCancelled is always false here).
+                    if token.isCancelled {
+                        finished = true
+                        reader.cancelReading()
+                        input.markAsFinished()
+                        writer.cancelWriting()
+                        continuation.resume()
+                        return
+                    }
                     guard let sample = output.copyNextSampleBuffer() else {
                         finished = true
                         input.markAsFinished()
@@ -310,7 +334,7 @@ enum MVCoverRenderer {
                 }
             }
         }
-        guard !appendFailed, reader.status != .failed,
+        guard !token.isCancelled, !appendFailed, reader.status != .failed,
               writer.status == .completed else {
             throw writer.error ?? reader.error ?? Failure.exportFailed
         }
