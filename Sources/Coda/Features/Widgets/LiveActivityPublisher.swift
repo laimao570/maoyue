@@ -47,7 +47,7 @@ enum LiveActivityPublisher {
             ringDegrees = 0
         }
         lastSnapshot = snapshot
-        Task { await upsert(snapshot: snapshot) }
+        Task { @MainActor in await upsert(snapshot: snapshot) }
         restartRelay()
     }
 
@@ -56,7 +56,7 @@ enum LiveActivityPublisher {
         relayTask = nil
         lastSnapshot = nil
         guard #available(iOS 16.1, *) else { return }
-        Task {
+        Task { @MainActor in
             for activity in Activity<MaoyueActivityAttributes>.activities {
                 await end(activity)
             }
@@ -71,7 +71,7 @@ enum LiveActivityPublisher {
     private static func restartRelay() {
         relayTask?.cancel()
         guard let snapshot = lastSnapshot, snapshot.isPlaying else { return }
-        relayTask = Task {
+        relayTask = Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, let current = lastSnapshot,
