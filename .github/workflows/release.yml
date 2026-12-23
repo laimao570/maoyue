@@ -88,8 +88,8 @@ jobs:
 
       - name: Extract release notes from CHANGELOG.md
         run: |
-          Scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
-          Scripts/release-notes.sh "$VERSION" --html > "$RUNNER_TEMP/$ASSET_PREFIX-$VERSION.html"
+          bash Scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          bash Scripts/release-notes.sh "$VERSION" --html > "$RUNNER_TEMP/$ASSET_PREFIX-$VERSION.html"
           if [ "$MAC_SIGNING" = adhoc ]; then
             cat docs/release/unsigned-mac-install.md >> "$RUNNER_TEMP/notes.md"
           fi
@@ -119,7 +119,7 @@ jobs:
         run: |
           MARKETING_VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
             ARCHES="arm64 x86_64" \
-            Scripts/build-app.sh release
+            bash Scripts/build-app.sh release
 
       - name: Codesign (Developer ID, hardened runtime)
         if: env.MAC_SIGNING == 'developer-id'
