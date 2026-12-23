@@ -27,6 +27,10 @@ struct LyricCoverView: View {
     private let cover: UIImage?
     private let isPlaying: Bool
     private let suppliedLyrics: [TimedLyricLine]?
+    /// Live media position (+ lyric offset), sampled every frame.
+    /// The cursor alone can lag a seek/pause transition; this is
+    /// the same clock the progress bar and karaoke wipe use.
+    private let position: () -> TimeInterval
 
     @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -41,11 +45,13 @@ struct LyricCoverView: View {
     init(track: Track,
          cover: UIImage?,
          isPlaying: Bool,
-         lyrics: [TimedLyricLine]? = nil) {
+         lyrics: [TimedLyricLine]? = nil,
+         position: (() -> TimeInterval)? = nil) {
         self.track = track
         self.cover = cover
         self.isPlaying = isPlaying
         self.suppliedLyrics = lyrics
+        self.position = position ?? { PlayerService.shared.lyricsCursor.playbackTime }
     }
 
     var body: some View {
@@ -56,6 +62,10 @@ struct LyricCoverView: View {
                     minimumInterval: 1.0 / 30.0,
                     paused: !isPlaying || reduceMotion)) { _ in
                     content(size: geometry.size)
+                        // Paused, the timeline stops; a seek or a
+                        // play/pause flip must still repaint the
+                        // exact frame for the new position at once.
+                        .id("\(cursor.seekRevision)-\(isPlaying)")
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -98,7 +108,7 @@ struct LyricCoverView: View {
             !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         guard !sung.isEmpty else { return (nil, nil, false) }
-        let time = cursor.playbackTime
+        let time = position()
         if let index = sung.lastIndex(where: { $0.time <= time }) {
             return (sung[index],
                     index + 1 < sung.count ? sung[index + 1] : nil,
@@ -164,10 +174,22 @@ struct LyricCoverView: View {
                             .combined(with: .offset(y: -14))))
                 if let next = stage.next {
                     Text(next.text)
-                        .font(.system(size: size.width * 0.045, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(.system(
+                            size: Self.fittedFontSize(
+                                text: next.text,
+                                maxWidth: size.width * 0.84,
+                                maxHeight: size.height * 0.16,
+                                preferred: size.width * 0.045,
+                                minimum: 11, weight: .medium),
+                            weight: .medium))
+                        // Pre-light: brighten as its turn approaches.
+                        .foregroundStyle(.white.opacity(
+                            reduceMotion ? 0.5
+                            : 0.5 + 0.35 * max(0, 1 - max(next.time - position(), 0) / 1.5)))
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: size.width * 0.84)
                         .id(next.id)
                         .transition(reduceMotion ? .identity : .opacity)
                 }
@@ -183,19 +205,21 @@ struct LyricCoverView: View {
                                       design: .rounded))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .lineLimit(nil)
+                        .minimumScaleFactor(0.5)
                     if !track.artistNames.isEmpty {
                         Text(track.artistNames)
                             .font(.system(size: size.width * 0.045, weight: .medium))
                             .foregroundStyle(.white.opacity(0.6))
                             .multilineTextAlignment(.center)
-                            .lineLimit(1)
+                            .lineLimit(nil)
+                            .minimumScaleFactor(0.6)
                     }
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, size.width * 0.09)
+        .padding(.horizontal, size.width * 0.08)
         .frame(width: size.width, height: size.height)
         .animation(reduceMotion ? nil
                    : .spring(response: 0.45, dampingFraction: 0.85),
@@ -210,12 +234,17 @@ struct LyricCoverView: View {
                              singing: Bool,
                              size: CGSize) -> some View {
         let characters = LyricCoverTiming.characters(for: line, next: next)
-        let time = cursor.playbackTime
-        // Long lines step down in size instead of shrinking to
-        // illegibility through minimumScaleFactor alone.
-        let lengthScale = sqrt(12.0 / Double(max(characters.count, 12)))
-        let fontSize = max(size.width * 0.062,
-                           size.width * 0.115 * CGFloat(lengthScale))
+        let time = position()
+        // Measure the real wrapped block and pick the largest size
+        // that fits the safe area whole: short lines stay large,
+        // long lines wrap (two rows when they can) and shrink —
+        // never truncated by a line limit or a size floor.
+        let fontSize = Self.fittedFontSize(
+            text: line.text,
+            maxWidth: size.width * 0.84,
+            maxHeight: size.height * 0.52,
+            preferred: size.width * 0.115,
+            minimum: 12, weight: .bold, rounded: true)
         let font = Font.system(size: fontSize, weight: .bold, design: .rounded)
 
         var attributed = AttributedString()
@@ -243,11 +272,65 @@ struct LyricCoverView: View {
         return Text(attributed)
             .multilineTextAlignment(.center)
             .lineSpacing(fontSize * 0.18)
-            .lineLimit(4)
-            .minimumScaleFactor(0.55)
-            .shadow(color: .white.opacity(0.55 * strongestGlow),
-                    radius: 14 * strongestGlow)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: size.width * 0.84)
+            // Breathing halo around the singing line (brightness
+            // only, ~2.8 s cycle; off with Reduce Motion / paused).
+            .shadow(color: .white.opacity(
+                        0.55 * strongestGlow
+                        + (reduceMotion || !singing ? 0
+                           : 0.10 + 0.08 * sin(time * 2 * .pi / 2.8))),
+                    radius: 14 * strongestGlow
+                        + (reduceMotion || !singing ? 0
+                           : 6 + 4 * sin(time * 2 * .pi / 2.8)))
             .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+    }
+
+    /// Largest font size whose wrapped text fits `maxWidth` x
+    /// `maxHeight` completely. Binary search over real UIKit text
+    /// measurement (same rounded design the view draws with), so
+    /// completeness is measured, not guessed from character count.
+    private static func fittedFontSize(text: String,
+                                       maxWidth: CGFloat,
+                                       maxHeight: CGFloat,
+                                       preferred: CGFloat,
+                                       minimum: CGFloat,
+                                       weight: UIFont.Weight,
+                                       rounded: Bool = false) -> CGFloat {
+        func font(_ size: CGFloat) -> UIFont {
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            guard rounded,
+                  let descriptor = base.fontDescriptor.withDesign(.rounded)
+            else { return base }
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        func fits(_ size: CGFloat) -> Bool {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            paragraph.lineBreakMode = .byWordWrapping
+            paragraph.lineSpacing = size * 0.18
+            let bounds = (text as NSString).boundingRect(
+                with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font(size), .paragraphStyle: paragraph],
+                context: nil)
+            return bounds.height <= maxHeight && bounds.width <= maxWidth + 0.5
+        }
+        if fits(preferred) { return preferred }
+        var low = minimum
+        var high = preferred
+        guard fits(low) else {
+            // Extremely long line: keep shrinking below the usual
+            // floor rather than truncating a single character.
+            while low > 8, !fits(low) { low -= 1 }
+            return low
+        }
+        for _ in 0..<12 {
+            let mid = (low + high) / 2
+            if fits(mid) { low = mid } else { high = mid }
+        }
+        return low
     }
 }
 #endif

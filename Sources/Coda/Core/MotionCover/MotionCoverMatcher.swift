@@ -101,7 +101,55 @@ struct MotionCoverMatcher: Sendable {
         let kept = folded.unicodeScalars.filter {
             CharacterSet.alphanumerics.contains($0)
         }
-        return String(String.UnicodeScalarView(kept)).lowercased()
+        let key = String(String.UnicodeScalarView(kept)).lowercased()
+        if !key.isEmpty { return key }
+        // Symbol-only titles are real releases (Ed Sheeran "÷", "=",
+        // "+"): stripping every symbol made them all equal to empty
+        // and unmatchable. Keep the symbols as the key.
+        return folded.unicodeScalars
+            .filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
+            .map(String.init).joined().lowercased()
+    }
+
+    /// Artist alias keys. Catalogs credit the same artist differently:
+    /// "G.E.M.邓紫棋" vs "邓紫棋" vs "G.E.M.", "冯沁苑(买辣椒也用券)"
+    /// vs "冯沁苑", "马也_Crabbit" vs "马也". Full name is always a
+    /// key; split parts, bracket contents and a leading Latin/dotted
+    /// prefix add aliases. Short fragments are dropped so "G"/"E"/"M"
+    /// never match anyone.
+    static func artistKeys(_ name: String) -> Set<String> {
+        var keys: Set<String> = [normalized(name)]
+        var rest = name
+        // Bracketed alias: "冯沁苑(买辣椒也用券)" answers to both.
+        for open in ["(", "（"] {
+            if let range = rest.range(of: open) {
+                let inside = String(rest[range.upperBound...])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ")） "))
+                let insideKey = normalized(inside)
+                if insideKey.count >= 2 { keys.insert(insideKey) }
+                rest = String(rest[..<range.lowerBound])
+            }
+        }
+        let baseKey = normalized(rest)
+        if baseKey.count >= 2 { keys.insert(baseKey) }
+        for separator in ["_", "-", "·", "/", "."] {
+            for part in rest.split(separator: Character(separator)) {
+                let key = normalized(String(part))
+                if key.count >= 2 { keys.insert(key) }
+            }
+        }
+        // Leading Latin prefix glued to a CJK name: "G.E.M.邓紫棋"
+        // also answers to "gem", which is how "G.E.M." normalises.
+        let prefix = rest.prefix { $0.isASCII && ($0.isLetter || $0 == "." || $0 == " ") }
+        if prefix.count < rest.count {
+            let key = normalized(String(prefix))
+            if key.count >= 2 { keys.insert(key) }
+        }
+        return keys.filter { !$0.isEmpty }
+    }
+
+    static func artistMatches(_ candidate: String, _ main: String) -> Bool {
+        !artistKeys(candidate).isDisjoint(with: artistKeys(main))
     }
 
     /// Title match tolerant of trailing bracketed credits such as
@@ -118,13 +166,28 @@ struct MotionCoverMatcher: Sendable {
                 result = String(result[..<range.lowerBound])
             }
         }
-        return result.trimmingCharacters(in: .whitespaces)
+        result = result.trimmingCharacters(in: .whitespaces)
+        // Bracket-only titles are real songs ("（……小小牧羊人）"):
+        // stripping from the first bracket left nothing to match.
+        if normalized(result).isEmpty {
+            // The title lives inside the brackets, possibly followed
+            // by a feat. credit: "(……小小牧羊人) (feat. X)".
+            let pairs: [(Character, Character)] = [("(", ")"), ("（", "）"), ("[", "]"), ("【", "】")]
+            for (open, close) in pairs {
+                if let start = title.firstIndex(of: open),
+                   let end = title[start...].firstIndex(of: close) {
+                    result = String(title[title.index(after: start)..<end])
+                    break
+                }
+            }
+            result = result.trimmingCharacters(
+                in: CharacterSet(charactersIn: "()（）[]【】…·. "))
+        }
+        return result
     }
 
     static func creditsMainArtist(_ artists: [String], track: Track) -> Bool {
-        guard let main = track.artists.first?.name else { return false }
-        let key = normalized(main)
-        guard !key.isEmpty else { return false }
-        return artists.contains { normalized($0) == key }
+        guard let main = track.artists.first?.name, !main.isEmpty else { return false }
+        return artists.contains { artistMatches($0, main) }
     }
 }

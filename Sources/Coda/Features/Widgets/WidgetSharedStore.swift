@@ -42,6 +42,7 @@ struct WidgetNowPlayingSnapshot: Codable, Hashable {
     var album: String?
     var lyricLine: String?
     var nextLyricLine: String?
+    var nextLyricDate: Date?
     var isPlaying: Bool
     /// Playback position (seconds) at `updatedAt`.
     var progress: TimeInterval

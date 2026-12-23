@@ -36,6 +36,11 @@ final class OfficialDynamicCoverStore {
         /// "unmatched" (strict search found no candidate) for a negative.
         var negativeKind: String?
         var checkedAt: Date
+        /// Matcher revision that wrote a negative entry. Negatives
+        /// from an older matcher are ignored, so a matching fix
+        /// (artist aliases, symbol albums) is not buried for a week
+        /// behind yesterday's "unmatched".
+        var matcherVersion: Int? = nil
     }
 
     private enum SourceOutcome {
@@ -69,12 +74,13 @@ final class OfficialDynamicCoverStore {
     /// re-download (existence is always checked before use).
     private static let maximumOwnBytes: Int64 = 150 * 1024 * 1024
     private static let noVideoLifetime: TimeInterval = 7 * 86_400
-    private static let unmatchedLifetime: TimeInterval = 86_400
-    private static let failureLifetime: TimeInterval = 5 * 60
+    private static let unmatchedLifetime: TimeInterval = 3_600
+    private static let failureLifetime: TimeInterval = 60
     /// Cross-platform duration tolerance, seconds. The same recording
     /// differs by a second or two between catalogs; a live take or an
     /// edit differs by more, and must not match.
     private static let durationTolerance: TimeInterval = 3
+    static let matcherVersion = 2
 
     private static let neteaseUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
     private static let neteaseWebUserAgent =
@@ -97,6 +103,16 @@ final class OfficialDynamicCoverStore {
     /// Network failures are only held for a while, and never saved.
     private var failures: [String: Date] = [:]
     private var inflight: [String: Task<LoadResult, Error>] = [:]
+    /// Last lookup outcome, shown in Settings so a missing official
+    /// cover is diagnosable on device instead of silent.
+    private(set) var lastDiagnostic: String {
+        get { defaults.string(forKey: "officialDynamicCover.lastDiagnostic") ?? "暂无记录" }
+        set { defaults.set(newValue, forKey: "officialDynamicCover.lastDiagnostic") }
+    }
+    private func diagnose(_ text: String) {
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss"
+        lastDiagnostic = "\(formatter.string(from: now())) \(text)"
+    }
     private var generation = 0
 
     init(directory: URL = CodaPaths.motionCovers,
@@ -213,6 +229,7 @@ final class OfficialDynamicCoverStore {
             now().timeIntervalSince($0) < Self.failureLifetime
         } ?? false
         if isCurrentNegative(entries[key]) || coolingDown {
+            diagnose(coolingDown ? "失败冷却中（60 秒）" : "负缓存中，未重新查找")
             // NetEase was already tried for this track and answered no,
             // or failed moments ago. A QQ album file that arrived via a
             // sibling track in the meantime still counts; otherwise the
@@ -235,10 +252,15 @@ final class OfficialDynamicCoverStore {
         do {
             switch try await task.value {
             case .video(let url):
+                diagnose("命中官方动态封面 \(url.lastPathComponent)")
                 return url
-            case .negative, .cancelled:
+            case .negative(let exact):
+                diagnose(exact ? "官方确认无动态封面" : "跨平台未匹配到同一首歌")
+                return nil
+            case .cancelled:
                 return nil
             case .failure:
+                diagnose("查找失败（网络/游客注册），60 秒后可重试")
                 if !token.isCancelled { failures[key] = now() }
                 return nil
             }
@@ -288,6 +310,7 @@ final class OfficialDynamicCoverStore {
         }
 
         guard generation == started else { return .cancelled }
+        diagnose("《\(info.title)》网易\(Self.describe(netease)) QQ\(Self.describe(qq))")
         switch (netease, qq) {
         case (.none(let neteaseExact), .none(let qqExact)):
             // Both sources answered definitively. Only an exact-id check
@@ -296,7 +319,7 @@ final class OfficialDynamicCoverStore {
             let exact = neteaseExact && qqExact
             entries[key] = Entry(file: nil, source: nil,
                                  negativeKind: exact ? "noVideo" : "unmatched",
-                                 checkedAt: now())
+                                 checkedAt: now(), matcherVersion: Self.matcherVersion)
             save()
             return .negative(exact: exact)
         default:
@@ -304,6 +327,14 @@ final class OfficialDynamicCoverStore {
             // negative here would bury a cover that may well exist behind
             // a transient error, so this is a short in-memory cooldown.
             return .failure
+        }
+    }
+
+    private static func describe(_ outcome: SourceOutcome) -> String {
+        switch outcome {
+        case .video: return "命中"
+        case .none(let exact): return exact ? "官方确认无" : "未匹配"
+        case .failure: return "查找失败"
         }
     }
 
@@ -371,7 +402,7 @@ final class OfficialDynamicCoverStore {
             }
         case .none:
             entries[Self.neteaseSongKey(songID)] = Entry(file: nil, source: nil,
-                                                         negativeKind: "noVideo", checkedAt: now())
+                                                         negativeKind: "noVideo", checkedAt: now(), matcherVersion: Self.matcherVersion)
             save()
             return .none(exact: exact)
         case .failure:
@@ -437,7 +468,6 @@ final class OfficialDynamicCoverStore {
     /// has no dynamic cover.
     private func neteaseDynamicURL(songID: Int, deadline: Date) async throws -> DynamicOutcome {
         var guest = defaults.string(forKey: Self.guestCookieKey)
-        let hadStoredGuest = guest != nil
         if guest == nil {
             guest = try await registerGuest(deadline: deadline)
             guard guest != nil else { return .failure }
@@ -466,7 +496,7 @@ final class OfficialDynamicCoverStore {
                 }
                 guard let url = Self.webURL(address) else { return .failure }
                 return .url(url)
-            case 301 where attempt == 0 && hadStoredGuest:
+            case 301 where attempt == 0:
                 // The persisted guest expired or was revoked. Drop it and
                 // register a new one; a fresh guest answering 301 is a
                 // plain failure, not a reason to loop.
@@ -487,7 +517,7 @@ final class OfficialDynamicCoverStore {
     /// ids with code 400, so a few attempts with new ids are normal; the
     /// first success is persisted and reused from then on.
     private func registerGuest(deadline: Date) async throws -> String? {
-        for attempt in 0..<6 {
+        for attempt in 0..<10 {
             try Task.checkCancellation()
             guard now() < deadline else { return nil }
             let device = String((UUID().uuidString + UUID().uuidString)
@@ -515,7 +545,7 @@ final class OfficialDynamicCoverStore {
             } catch {
                 // Fall through to the next device id.
             }
-            if attempt < 5 {
+            if attempt < 9 {
                 try await Task.sleep(for: .milliseconds(200))
             }
         }
@@ -535,20 +565,26 @@ final class OfficialDynamicCoverStore {
     /// cookie is kept; the response also carries tracking cookies that
     /// this store has no use for.
     private static func guestCookie(from response: HTTPURLResponse) -> String? {
+        // Registration sets ~25 cookies; allHeaderFields collapses them
+        // into one comma-joined string and HTTPCookie parsing of that
+        // merged header can drop MUSIC_A (it is not first). The token
+        // itself is a long hex string, so extract it directly first.
+        if let header = response.value(forHTTPHeaderField: "Set-Cookie"),
+           let range = header.range(of: #"(?:^|[,;]\s*)MUSIC_A=([0-9A-Fa-f]{100,})"#,
+                                    options: .regularExpression) {
+            let pair = header[range]
+            if let equals = pair.firstIndex(of: "=") {
+                return String(pair[pair.index(after: equals)...])
+            }
+        }
         if let fields = response.allHeaderFields as? [String: String],
            let url = response.url {
             for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-            where cookie.name == "MUSIC_A" && !cookie.value.isEmpty {
+            where cookie.name == "MUSIC_A" && cookie.value.count >= 100 {
                 return cookie.value
             }
         }
-        guard let header = response.value(forHTTPHeaderField: "Set-Cookie"),
-              let range = header.range(of: #"MUSIC_A=([^;,\s]+)"#, options: .regularExpression) else {
-            return nil
-        }
-        let pair = header[range]
-        let value = String(pair.dropFirst("MUSIC_A=".count))
-        return value.isEmpty ? nil : value
+        return nil
     }
 
     // MARK: - QQ Music
@@ -604,7 +640,7 @@ final class OfficialDynamicCoverStore {
         let ordered = [vids.dynamic, vids.head].compactMap { $0 }.filter { !$0.isEmpty }
         guard !ordered.isEmpty else {
             entries[Self.qqAlbumKey(albumMID)] = Entry(file: nil, source: nil,
-                                                       negativeKind: "noVideo", checkedAt: now())
+                                                       negativeKind: "noVideo", checkedAt: now(), matcherVersion: Self.matcherVersion)
             save()
             return .none(exact: exact)
         }
@@ -669,29 +705,53 @@ final class OfficialDynamicCoverStore {
             return .matched(strict[0].id)
         }
 
-        // Search refused or empty: one smartbox hit, verified in full.
-        var smartbox = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")!
-        smartbox.queryItems = [
-            URLQueryItem(name: "format", value: "json"),
-            URLQueryItem(name: "s_from", value: "pc_header"),
-            URLQueryItem(name: "type", value: "1"),
-            URLQueryItem(name: "key", value: "\(info.title) \(info.artists[0])"),
-        ]
-        guard let json = try await qqGET(smartbox.url!, referer: "https://y.qq.com/", deadline: deadline) else {
-            return .failure
+        // Search refused or empty (the endpoint answers 500 for many
+        // networks now): smartbox hits, each verified in full. The
+        // title-plus-artist key often returns nothing where the bare
+        // title works ("切歌 徐佳莹" empty, "切歌" hits), and the
+        // first hit is not always the right song, so several keys
+        // and several hits are tried before giving up.
+        var triedMIDs = Set<String>()
+        for key in ["\(info.title) \(info.artists[0])", info.title] {
+            var smartbox = URLComponents(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")!
+            smartbox.queryItems = [
+                URLQueryItem(name: "format", value: "json"),
+                URLQueryItem(name: "s_from", value: "pc_header"),
+                URLQueryItem(name: "type", value: "1"),
+                URLQueryItem(name: "key", value: key),
+            ]
+            guard let json = try await qqGET(smartbox.url!, referer: "https://y.qq.com/", deadline: deadline) else {
+                continue
+            }
+            let songs = Self.array(Self.dictionary(Self.dictionary(json["data"])?["song"])?["itemlist"]) ?? []
+            for song in songs.prefix(5) {
+                try Task.checkCancellation()
+                guard let songMID = Self.string(song["mid"]), !songMID.isEmpty,
+                      triedMIDs.insert(songMID).inserted,
+                      let detail = try await qqSongDetail(songMID: songMID, deadline: deadline) else {
+                    continue
+                }
+                let candidate = Candidate(id: detail.albumMID, title: detail.title,
+                                          artists: detail.artists, album: detail.album,
+                                          duration: detail.duration)
+                if Self.strictCandidates([candidate], info: info).count == 1 {
+                    return .matched(detail.albumMID)
+                }
+            }
+            // Album hits: a distinctive album name plus the artist is
+            // enough identity for an album-level cover.
+            let albums = Self.array(Self.dictionary(Self.dictionary(json["data"])?["album"])?["itemlist"]) ?? []
+            let albumHits = albums.compactMap { album -> String? in
+                guard let mid = Self.string(album["mid"]), !mid.isEmpty,
+                      let name = Self.string(album["name"]),
+                      MotionCoverMatcher.sameRelease(name, info.album),
+                      let singer = Self.string(album["singer"]),
+                      MotionCoverMatcher.artistMatches(singer, info.artists[0]) else { return nil }
+                return mid
+            }
+            if albumHits.count == 1 { return .matched(albumHits[0]) }
         }
-        let songs = Self.array(Self.dictionary(Self.dictionary(json["data"])?["song"])?["itemlist"]) ?? []
-        guard let songMID = songs.first.flatMap({ Self.string($0["mid"]) }), !songMID.isEmpty else {
-            return .unmatched
-        }
-        guard let detail = try await qqSongDetail(songMID: songMID, deadline: deadline) else {
-            return .failure
-        }
-        let candidate = Candidate(id: detail.albumMID, title: detail.title,
-                                  artists: detail.artists, album: detail.album,
-                                  duration: detail.duration)
-        guard Self.strictCandidates([candidate], info: info).count == 1 else { return .unmatched }
-        return .matched(detail.albumMID)
+        return .unmatched
     }
 
     private struct QQSongDetail {
@@ -728,8 +788,7 @@ final class OfficialDynamicCoverStore {
     private static func detailMatches(_ detail: QQSongDetail, info: TrackInfo) -> Bool {
         guard MotionCoverMatcher.titleMatches(detail.title, info.title) else { return false }
         guard let main = info.artists.first else { return true }
-        let key = MotionCoverMatcher.normalized(main)
-        return detail.artists.contains { MotionCoverMatcher.normalized($0) == key }
+        return detail.artists.contains { MotionCoverMatcher.artistMatches($0, main) }
     }
 
     /// Album detail through the musicu gateway, no login. `basicInfo`
@@ -832,7 +891,7 @@ final class OfficialDynamicCoverStore {
     }
 
     private static func canSearch(_ info: TrackInfo) -> Bool {
-        !info.title.isEmpty && !info.artists.isEmpty && !info.album.isEmpty
+        !info.title.isEmpty && !info.artists.isEmpty
     }
 
     /// Title, main artist, album and duration must all agree. Bracketed
@@ -843,20 +902,53 @@ final class OfficialDynamicCoverStore {
     /// caller as no match.
     private static func strictCandidates(_ candidates: [Candidate], info: TrackInfo) -> [Candidate] {
         guard let main = info.artists.first else { return [] }
-        let mainKey = MotionCoverMatcher.normalized(main)
-        guard !mainKey.isEmpty else { return [] }
+        let mainKeys = MotionCoverMatcher.artistKeys(main)
+        guard !mainKeys.isEmpty else { return [] }
         var seen = Set<String>()
-        return candidates.filter { candidate in
+        let passing = candidates.filter { candidate in
             guard seen.insert(candidate.id).inserted,
                   MotionCoverMatcher.titleMatches(candidate.title, info.title),
                   !isRejectedVariant(candidate.title, info: info),
-                  candidate.artists.contains(where: { MotionCoverMatcher.normalized($0) == mainKey }),
-                  MotionCoverMatcher.sameRelease(candidate.album, info.album),
-                  candidate.duration > 0,
-                  info.duration <= 0 || abs(candidate.duration - info.duration) <= durationTolerance
+                  !isRejectedAlbumVariant(candidate.album, info: info),
+                  candidate.artists.contains(where: { !MotionCoverMatcher.artistKeys($0).isDisjoint(with: mainKeys) })
             else { return false }
-            return true
+            let albumAgrees = !info.album.isEmpty && !candidate.album.isEmpty
+                && MotionCoverMatcher.sameRelease(candidate.album, info.album)
+            let albumUnknown = info.album.isEmpty || candidate.album.isEmpty
+            let durationAgrees = candidate.duration > 0 && info.duration > 0
+                && abs(candidate.duration - info.duration) <= durationTolerance
+            // Album may be missing on either side when title, artist
+            // and duration all agree; with no duration to check, the
+            // album must agree. A present-but-different album only
+            // passes with duration agreement and is scored lower.
+            if durationAgrees { return true }
+            return albumAgrees && (info.duration <= 0 || candidate.duration <= 0)
+                || (albumUnknown && info.duration <= 0)
         }
+        guard passing.count > 1 else { return passing }
+        // Ambiguity: keep only the best score (exact title + album).
+        func score(_ candidate: Candidate) -> Int {
+            var value = 0
+            if MotionCoverMatcher.normalized(candidate.title)
+                == MotionCoverMatcher.normalized(info.title) { value += 2 }
+            if MotionCoverMatcher.sameRelease(candidate.album, info.album) { value += 2 }
+            if candidate.artists.contains(where: {
+                MotionCoverMatcher.normalized($0) == MotionCoverMatcher.normalized(main)
+            }) { value += 1 }
+            return value
+        }
+        let best = passing.map(score).max() ?? 0
+        return passing.filter { score($0) == best }
+    }
+
+    /// A different-language or live album edition is a different
+    /// release even at the same duration ("嘉宾 (粤语版)" matched the
+    /// Mandarin single before this check).
+    private static func isRejectedAlbumVariant(_ album: String, info: TrackInfo) -> Bool {
+        let markers = ["粤语版", "国语版", "live", "现场", "伴奏", "纯音乐", "karaoke"]
+        let candidate = MotionCoverMatcher.normalized(album)
+        let own = MotionCoverMatcher.normalized(info.album)
+        return markers.contains { candidate.contains($0) && !own.contains($0) }
     }
 
     private static func isRejectedVariant(_ title: String, info: TrackInfo) -> Bool {
@@ -1003,7 +1095,8 @@ final class OfficialDynamicCoverStore {
     }
 
     private func isCurrentNegative(_ entry: Entry?) -> Bool {
-        guard let entry, entry.file == nil, let kind = entry.negativeKind else { return false }
+        guard let entry, entry.file == nil, let kind = entry.negativeKind,
+              entry.matcherVersion == Self.matcherVersion else { return false }
         let lifetime = kind == "noVideo" ? Self.noVideoLifetime : Self.unmatchedLifetime
         return now().timeIntervalSince(entry.checkedAt) < lifetime
     }

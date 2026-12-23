@@ -83,10 +83,12 @@ enum LyricsMatching {
         var delta: TimeInterval?
         if let duration, duration.isFinite, duration > 0, track.duration > 0 {
             let difference = abs(duration - track.duration)
-            // Short songs need a tighter bound; twelve seconds is the ceiling.
-            guard difference <= min(12, max(3, track.duration * 0.04)) else { return nil }
+            // A different edit/version drifts by seconds; five is
+            // the ceiling, and every second costs score so a
+            // word-timed wrong version cannot outrank the right one.
+            guard difference <= min(5, max(3, track.duration * 0.04)) else { return nil }
             delta = difference
-            score += max(0, 18 - difference * 2)
+            score += max(0, 18 - difference * 4)
         }
         if match.needsDuration {
             guard let delta, delta <= 2 else { return nil }
@@ -147,10 +149,22 @@ enum LyricsMatching {
         guard candidate.source != .automatic,
               let quality = qualityScore(candidate.response, duration: track.duration, track: track) else { return nil }
         if candidate.matchedByID { return 100 + quality }
+        // Same platform as the audio first: its lyric timeline was
+        // made for this exact recording.
+        let samePlatform: Bool = {
+            guard let platform = track.platformSong?.source else {
+                return candidate.source == .netease
+            }
+            switch (platform, candidate.source) {
+            case (.netease, .netease), (.qq, .qqMusic), (.kugou, .kugou),
+                 (.qishui, .qishui), (.bodian, .bodian): return true
+            default: return false
+            }
+        }()
         guard let metadata = metadataScore(title: candidate.title, artists: candidate.artists, album: candidate.album,
                                            duration: candidate.duration, track: track,
                                            instrumental: isInstrumental(candidate)) else { return nil }
-        return metadata + quality
+        return metadata + quality + (samePlatform ? 15 : 0)
     }
 
     /// Each platform reports instrumentals its own way; providers translate

@@ -225,6 +225,10 @@ final class PlayerService: ObservableObject {
     @Published private(set) var lyrics: ParsedLyrics? {
         didSet {
             updateLyricsCursor(at: livePlaybackTime)
+            // Lyrics usually land after the track-change publish;
+            // without this the widget / black card / island keep the
+            // lyric-less snapshot and show no lyric at all.
+            WidgetPublisher.publish(player: self)
         }
     }
     private var lyricsSettingsObservation: AnyCancellable?
@@ -877,6 +881,7 @@ final class PlayerService: ObservableObject {
         updateLyricsCursor(at: target)
         lyricsCursor.seekRevision &+= 1
         NowPlayingManager.shared.updateElapsed(target, rate: 0)
+        WidgetPublisher.publish(player: self)
         persistState()
     }
 

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Rainbow progress ring around the player-page cover, in the visual
 // language of a floating-button progress ring: a faint full track, the
-// played portion as a rainbow-gradient arc, marquee light dots running
-// along the played arc, and a soft head dot at the progress tip.
-// Style B (chosen): low-saturation pastel rainbow, thin ring, no
-// breathing/pulse, slow marquee dots.
+// played portion as one continuous rainbow-gradient arc and a soft
+// head dot at the progress tip. No dashed marquee dots: their round
+// caps read as a row of nodes on the ring. Breathing changes only
+// brightness/glow, never the ring's shape or thickness.
 // Progress = live playback position / duration, read every frame from
 // the position closure, so it advances while playing, freezes on
 // pause, follows seeks, and resets on track change. Two weights for
@@ -63,10 +63,14 @@ struct RainbowMarqueeBorder: View {
         GeometryReader { geometry in
             let size = geometry.size
             let gradient = AngularGradient(
-                colors: Self.rainbowColors,
+                stops: Self.rainbowStops,
                 center: .center,
                 angle: .degrees(phase * 360)
             )
+            // Breathing is brightness/glow only; geometry is fixed.
+            let breath = animating
+                ? 0.84 + 0.16 * (0.5 + 0.5 * sin(time * 2 * .pi / 2.8))
+                : 1.0
             ZStack {
                 // Faint full track: the unplayed remainder.
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -75,21 +79,12 @@ struct RainbowMarqueeBorder: View {
                     let arc = progressPath(fraction: fraction, size: size)
                     arc.stroke(
                         gradient,
-                        style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .round)
+                        style: StrokeStyle(lineWidth: style.lineWidth,
+                                           lineCap: .round, lineJoin: .round)
                     )
-                    .shadow(color: .pink.opacity(0.22), radius: style.glowRadius)
-                    if animating {
-                        // Marquee light dots running along the played arc.
-                        arc.stroke(
-                            Color.white.opacity(0.75),
-                            style: StrokeStyle(
-                                lineWidth: style.lineWidth + 1,
-                                lineCap: .round,
-                                dash: [0.1, 26],
-                                dashPhase: -time * 14
-                            )
-                        )
-                    }
+                    .opacity(breath)
+                    .shadow(color: .pink.opacity(0.10 + 0.18 * breath),
+                            radius: style.glowRadius * (0.75 + 0.45 * breath))
                     headDot(fraction: fraction, size: size, time: time)
                 }
             }
@@ -98,7 +93,7 @@ struct RainbowMarqueeBorder: View {
 
     private func headDot(fraction: Double, size: CGSize, time: Double) -> some View {
         let point = perimeterPoint(fraction: fraction, size: size)
-        // No breathing pulse (style B): fixed-size head dot.
+        // Fixed-size head dot; breathing never changes geometry.
         let diameter = style.lineWidth + 4
         return Circle()
             .fill(Color.white)
@@ -107,20 +102,49 @@ struct RainbowMarqueeBorder: View {
             .position(point)
     }
 
-    /// Played-arc path sampled along the rounded-rect perimeter,
-    /// starting at top center and running clockwise, so the arc tip
-    /// and the head dot always agree.
+    /// Played-arc path built from the rounded rectangle's exact
+    /// straight and circular segments (no polyline sampling), so
+    /// corners and joins stay perfectly smooth at any size.
     private func progressPath(fraction: Double, size: CGSize) -> Path {
         var path = Path()
-        let steps = max(2, Int(fraction * 96))
-        for step in 0...steps {
-            let point = perimeterPoint(
-                fraction: fraction * Double(step) / Double(steps), size: size)
-            if step == 0 {
-                path.move(to: point)
+        let width = size.width
+        let height = size.height
+        let radius = min(cornerRadius, min(width, height) / 2)
+        let straightX = max(width - 2 * radius, 0)
+        let straightY = max(height - 2 * radius, 0)
+        let cornerArc = Double.pi * Double(radius) / 2
+        let segments: [Double] = [
+            Double(straightX) / 2, cornerArc, Double(straightY), cornerArc,
+            Double(straightX), cornerArc, Double(straightY), cornerArc,
+            Double(straightX) / 2,
+        ]
+        let perimeter = segments.reduce(0, +)
+        guard perimeter > 0 else { return path }
+        var remaining = min(max(fraction, 0), 1) * perimeter
+        path.move(to: CGPoint(x: width / 2, y: 0))
+        let corners: [(center: CGPoint, start: Double)] = [
+            (CGPoint(x: width - radius, y: radius), -90),
+            (CGPoint(x: width - radius, y: height - radius), 0),
+            (CGPoint(x: radius, y: height - radius), 90),
+            (CGPoint(x: radius, y: radius), 180),
+        ]
+        var cornerIndex = 0
+        for (index, length) in segments.enumerated() {
+            if remaining <= 0 { break }
+            let take = min(remaining, length)
+            let t = length > 0 ? take / length : 0
+            if index % 2 == 1 {
+                let corner = corners[cornerIndex]
+                cornerIndex += 1
+                path.addArc(center: corner.center, radius: radius,
+                            startAngle: .degrees(corner.start),
+                            endAngle: .degrees(corner.start + 90 * t),
+                            clockwise: true)
             } else {
-                path.addLine(to: point)
+                let endFraction = (perimeter - remaining + take) / perimeter
+                path.addLine(to: perimeterPoint(fraction: endFraction, size: size))
             }
+            remaining -= take
         }
         return path
     }
@@ -190,8 +214,13 @@ struct RainbowMarqueeBorder: View {
         )
     }
 
-    /// Low-saturation pastel rainbow (saturation ~0.38).
-    static let rainbowColors: [Color] = (0...8).map { step in
-        Color(hue: Double(step) / 8, saturation: 0.38, brightness: 0.96)
+    /// Low-saturation pastel rainbow (saturation ~0.38), sampled
+    /// densely with matching first/last stops so the angular
+    /// gradient has no visible banding or seam.
+    static let rainbowStops: [Gradient.Stop] = (0...32).map { step in
+        Gradient.Stop(
+            color: Color(hue: Double(step) / 32,
+                         saturation: 0.38, brightness: 0.96),
+            location: Double(step) / 32)
     }
 }

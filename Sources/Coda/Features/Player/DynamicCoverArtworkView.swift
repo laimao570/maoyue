@@ -39,10 +39,12 @@ final class DynamicCoverModel: ObservableObject {
             if let cached = MotionCoverStore.shared.cached(for: track) { show(.motion(cached)); return }
             if let cached = OfficialDynamicCoverStore.shared.cached(for: track) { show(.motion(cached)); return }
         }
+        // Cached MV/lyric shows instantly but must not block the
+        // official layer: it can arrive late and upgrade in place.
+        var showingCachedMV = false
         if mvEnabled, let cached = FullMVStore.shared.cachedFull(for: track) {
-            show(.fullMV(cached)); return
-        }
-        if lyricEnabled { show(.lyric) }
+            show(.fullMV(cached)); showingCachedMV = true
+        } else if lyricEnabled { show(.lyric) }
 
         guard await CoverWorkGate.waitUntilSettled(token, minimumDelay: 0.5), current() else { return }
 
@@ -59,7 +61,7 @@ final class DynamicCoverModel: ObservableObject {
         }
 
         // 2. Official MV complete (highlight ensured for lock screen).
-        if mvEnabled {
+        if mvEnabled, !showingCachedMV {
             if let url = await FullMVStore.shared.fullVideo(for: track, token: token) {
                 guard current() else { return }; show(.fullMV(url)); return
             }
@@ -100,7 +102,10 @@ struct DynamicCoverArtworkView: View {
                         else if !audible, pausedForMV { pausedForMV = false; player.togglePlayPause() }
                     })
                 case .lyric:
-                    if let track { LyricCoverView(track: track, cover: cover, isPlaying: isPlaying) }
+                    if let track {
+                        LyricCoverView(track: track, cover: cover, isPlaying: isPlaying,
+                                       position: { position() + PlayerService.shared.lyricsTimeOffset })
+                    }
                 case nil:
                     Color.clear
                 }

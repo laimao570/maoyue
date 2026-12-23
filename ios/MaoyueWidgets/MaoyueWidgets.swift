@@ -31,6 +31,8 @@ struct MaoyueWidgetProvider: TimelineProvider {
                 var snapshot = base.snapshot
                 snapshot.lyricLine = upcoming.text
                 snapshot.nextLyricLine = upcoming.nextText
+                snapshot.nextLyricDate = base.snapshot.upcomingLyrics
+                    .first { $0.date > upcoming.date }?.date
                 snapshot.progress += upcoming.date.timeIntervalSince(base.snapshot.updatedAt)
                 snapshot.updatedAt = upcoming.date
                 entries.append(MaoyueWidgetEntry(
@@ -50,6 +52,18 @@ struct MaoyueWidgetProvider: TimelineProvider {
         var snapshot = read.snapshot
         if snapshot.isStale(at: date) {
             snapshot.isPlaying = false
+        }
+        // If a reload arrived late, jump straight to the line that
+        // should be showing now instead of the snapshot's old line.
+        if snapshot.isPlaying,
+           let due = snapshot.upcomingLyrics.last(where: { $0.date <= date }) {
+            snapshot.lyricLine = due.text
+            snapshot.nextLyricLine = due.nextText
+            snapshot.nextLyricDate = snapshot.upcomingLyrics
+                .first { $0.date > due.date }?.date
+            snapshot.progress += due.date.timeIntervalSince(snapshot.updatedAt)
+            snapshot.updatedAt = due.date
+            snapshot.upcomingLyrics.removeAll { $0.date <= date }
         }
         return MaoyueWidgetEntry(date: date, snapshot: snapshot, artworkData: read.artworkData)
     }
@@ -82,6 +96,12 @@ struct MaoyueWidgetView: View {
         .modifier(WidgetBackground(family: family, artwork: artwork))
     }
 
+    private func nextLyricText(_ next: String) -> String {
+        guard let date = snapshot.nextLyricDate else { return next }
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss"
+        return "\(formatter.string(from: date)) \(next)"
+    }
+
     private var inlineText: String {
         guard snapshot.hasTrack else { return "猫乐" }
         return snapshot.lyricLine ?? "\(snapshot.title ?? "") · \(snapshot.artist ?? "")"
@@ -102,7 +122,7 @@ struct MaoyueWidgetView: View {
                 .font(.caption)
                 .lineLimit(2)
             if let next = snapshot.nextLyricLine, snapshot.hasTrack {
-                Text(next)
+                Text(nextLyricText(next))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -177,7 +197,7 @@ struct MaoyueWidgetView: View {
                     .foregroundStyle(.white)
                     .lineLimit(2)
                 if let next = snapshot.nextLyricLine, snapshot.hasTrack {
-                    Text(next)
+                    Text(nextLyricText(next))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
                         .lineLimit(1)
@@ -500,25 +520,35 @@ struct RainbowProgressRing: View {
     let state: MaoyueActivityAttributes.ContentState
     var lineWidth: CGFloat = 3
 
-    /// Played fraction extrapolated from the last app update.
-    private var fraction: Double {
-        guard state.duration > 0 else { return 0 }
+    private var extrapolatedPosition: Double {
         var position = state.progress
         if state.isPlaying {
             position += Date().timeIntervalSince(state.updatedAt)
         }
-        return min(max(position / state.duration, 0), 1)
+        return max(position, 0)
+    }
+
+    /// Played fraction extrapolated from the last app update.
+    private var fraction: Double {
+        guard state.duration > 0 else { return 0 }
+        return min(max(extrapolatedPosition / state.duration, 0), 1)
     }
 
     var body: some View {
         GeometryReader { geometry in
             let size = min(geometry.size.width, geometry.size.height)
-            // Style B: low-saturation pastel rainbow, matching the
-            // player-page ring; no breathing/pulse.
+            // One continuous pastel gradient, densely sampled with
+            // matching ends: no dashed dots (they read as nodes),
+            // no seam. Breathing is brightness/glow only.
+            let breath = state.isPlaying
+                ? 0.84 + 0.16 * (0.5 + 0.5 * sin(extrapolatedPosition * 2 * .pi / 2.8))
+                : 1.0
             let gradient = AngularGradient(
-                colors: (0...8).map { step in
-                    Color(hue: Double(step) / 8,
-                          saturation: 0.38, brightness: 0.96)
+                stops: (0...32).map { step in
+                    Gradient.Stop(
+                        color: Color(hue: Double(step) / 32,
+                                     saturation: 0.38, brightness: 0.96),
+                        location: Double(step) / 32)
                 },
                 center: .center,
                 angle: .degrees(state.ringDegrees))
@@ -530,21 +560,12 @@ struct RainbowProgressRing: View {
                         .trim(from: 0, to: fraction)
                         .stroke(gradient,
                                 style: StrokeStyle(lineWidth: lineWidth,
-                                                   lineCap: .round))
+                                                   lineCap: .round,
+                                                   lineJoin: .round))
+                        .opacity(breath)
+                        .shadow(color: .pink.opacity(0.10 + 0.18 * breath),
+                                radius: 2 + 2 * breath)
                         .rotationEffect(.degrees(-90))
-                    if state.isPlaying {
-                        // Slow marquee dots along the played arc;
-                        // dashPhase rides the relay as ringDegrees.
-                        Circle()
-                            .trim(from: 0, to: fraction)
-                            .stroke(Color.white.opacity(0.75),
-                                    style: StrokeStyle(
-                                        lineWidth: lineWidth + 0.5,
-                                        lineCap: .round,
-                                        dash: [0.1, 10],
-                                        dashPhase: -state.ringDegrees / 18))
-                            .rotationEffect(.degrees(-90))
-                    }
                     headDot(size: size)
                 }
             }

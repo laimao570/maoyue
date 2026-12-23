@@ -15,6 +15,10 @@ final class MotionCoverStore {
         var file: String?
         var matched: Bool
         var checkedAt: Date
+        /// Matcher revision that wrote a negative entry; older
+        /// negatives are ignored so matching fixes take effect
+        /// immediately instead of after the negative lifetime.
+        var matcherVersion: Int? = nil
     }
 
     enum Failure: Error { case badResponse, unusablePlaylist, tooLarge }
@@ -24,6 +28,18 @@ final class MotionCoverStore {
     private static let noVideoLifetime: TimeInterval = 7 * 86_400
     private static let unmatchedLifetime: TimeInterval = 86_400
     private static let failureLifetime: TimeInterval = 5 * 60
+    static let matcherVersion = 2
+
+    /// Last Apple lookup outcome, shown in Settings next to the
+    /// NetEase/QQ diagnostic.
+    private(set) var lastDiagnostic: String {
+        get { UserDefaults.standard.string(forKey: "motionCover.lastDiagnostic") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "motionCover.lastDiagnostic") }
+    }
+    private func diagnose(_ text: String) {
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss"
+        lastDiagnostic = "\(formatter.string(from: now())) \(text)"
+    }
 
     private let directory: URL
     private let fetcher: MotionCoverFetcher
@@ -130,23 +146,27 @@ final class MotionCoverStore {
                 return nil
             }
             entries[album] = Entry(file: name, matched: true, checkedAt: now())
+            diagnose("《\(track.name)》Apple命中")
             trim(keeping: name)
             save()
             Self.log.info("已匹配动态封面（Apple Music 专辑 \(albumID, privacy: .public)）")
             return url
         case .noVideo:
             guard generation == started else { return nil }
-            entries[album] = Entry(file: nil, matched: true, checkedAt: now())
+            diagnose("《\(track.name)》Apple专辑命中无动态")
+            entries[album] = Entry(file: nil, matched: true, checkedAt: now(), matcherVersion: Self.matcherVersion)
         case .unmatched:
             guard generation == started else { return nil }
-            entries[song] = Entry(file: nil, matched: false, checkedAt: now())
+            diagnose("《\(track.name)》Apple未匹配")
+            entries[song] = Entry(file: nil, matched: false, checkedAt: now(), matcherVersion: Self.matcherVersion)
         }
         save()
         return nil
     }
 
     private func isCurrent(_ entry: Entry?) -> Bool {
-        guard let entry, entry.file == nil else { return false }
+        guard let entry, entry.file == nil,
+              entry.matcherVersion == Self.matcherVersion else { return false }
         return now().timeIntervalSince(entry.checkedAt) < (entry.matched ? Self.noVideoLifetime : Self.unmatchedLifetime)
     }
 

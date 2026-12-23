@@ -35,7 +35,7 @@ enum WidgetPublisher {
             return
         }
         let now = Date()
-        let position = player.livePlaybackTime
+        let position = player.livePlaybackTime + player.lyricsTimeOffset
         let lines = player.lyrics?.lines ?? []
         let active = lines.lastIndex { $0.time <= position }
         let currentLine = active.flatMap { lines.indices.contains($0) ? lines[$0].text : nil }
@@ -45,7 +45,7 @@ enum WidgetPublisher {
         var upcoming: [WidgetUpcomingLyric] = []
         if player.isPlaying {
             let start = (active ?? -1) + 1
-            for index in start..<min(lines.count, start + 24) {
+            for index in start..<min(lines.count, start + 60) {
                 let line = lines[index]
                 guard line.time > position else { continue }
                 upcoming.append(WidgetUpcomingLyric(
@@ -73,6 +73,7 @@ enum WidgetPublisher {
                 LiveActivityPublisher.publish(snapshot: WidgetNowPlayingSnapshot(
                     trackID: track.id, title: track.name, artist: track.artistNames,
                     album: track.album.name, lyricLine: currentLine, nextLyricLine: nextLine,
+                    nextLyricDate: upcoming.first?.date,
                     isPlaying: player.isPlaying, progress: position,
                     duration: player.duration > 0 ? player.duration : track.duration,
                     updatedAt: now, hasArtwork: true, upcomingLyrics: upcoming))
@@ -84,6 +85,7 @@ enum WidgetPublisher {
         let snapshot = WidgetNowPlayingSnapshot(
             trackID: track.id, title: track.name, artist: track.artistNames,
             album: track.album.name, lyricLine: currentLine, nextLyricLine: nextLine,
+                    nextLyricDate: upcoming.first?.date,
             isPlaying: player.isPlaying, progress: position,
             duration: player.duration > 0 ? player.duration : track.duration,
             updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming
@@ -125,12 +127,14 @@ enum WidgetPublisher {
                   let image = Self.thumbnail(data, maxSide: 512),
                   let jpeg = image.jpegData(compressionQuality: 0.85)
             else { return }
-            var updated = snapshot
-            updated.hasArtwork = true
-            updated.updatedAt = Date()
-            if WidgetSharedStore.write(updated, artworkData: jpeg) {
-                WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
-            }
+            // Never write the stale snapshot back: its lyric/progress
+            // are seconds old and would rewind the widget. Store the
+            // artwork, then publish a fresh snapshot.
+            var marker = snapshot
+            marker.hasArtwork = true
+            guard WidgetSharedStore.write(marker, artworkData: jpeg) else { return }
+            lastPublishedSignature = nil
+            publish(player: PlayerService.shared)
         }
     }
 }

@@ -130,64 +130,60 @@ enum LyricCoverTiming {
 
 /// Third dynamic-cover layer: the lyric itself is the moving cover.
 ///
-/// Renders an 8-second seamless loop (720x960 for the lock screen,
-/// 720x720 for the player, 24 fps, H.264 at 4.5 Mbps — the same
-/// spec) from one sung segment: the
-/// cover blurred and darkened behind, the current line large with
-/// characters lighting up karaoke-style along the real lyric
-/// timeline, the next line small underneath. With no cover image
-/// the same layout renders on a black card.
+/// Lock-screen animated artwork is a local video file the system
+/// loops on its own clock — there is no API to seek it or sync it
+/// to playback. A fixed loop therefore drifts away from the song
+/// within seconds. Instead this renders short segments aligned to
+/// the real playback timeline (720x960, 24 fps, H.264): each
+/// segment starts at an exact song position, the caller pre-renders
+/// the next segment while the current one plays and mounts it at
+/// the boundary, and a seek/pause/resume renders a fresh segment
+/// from the new position. If a refresh is ever missed the system
+/// loops the last segment until the next mount lands — that is the
+/// platform limit, stated plainly rather than hidden.
 ///
-/// The segment starts at a line boundary — the line being sung at
-/// `startTime` (or at the live playback position when this track is
-/// the one playing), otherwise the first sung line — so the loop
-/// restart lands on a line start. The cache key carries the track's
-/// artwork key plus a hash of the lyrics, so a corrected lyric or a
-/// different cover re-renders instead of reusing a stale loop; the
-/// first rendered segment for a key is the one that stays cached.
-///
-/// `renderLoop` takes the shared heavy-work slot itself (like the
-/// render): callers must not already hold it, and
-/// should mount `cached` first and pass the settle gate before
-/// calling, exactly as with the other cover layers.
+/// The cover sits blurred and darkened behind, the current line
+/// large with characters lighting up karaoke-style along the real
+/// lyric timeline, the next line small underneath. Long lines wrap
+/// and shrink to fit whole — never truncated.
 enum LyricCoverRenderer {
     private static let log = Logger(subsystem: "com.maoyue.app", category: "lyric-cover")
     private static let ciContext = CIContext()
-    private static let loopSeconds: TimeInterval = 8
+    /// Segment length on the song timeline. Long enough that the
+    /// next segment can pre-render inside it, short enough that a
+    /// missed refresh cannot drift far.
+    static let segmentSeconds: TimeInterval = 16
     private static let framesPerSecond: Int32 = 24
-    /// Cache growth guard: one pair of files per track/lyric version.
-    private static let maximumCachedFiles = 40
+    /// Cache growth guard: segments are per-position files.
+    private static let maximumCachedFiles = 24
 
     // MARK: - Cache
 
-    /// `caches/<namespace>/lyric-covers`, beside the other cover
-    /// caches. Derived from the motion-cover directory so the
-    /// namespace stays whatever `CodaPaths` says it is.
     private static var directory: URL {
         CodaPaths.motionCovers
             .deletingLastPathComponent()
             .appendingPathComponent("lyric-covers", isDirectory: true)
     }
 
-    /// Cache-only lookup, no render and no settle wait: either cut
-    /// may be missing; both nil when nothing usable is on disk.
-    static func cached(for track: Track,
-                       lyrics: [TimedLyricLine]) -> (tall: URL?, square: URL?) {
-        let (tall, square) = loopURLs(for: track, lyrics: lyrics)
-        return (usable(tall) ? tall : nil, usable(square) ? square : nil)
+    /// Cache-only lookup for one exact segment, no render.
+    static func cachedSegment(for track: Track,
+                              lyrics: [TimedLyricLine],
+                              start: TimeInterval,
+                              duration: TimeInterval) -> URL? {
+        let url = segmentURL(for: track, lyrics: lyrics,
+                             start: start, duration: duration)
+        return usable(url) ? url : nil
     }
 
-    static func cached(for track: Track,
-                       lyrics: ParsedLyrics) -> (tall: URL?, square: URL?) {
-        cached(for: track, lyrics: lyrics.synchronizedLines)
-    }
-
-    private static func loopURLs(for track: Track,
-                                 lyrics: [TimedLyricLine]) -> (tall: URL, square: URL) {
+    private static func segmentURL(for track: Track,
+                                   lyrics: [TimedLyricLine],
+                                   start: TimeInterval,
+                                   duration: TimeInterval) -> URL {
         let key = MotionCoverStore.artworkKey(track) + "|" + lyricsHash(lyrics)
-        let stem = "lyric-v1-\(stableHash(key))"
-        return (directory.appendingPathComponent("\(stem)-3x4.mp4"),
-                directory.appendingPathComponent("\(stem)-1x1.mp4"))
+        let startMS = Int((max(start, 0) * 1000).rounded())
+        let durationMS = Int((max(duration, 0) * 1000).rounded())
+        return directory.appendingPathComponent(
+            "lyric-v2-\(stableHash(key))-\(startMS)-\(durationMS)-3x4.mp4")
     }
 
     private static func usable(_ url: URL) -> Bool {
@@ -215,50 +211,45 @@ enum LyricCoverRenderer {
         return String(hash, radix: 16)
     }
 
-    // MARK: - Render entry points
+    // MARK: - Render entry point
 
-    /// Renders (or reuses) both cuts. Returns whatever is usable —
-    /// a token cancelled between cuts still returns the finished
-    /// one. Both nil when there are no sung lines to show or the
-    /// render was cancelled before either cut finished.
-    ///
-    /// - Parameter cover: the still cover; nil renders the black
-    ///   card. The cache key does not include the image itself (the
-    ///   artwork key already carries the cover URL), so a nil-cover
-    ///   render for a track whose cover arrives later would keep
-    ///   serving the black card — pass the cover when it is known.
-    /// - Parameter startTime: playback position whose line opens
-    ///   the loop. Nil uses the live position when `track` is the
-    ///   playing track, else the first sung line.
-    static func renderLoop(for track: Track,
-                           cover: UIImage?,
-                           lyrics: [TimedLyricLine],
-                           token: CoverWorkToken,
-                           startTime: TimeInterval? = nil) async -> (tall: URL?, square: URL?) {
-        let cachedPair = cached(for: track, lyrics: lyrics)
-        if cachedPair.tall != nil, cachedPair.square != nil { return cachedPair }
-        guard !token.isCancelled else { return cachedPair }
-
-        let (tall, square) = loopURLs(for: track, lyrics: lyrics)
-        let flightKey = tall.lastPathComponent
+    /// Renders (or reuses) the tall segment covering exactly
+    /// `[start, start + duration)` on the song timeline. Frame zero
+    /// is the lyric state at `start`, so mounting it at that
+    /// position is in sync; mounting it late is late by that much,
+    /// which is why the caller pre-renders and mounts on boundary.
+    /// Takes the shared heavy-work slot itself (serial, cancellable
+    /// per frame through `token`).
+    static func renderSegment(for track: Track,
+                              cover: UIImage?,
+                              lyrics: [TimedLyricLine],
+                              token: CoverWorkToken,
+                              start: TimeInterval,
+                              duration: TimeInterval) async -> URL? {
+        if let cached = cachedSegment(for: track, lyrics: lyrics,
+                                      start: start, duration: duration) {
+            return cached
+        }
+        guard !token.isCancelled, duration > 0.5 else { return nil }
+        let url = segmentURL(for: track, lyrics: lyrics,
+                             start: start, duration: duration)
+        let flightKey = url.lastPathComponent
         while true {
             inFlightLock.lock()
             if let existing = inFlight[flightKey] {
                 let existingToken = inFlightTokens[flightKey]
                 inFlightLock.unlock()
                 let result = await existing.value
-                // Joined a render a track change already cancelled:
-                // start fresh instead of reporting its empty result.
                 if existingToken?.isCancelled == true, !token.isCancelled,
-                   result.tall == nil, result.square == nil {
+                   result == nil {
                     continue
                 }
                 return result
             }
             let task = Task {
-                await renderLoopImpl(for: track, cover: cover, lyrics: lyrics,
-                                     token: token, startTime: startTime,
-                                     tall: tall, square: square)
+                await renderSegmentImpl(for: track, cover: cover, lyrics: lyrics,
+                                        token: token, start: start,
+                                        duration: duration, url: url)
             }
             inFlight[flightKey] = task
             inFlightTokens[flightKey] = token
@@ -275,138 +266,90 @@ enum LyricCoverRenderer {
         }
     }
 
-    static func renderLoop(for track: Track,
-                           cover: UIImage?,
-                           lyrics: ParsedLyrics,
-                           token: CoverWorkToken,
-                           startTime: TimeInterval? = nil) async -> (tall: URL?, square: URL?) {
-        await renderLoop(for: track, cover: cover,
-                         lyrics: lyrics.synchronizedLines,
-                         token: token, startTime: startTime)
-    }
-
-    // The player page and the lock-screen path can ask for the same
-    // loop at the same moment; without dedupe both would write the
-    // same temporary file.
     private static let inFlightLock = NSLock()
-    private static var inFlight: [String: Task<(tall: URL?, square: URL?), Never>] = [:]
+    private static var inFlight: [String: Task<URL?, Never>] = [:]
     private static var inFlightTokens: [String: CoverWorkToken] = [:]
 
-    private static func renderLoopImpl(for track: Track,
-                                       cover: UIImage?,
-                                       lyrics: [TimedLyricLine],
-                                       token: CoverWorkToken,
-                                       startTime: TimeInterval?,
-                                       tall: URL,
-                                       square: URL) async -> (tall: URL?, square: URL?) {
+    private static func renderSegmentImpl(for track: Track,
+                                          cover: UIImage?,
+                                          lyrics: [TimedLyricLine],
+                                          token: CoverWorkToken,
+                                          start: TimeInterval,
+                                          duration: TimeInterval,
+                                          url: URL) async -> URL? {
         let sung = lyrics
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { $0.time < $1.time }
-        guard !sung.isEmpty else { return (nil, nil) }
-
-        // One heavy job at a time across every cover layer.
+        guard !sung.isEmpty else { return nil }
         guard await CoverWorkGate.acquireHeavy(token) else {
-            return cached(for: track, lyrics: lyrics)
+            return cachedSegment(for: track, lyrics: lyrics,
+                                 start: start, duration: duration)
         }
-        let result = await renderHeavy(track: track, cover: cover, sung: sung,
-                                       token: token, startTime: startTime,
-                                       tall: tall, square: square)
+        let segment = makeSegment(sung: sung, start: start, duration: duration)
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        var result: URL?
+        do {
+            try await render(segment: segment, cover: cover,
+                             size: CGSize(width: 720, height: 960),
+                             to: url, token: token)
+            if usable(url) { result = url }
+        } catch {
+            if !token.isCancelled {
+                log.warning("歌词封面渲染失败：\(String(describing: error), privacy: .public)")
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
         await CoverWorkGate.releaseHeavy()
+        if result != nil { pruneCache(keeping: url) }
         return result
     }
 
-    private static func renderHeavy(track: Track,
-                                    cover: UIImage?,
-                                    sung: [TimedLyricLine],
-                                    token: CoverWorkToken,
-                                    startTime: TimeInterval?,
-                                    tall: URL,
-                                    square: URL) async -> (tall: URL?, square: URL?) {
-        let segment = await makeSegment(sung: sung, track: track, startTime: startTime)
-        try? FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true)
-
-        var tallURL: URL? = usable(tall) ? tall : nil
-        var squareURL: URL? = usable(square) ? square : nil
-        // Square first: it is what the player page shows; the tall
-        // cut only serves the lock screen.
-        let cuts: [(size: CGSize, url: URL, isTall: Bool)] = [
-            (CGSize(width: 720, height: 720), square, false),
-            (CGSize(width: 720, height: 960), tall, true),
-        ]
-        for cut in cuts {
-            if token.isCancelled { break }
-            if cut.isTall ? tallURL != nil : squareURL != nil { continue }
-            do {
-                try await render(segment: segment, cover: cover,
-                                 size: cut.size, to: cut.url, token: token)
-                if usable(cut.url) {
-                    if cut.isTall { tallURL = cut.url } else { squareURL = cut.url }
-                }
-            } catch {
-                if !token.isCancelled {
-                    log.warning("歌词封面渲染失败：\(String(describing: error), privacy: .public)")
-                }
-                try? FileManager.default.removeItem(at: cut.url)
-            }
-        }
-        if tallURL != nil || squareURL != nil { pruneCache() }
-        return (tallURL, squareURL)
-    }
-
-    private static func pruneCache() {
+    private static func pruneCache(keeping current: URL) {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: keys),
               files.count > maximumCachedFiles else { return }
-        let dated = files.map { url in
-            (url, (try? url.resourceValues(forKeys: Set(keys)))?
-                .contentModificationDate ?? .distantPast)
-        }.sorted { $0.1 > $1.1 }
-        for (url, _) in dated.dropFirst(maximumCachedFiles) {
+        let dated = files
+            .filter { $0 != current }
+            .map { url in
+                (url, (try? url.resourceValues(forKeys: Set(keys)))?
+                    .contentModificationDate ?? .distantPast)
+            }.sorted { $0.1 > $1.1 }
+        for (url, _) in dated.dropFirst(maximumCachedFiles - 1) {
             try? FileManager.default.removeItem(at: url)
         }
     }
 
     // MARK: - Segment selection
 
-    /// One loop's worth of lyric: the lines overlapping the 8-second
-    /// window, each with the line that follows it (for the small
-    /// next-line text, which may sit past the window's end).
+    /// The lines overlapping `[start, start + duration)`, including
+    /// the line already being sung at `start` (its characters light
+    /// from their real timings, so a mid-line start is exact), each
+    /// with the line that follows it for the small next-line text.
     private struct Segment {
         let start: TimeInterval
+        let duration: TimeInterval
         let lines: [(line: TimedLyricLine, next: TimedLyricLine?)]
     }
 
     private static func makeSegment(sung: [TimedLyricLine],
-                                    track: Track,
-                                    startTime: TimeInterval?) async -> Segment {
-        var anchor = startTime
-        if anchor == nil {
-            // The line being sung right now, when this is the
-            // playing track; otherwise the loop opens on the first
-            // sung line.
-            anchor = await MainActor.run {
-                PlayerService.shared.currentTrack?.id == track.id
-                    ? PlayerService.shared.lyricsCursor.playbackTime
-                    : nil
-            }
-        }
-        var startIndex = 0
-        if let anchor, anchor.isFinite {
-            // Last line that has already started; before the first
-            // line this stays 0.
-            startIndex = sung.lastIndex { $0.time <= anchor } ?? 0
-        }
-        let start = sung[startIndex].time
+                                    start: TimeInterval,
+                                    duration: TimeInterval) -> Segment {
+        let start = max(start, 0)
+        var startIndex = sung.lastIndex { $0.time <= start } ?? 0
+        // Before the first line, frame zero still shows that line
+        // upcoming and dim rather than an empty card.
+        if sung[startIndex].time > start { startIndex = 0 }
         var lines: [(line: TimedLyricLine, next: TimedLyricLine?)] = []
         for index in startIndex..<sung.count {
             let line = sung[index]
-            if line.time >= start + loopSeconds { break }
+            if line.time >= start + duration, !lines.isEmpty { break }
             let next = index + 1 < sung.count ? sung[index + 1] : nil
             lines.append((line, next))
+            if line.time >= start + duration { break }
         }
-        return Segment(start: start, lines: lines)
+        return Segment(start: start, duration: duration, lines: lines)
     }
 
     // MARK: - Frame layout
@@ -421,36 +364,43 @@ enum LyricCoverRenderer {
         let line: TimedLyricLine
         let glyphs: [Glyph]
         let font: UIFont
-        let nextText: String?
+        let nextGlyphs: [Glyph]
         let nextFont: UIFont
-        let nextOrigin: CGPoint
     }
 
     private static func layout(segment: Segment, size: CGSize) -> [LaidOutLine] {
-        let maxWidth = size.width * 0.82
-        let centerY = size.height * (size.height > size.width ? 0.44 : 0.46)
-        let baseSize: CGFloat = size.height > size.width ? 56 : 50
-        let nextFont = UIFont.systemFont(
-            ofSize: size.height > size.width ? 30 : 28, weight: .medium)
+        // Safe area: 8% each side, current line in the middle band,
+        // next line below it — both measured to fit whole.
+        let maxWidth = size.width * 0.84
+        let centerY = size.height * 0.43
+        let baseSize: CGFloat = 58
 
         return segment.lines.map { entry in
             let characters = LyricCoverTiming.characters(
                 for: entry.line, next: entry.next)
+            // Largest size that wraps to at most two rows inside the
+            // band. Extremely long lines keep shrinking (and may
+            // take a third row) rather than losing characters.
+            var chosen: (font: UIFont, rows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]])?
+            var fallback: (font: UIFont, rows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]])?
             var fontSize = baseSize
-            var rows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]] = []
-            var font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-            // Shrink until the wrapped block fits its band; a long
-            // line gets smaller type instead of overflowing.
-            while true {
-                font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-                rows = wrap(characters, font: font, maxWidth: maxWidth)
+            while fontSize >= 14 {
+                let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+                let rows = wrap(characters, font: font, maxWidth: maxWidth)
                 let height = CGFloat(rows.count) * font.lineHeight * 1.18
-                if (rows.count <= 4 && height <= size.height * 0.42)
-                    || fontSize <= 30 {
+                if rows.count <= 2, height <= size.height * 0.34 {
+                    chosen = (font, rows)
                     break
                 }
-                fontSize -= 3
+                if height <= size.height * 0.46, fallback == nil {
+                    fallback = (font, rows)
+                }
+                fontSize -= 2
             }
+            let (font, rows) = chosen ?? fallback ?? {
+                let font = UIFont.systemFont(ofSize: 14, weight: .bold)
+                return (font, wrap(characters, font: font, maxWidth: maxWidth))
+            }()
             let rowHeight = font.lineHeight * 1.18
             let blockHeight = CGFloat(rows.count) * rowHeight
             var glyphs: [LaidOutLine.Glyph] = []
@@ -464,18 +414,42 @@ enum LyricCoverRenderer {
                     x += item.width
                 }
             }
-            let nextText = entry.next.map {
-                truncated($0.text, font: nextFont, maxWidth: maxWidth)
+            // Next line: same completeness rule, smaller, up to two
+            // rows, shrinking instead of ellipsising.
+            var nextGlyphs: [LaidOutLine.Glyph] = []
+            var nextFont = UIFont.systemFont(ofSize: 30, weight: .medium)
+            if let next = entry.next {
+                let nextCharacters = Array(next.text).map {
+                    LyricCoverTiming.CharacterTiming(
+                        text: String($0), start: next.time, end: next.time)
+                }
+                var nextSize: CGFloat = 30
+                var nextRows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]] = []
+                while true {
+                    nextFont = UIFont.systemFont(ofSize: nextSize, weight: .medium)
+                    nextRows = wrap(nextCharacters, font: nextFont, maxWidth: maxWidth)
+                    let height = CGFloat(nextRows.count) * nextFont.lineHeight * 1.15
+                    if (nextRows.count <= 2 && height <= size.height * 0.16)
+                        || nextSize <= 14 {
+                        break
+                    }
+                    nextSize -= 2
+                }
+                let nextRowHeight = nextFont.lineHeight * 1.15
+                for (rowIndex, row) in nextRows.enumerated() {
+                    let rowWidth = row.reduce(CGFloat(0)) { $0 + $1.width }
+                    var x = (size.width - rowWidth) / 2
+                    let y = centerY + blockHeight / 2 + 34
+                        + CGFloat(rowIndex) * nextRowHeight
+                    for item in row {
+                        nextGlyphs.append(.init(timing: item.timing,
+                                                origin: CGPoint(x: x, y: y)))
+                        x += item.width
+                    }
+                }
             }
-            let nextWidth = nextText.map {
-                ($0 as NSString).size(withAttributes: [.font: nextFont]).width
-            } ?? 0
-            let nextOrigin = CGPoint(
-                x: (size.width - nextWidth) / 2,
-                y: centerY + blockHeight / 2 + 30)
             return LaidOutLine(line: entry.line, glyphs: glyphs, font: font,
-                               nextText: nextText, nextFont: nextFont,
-                               nextOrigin: nextOrigin)
+                               nextGlyphs: nextGlyphs, nextFont: nextFont)
         }
     }
 
@@ -515,7 +489,14 @@ enum LyricCoverRenderer {
         var rows: [[Item]] = []
         var row: [Item] = []
         var rowWidth: CGFloat = 0
-        for token in tokens {
+        // A single token wider than the safe area (a very long
+        // Latin word) breaks between characters instead of
+        // overflowing the frame.
+        let fittedTokens: [[Item]] = tokens.flatMap { token in
+            token.reduce(CGFloat(0)) { $0 + $1.width } > maxWidth && token.count > 1
+                ? token.map { [$0] } : [token]
+        }
+        for token in fittedTokens {
             let tokenWidth = token.reduce(CGFloat(0)) { $0 + $1.width }
             let isSpace = token.count == 1 && token[0].timing.text == " "
             if isSpace, row.isEmpty { continue }
@@ -532,17 +513,6 @@ enum LyricCoverRenderer {
         while row.last?.timing.text == " " { row.removeLast() }
         if !row.isEmpty { rows.append(row) }
         return rows.isEmpty ? [[]] : rows
-    }
-
-    private static func truncated(_ text: String, font: UIFont,
-                                  maxWidth: CGFloat) -> String {
-        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        while result.count > 1,
-              (result as NSString).size(withAttributes: [.font: font]).width > maxWidth {
-            result = String(result.dropLast().dropLast()) + "…"
-            if result.hasSuffix("……") { result = String(result.dropLast()) }
-        }
-        return result
     }
 
     // MARK: - Background
@@ -632,8 +602,8 @@ enum LyricCoverRenderer {
 
     private enum RenderError: Error { case writerSetup }
 
-    /// 8 seconds, 24 fps (192 frames), H.264 high profile at
-    /// 4.5 Mbps on a 720-wide canvas.
+    /// One segment at 24 fps, H.264 high profile at 3.5 Mbps on a
+    /// 720-wide canvas (16 s = 384 frames for a full segment).
     /// Frames are drawn with CoreGraphics into the writer's pixel
     /// buffers; the token is checked every frame because this loop
     /// runs on a dispatch queue where `Task.isCancelled` is false.
@@ -643,7 +613,7 @@ enum LyricCoverRenderer {
                                to url: URL,
                                token: CoverWorkToken) async throws {
         if token.isCancelled { throw CancellationError() }
-        let total = Int(loopSeconds) * Int(framesPerSecond)
+        let total = max(1, Int((segment.duration * Double(framesPerSecond)).rounded()))
         let temporary = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).tmp.mp4")
         try? FileManager.default.removeItem(at: temporary)
@@ -653,7 +623,7 @@ enum LyricCoverRenderer {
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 4_500_000,
+                AVVideoAverageBitRateKey: 3_500_000,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoExpectedSourceFrameRateKey: framesPerSecond,
                 AVVideoMaxKeyFrameIntervalKey: framesPerSecond,
@@ -801,24 +771,15 @@ enum LyricCoverRenderer {
         }
         context.setShadow(offset: .zero, blur: 0, color: nil)
 
-        if let nextText = current.nextText {
-            (nextText as NSString).draw(
-                at: current.nextOrigin,
+        for glyph in current.nextGlyphs {
+            (glyph.timing.text as NSString).draw(
+                at: glyph.origin,
                 withAttributes: [
                     .font: current.nextFont,
                     .foregroundColor: UIColor.white.withAlphaComponent(0.5),
                 ])
         }
 
-        // Loop seam: dip toward the scrim at both ends so the
-        // restart reads as a breath, not a hard cut mid-glow.
-        let elapsed = time - segment.start
-        let edge = min(elapsed / 0.25, (loopSeconds - elapsed) / 0.25, 1)
-        if edge < 1 {
-            context.setFillColor(
-                UIColor.black.withAlphaComponent(0.35 * (1 - max(edge, 0))).cgColor)
-            context.fill(CGRect(origin: .zero, size: size))
-        }
     }
 }
 #endif
