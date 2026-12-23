@@ -278,8 +278,8 @@ enum ElementMotionEngine {
             }
             var glyphs: [CGRect] = []
             var placed = true
-            for index in characters.indices {
-                let range = NSRange(location: index, length: 1)
+            for index in text.indices {
+                let range = index..<text.index(after: index)
                 if let box = try? candidate.boundingBox(for: range) {
                     glyphs.append(topLeft(box.boundingBox))
                 } else {
