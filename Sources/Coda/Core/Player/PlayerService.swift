@@ -520,7 +520,7 @@ final class PlayerService: ObservableObject {
               context: PlayContext? = nil) {
         guard !tracks.isEmpty else { return }
         let provider = MusicProviderContext.shared.current
-        guard tracks.allSatisfy({ ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
+        guard tracks.allSatisfy({ $0.isLocalSourceTrack || ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
@@ -1559,6 +1559,17 @@ final class PlayerService: ObservableObject {
 
     private func resolveAndLoad(_ track: Track, generation: Int,
                                 localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) async {
+        // User-owned track: local files play straight from disk.
+        // WebDAV streaming on Mac is not wired into this engine yet.
+        if track.isLocalSourceTrack {
+            if let localURL = LocalSourceStore.shared.playbackURL(for: track), localURL.isFileURL {
+                playLocalFile(localURL, lease: nil, for: track, generation: generation, from: resumeAt)
+            } else {
+                ToastCenter.shared.show(String(localized: "服务器歌曲请在 iPhone / iPad 上播放，Mac 暂未支持"))
+                isPlaying = false
+            }
+            return
+        }
         let resolveHighestFirst = SettingsManager.shared.alwaysHighestAudioQuality
             && MusicProviderContext.shared.current == .netease && !usesOfflineQueue
         var sourceError: Error?
@@ -3661,12 +3672,14 @@ final class PlayerService: ObservableObject {
     private func samplePlaybackReporting(position: TimeInterval, advancing: Bool) {
         kugouReporter.sample(position: position, advancing: advancing)
         cloudHistoryReporter.sample(position: position, advancing: advancing)
+        ListeningHistoryStore.shared.sample(position: position, advancing: advancing)
     }
 
     /// Tell the server the track started, once per track. Called from the
     /// point playback actually begins — the cache-hit path and the streaming
     /// path both reach it, and `startPlaying` clears the flag.
     private func scrobbleStartIfNeeded(_ track: Track) {
+        ListeningHistoryStore.shared.begin(track: track, position: engine.position(of: activeDeck))
         if !isTrial { cloudHistoryReporter.begin(track) }
         kugouReporter.begin(track: track, position: engine.position(of: activeDeck))
         guard historySession == nil else { return }
@@ -3676,6 +3689,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func scrobbleIfNeeded(completed: Bool) {
+        ListeningHistoryStore.shared.finish(position: engine.position(of: activeDeck), completed: completed)
         cloudHistoryReporter.finish()
         if source.qishuiFeed != nil { qishuiContinuation.record(currentTrack, position: progress) }
         kugouReporter.finish(position: engine.position(of: activeDeck), completed: completed)

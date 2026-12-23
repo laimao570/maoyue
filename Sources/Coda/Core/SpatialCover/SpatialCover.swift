@@ -16,12 +16,20 @@ import os
 struct SpatialCoverLayers {
     /// Subject cutout with transparency, same aspect as the cover.
     let foreground: UIImage
-    /// The whole cover, blurred, filling in behind the subject.
+    /// The whole cover, sharp. This is the layer the eye reads: it fills
+    /// the frame's subject area at full clarity, so the result can never
+    /// degrade into a blurred blob when the cutout is small or soft.
+    let sharp: UIImage
+    /// The whole cover, blurred, visible only as edge fill around the
+    /// sharp cover (letterbox bands / parallax headroom).
     let background: UIImage
+    /// True when segmentation found no usable subject; the sharp cover
+    /// alone carries the frame and the cutout layer is skipped.
+    let isFallback: Bool
 }
 
 enum SpatialCoverEngine {
-    private static let log = Logger(subsystem: "com.tinyixia.app", category: "spatial-cover")
+    private static let log = Logger(subsystem: "com.maoyue.app", category: "spatial-cover")
     private static let ciContext = CIContext()
 
     /// Cover pixels beyond this are wasted on segmentation and rendering.
@@ -62,13 +70,13 @@ enum SpatialCoverEngine {
         if let cgImage = prepared.cgImage {
             let source = CIImage(cgImage: cgImage)
             let blurred = source.clampedToExtent()
-                .applyingGaussianBlur(sigma: 24)
+                .applyingGaussianBlur(sigma: 18)
                 .cropped(to: source.extent)
             if let blurredCG = ciContext.createCGImage(blurred, from: source.extent) {
                 background = UIImage(cgImage: blurredCG)
             }
         }
-        return SpatialCoverLayers(foreground: prepared, background: background)
+        return SpatialCoverLayers(foreground: prepared, sharp: prepared, background: background, isFallback: true)
     }
 
     // MARK: - Layers
@@ -104,19 +112,47 @@ enum SpatialCoverEngine {
             let source = CIImage(cgImage: cgImage)
             let blurred = source
                 .clampedToExtent()
-                .applyingGaussianBlur(sigma: 24)
+                .applyingGaussianBlur(sigma: 18)
                 .cropped(to: source.extent)
             guard let backgroundCG = ciContext.createCGImage(blurred, from: source.extent) else {
                 return nil
             }
+            let foreground = UIImage(cgImage: foregroundCG)
+            // A cutout covering almost nothing (illustrated / text covers
+            // often segment a tiny motif) or almost everything, or one
+            // whose alpha is mostly feather, leaves the blurred layer
+            // dominant — the lock screen reads as a blurred blob. Reject
+            // those and let the sharp whole cover carry the frame.
+            let coverage = alphaCoverage(of: foregroundCG)
+            guard coverage > 0.16, coverage < 0.94 else { return nil }
             return SpatialCoverLayers(
-                foreground: UIImage(cgImage: foregroundCG),
-                background: UIImage(cgImage: backgroundCG)
+                foreground: foreground,
+                sharp: UIImage(cgImage: cgImage),
+                background: UIImage(cgImage: backgroundCG),
+                isFallback: false
             )
         } catch {
             log.warning("空间场景分割失败：\(String(describing: error), privacy: .public)")
             return nil
         }
+    }
+
+    /// Fraction of pixels whose alpha is meaningfully opaque, sampled on
+    /// a 64x64 thumbnail. Used to reject degenerate cutouts.
+    private static func alphaCoverage(of cgImage: CGImage) -> Double {
+        let side = 64
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels, width: side, height: side, bitsPerComponent: 8,
+            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return 0 }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var opaque = 0
+        for index in stride(from: 3, to: pixels.count, by: 4) where pixels[index] > 160 {
+            opaque += 1
+        }
+        return Double(opaque) / Double(side * side)
     }
 
     private static func downscaled(_ image: UIImage) -> UIImage {
@@ -140,9 +176,9 @@ enum SpatialCoverEngine {
     /// then drops to the MV layer. Files are H.264, 720x960 / 720x720,
     /// 8 seconds, in the app sandbox.
     static func sweepVideos(for track: Track, cover: UIImage) async -> (tall: URL?, square: URL?)? {
-        let key = MotionCoverStore.coverKey(track)
+        let key = MotionCoverStore.artworkKey(track)
         let directory = CodaPaths.spatialCovers
-        let stem = "spatial-\(stableHash(key))"
+        let stem = "spatial-v4-\(stableHash(key))"
         let tall = directory.appendingPathComponent("\(stem)-3x4.mp4")
         let square = directory.appendingPathComponent("\(stem)-1x1.mp4")
         func usable(_ url: URL) -> Bool {
@@ -202,7 +238,8 @@ enum SpatialCoverEngine {
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 2_500_000,
+                AVVideoAverageBitRateKey: 6_000_000,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoExpectedSourceFrameRateKey: fps,
                 AVVideoMaxKeyFrameIntervalKey: fps,
                 AVVideoAllowFrameReorderingKey: false,
@@ -224,10 +261,11 @@ enum SpatialCoverEngine {
         writer.startSession(atSourceTime: .zero)
 
         let background = CIImage(image: layers.background)
-        let foreground = CIImage(image: layers.foreground)
-        guard let background, let foreground else { throw SpatialCoverError.writerSetup }
+        let sharp = CIImage(image: layers.sharp)
+        let foreground = layers.isFallback ? nil : CIImage(image: layers.foreground)
+        guard let background, let sharp else { throw SpatialCoverError.writerSetup }
 
-        let queue = DispatchQueue(label: "com.tinyixia.spatial-render")
+        let queue = DispatchQueue(label: "com.maoyue.spatial-render")
         var index = 0
         var appendFailed = false
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -239,7 +277,7 @@ enum SpatialCoverEngine {
                     }
                     guard let buffer = pixelBuffer else { appendFailed = true; break }
                     let phase = Double(index) / Double(total)
-                    let frame = compose(background: background, foreground: foreground,
+                    let frame = compose(background: background, sharp: sharp, foreground: foreground,
                                         size: size, phase: phase)
                     ciContext.render(frame, to: buffer,
                                      bounds: CGRect(origin: .zero, size: size),
@@ -265,17 +303,40 @@ enum SpatialCoverEngine {
         try FileManager.default.moveItem(at: temporary, to: url)
     }
 
-    /// One frame: blurred background filling the canvas, subject layer in
-    /// front, the two offset against each other enough to read as depth.
-    private static func compose(background: CIImage, foreground: CIImage,
+    /// One frame. Hard rules from device feedback (a cover whose
+    /// subject was cut and blurred):
+    /// - The whole cover is aspect-FIT into the canvas: subject, hair
+    ///   buns and text are never cropped, on 3:4 or 1:1.
+    /// - The sharp cover does not move at all. Whole-cover sway is
+    ///   gone; motion belongs to the element layer above this one.
+    /// - No segmented-subject layer: an incomplete cutout can slice
+    ///   off parts of the subject, so it is not composited here.
+    /// - Only the fill bands around the fitted cover are blurred
+    ///   (same image, extended); the subject is never blurred.
+    private static func compose(background: CIImage, sharp: CIImage,
+                                foreground: CIImage?,
                                 size: CGSize, phase: Double) -> CIImage {
-        let sweep = CGFloat(sin(phase * 2 * .pi))
-        let backgroundLayer = fill(background, into: size, extraScale: 1.08)
-            .transformed(by: CGAffineTransform(translationX: -sweep * 12, y: 0))
-        let foregroundLayer = fill(foreground, into: size, extraScale: 1.04)
-            .transformed(by: CGAffineTransform(translationX: sweep * 22, y: sweep * 6))
-        return foregroundLayer.composited(over: backgroundLayer)
-            .cropped(to: CGRect(origin: .zero, size: size))
+        _ = foreground; _ = phase // deliberately unused: static, complete
+        var frame = fill(background, into: size, extraScale: 1.02)
+        frame = frame.applyingFilter("CIColorControls", parameters: [
+            kCIInputBrightnessKey: -0.06, kCIInputSaturationKey: 1.05,
+        ])
+        let sharpLayer = fit(sharp, into: size, extraScale: 1.0)
+        frame = sharpLayer.composited(over: frame)
+        return frame.cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    /// Aspect-fit an image inside the canvas, centred: the whole cover
+    /// stays visible and sharp; only the remaining bands show the
+    /// blurred layer behind it.
+    private static func fit(_ image: CIImage, into size: CGSize, extraScale: CGFloat) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return image }
+        let scale = min(size.width / extent.width, size.height / extent.height) * extraScale
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let dx = (size.width - scaled.extent.width) / 2 - scaled.extent.minX
+        let dy = (size.height - scaled.extent.height) / 2 - scaled.extent.minY
+        return scaled.transformed(by: CGAffineTransform(translationX: dx, y: dy))
     }
 
     /// Aspect-fill an image into the canvas, centred, with headroom so the

@@ -8,7 +8,7 @@ import os
 final class MVCoverStore {
     static let shared = MVCoverStore()
 
-    private static let log = Logger(subsystem: "com.tinyixia.app", category: "mv-cover")
+    private static let log = Logger(subsystem: "com.maoyue.app", category: "mv-cover")
 
     struct Entry: Codable, Equatable {
         /// File name of the loop; nil when no MV could be used (`checkedAt`
@@ -35,10 +35,10 @@ final class MVCoverStore {
             from: Data(contentsOf: Self.index(in: directory)))) ?? [:]
     }
 
-    /// caches/com.tinyixia.app/mv-covers, next to the motion/spatial caches.
+    /// caches/com.maoyue.app/mv-covers, next to the motion/spatial caches.
     nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.tinyixia.app/mv-covers", isDirectory: true)
+            .appendingPathComponent("com.maoyue.app/mv-covers", isDirectory: true)
     }
 
     private static func index(in directory: URL) -> URL {
@@ -51,7 +51,7 @@ final class MVCoverStore {
         guard !title.isEmpty,
               let artist = track.artists.first.map({ MotionCoverMatcher.normalized($0.name) }),
               !artist.isEmpty else { return nil }
-        return "\(artist)|\(title)"
+        return "\(artist)|\(title)|\(track.id)"
     }
 
     /// The saved loop, without waiting.

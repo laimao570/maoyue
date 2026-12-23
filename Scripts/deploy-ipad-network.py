@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install tin一下 Dev over an explicitly selected Network transport; never launch it.
+"""Install 猫乐 Dev over an explicitly selected Network transport; never launch it.
 
 Requires the locally installed pymobiledevice3 package. No USB fallback or pairing changes.
 """
@@ -21,7 +21,7 @@ async def deploy(app: Path, udid: str) -> None:
                     if line.startswith('CODA_BUNDLE_IDENTIFIER ='))
     expected = identity + '.dev'
     if info.get('CFBundleIdentifier') != expected:
-        raise RuntimeError('Expected a signed tin一下 Dev app bundle')
+        raise RuntimeError('Expected a signed 猫乐 Dev app bundle')
     device = await usbmux.select_device(udid, connection_type='Network')
     if device is None:
         raise RuntimeError('iPad Network connection unavailable; USB fallback is disabled')

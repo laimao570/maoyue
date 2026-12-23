@@ -281,8 +281,41 @@ struct LibraryView: View {
                     }
                 }
             }
+            maoyueFeatures
             PlayerClearanceSpacer()
         }
+    }
+
+
+    /// 猫乐功能入口：听歌报告 / 本地与服务器 / Cover Flow。
+    private var maoyueFeatures: some View {
+        HStack(spacing: 12) {
+            maoyueFeatureButton("听歌报告", systemImage: "chart.bar.xaxis", destination: .listeningReport)
+            maoyueFeatureButton("本地与服务器", systemImage: "externaldrive", destination: .localSources)
+            maoyueFeatureButton("Cover Flow", systemImage: "rectangle.stack", destination: .coverFlow)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func maoyueFeatureButton(_ title: String, systemImage: String,
+                                     destination: Destination) -> some View {
+        Button {
+            openDestination(destination)
+        } label: {
+            VStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.102, green: 0.431, blue: 0.878))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
     }
 
     private var profileSubtitle: String {
@@ -345,7 +378,7 @@ struct LibraryView: View {
     /// profile writes; other platforms keep their name in the parent account.
     private func openNicknameEdit() {
         guard account.provider.supports(.profileUpdate) else {
-            ToastCenter.shared.show(String(localized: "当前平台不支持在 tin一下 内修改头像和昵称，请在官方 App 内修改"))
+            ToastCenter.shared.show(String(localized: "当前平台不支持在 猫乐 内修改头像和昵称，请在官方 App 内修改"))
             return
         }
         guard let profile = account.profile else { return }
@@ -378,7 +411,7 @@ struct LibraryView: View {
         #else
         if account.provider.supports(.profileUpdate) { return nil }
         #endif
-        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 tin一下 内修改头像和昵称，请在官方 App 内修改")) }
+        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 猫乐 内修改头像和昵称，请在官方 App 内修改")) }
     }
 
     #if os(iOS)
@@ -623,6 +656,18 @@ struct LibraryView: View {
                     })
                         }
                     }
+                }
+            }
+
+            Section("猫乐") {
+                NavigationLink(value: Destination.listeningReport) {
+                    Label("听歌报告", systemImage: "chart.bar.xaxis")
+                }
+                NavigationLink(value: Destination.localSources) {
+                    Label("本地与服务器", systemImage: "externaldrive")
+                }
+                NavigationLink(value: Destination.coverFlow) {
+                    Label("Cover Flow", systemImage: "rectangle.stack")
                 }
             }
 

@@ -1,4 +1,4 @@
-# tin一下 iOS / iPadOS（内部工程名仍为 Heartbeat）
+# 猫乐 iOS / iPadOS（内部工程名仍为 Heartbeat）
 
 支持 iOS/iPadOS 16+；使用 Xcode 打开 `Heartbeat.xcworkspace`，选择 `Heartbeat` Scheme。
 
@@ -6,14 +6,14 @@ iPhone 和 iPad 共用 `Sources/iOS&iPadOS/HeartbeatApp.swift` 作为 App 入口
 
 CarPlay 单元测试源码位于根目录的 `Tests/HeartbeatCoreTests`，使用 `HeartbeatCoreTests` Scheme。界面测试源码位于 `HeartbeatUITests`，使用 `Heartbeat` Scheme。两个模拟器测试入口分别是 `make ios-test` 和 `make ios-uitest`，可以通过 `IOS_DESTINATION` 指定目标。
 
-正式版标识为 `com.tinyixia.app`，主屏显示名 tin一下（由 `Config/AppIdentity.xcconfig` 的 `CODA_APP_NAME` 经 `INFOPLIST_KEY_CFBundleDisplayName` 注入）。开发安装通过构建参数覆盖为 `com.tinyixia.app.dev`，显示 tin一下 Dev，不修改项目默认团队配置。内部 target / scheme / `.app` 文件名仍为 Heartbeat，不影响显示名与标识。
+正式版标识为 `com.maoyue.app`，主屏显示名 猫乐（由 `Config/AppIdentity.xcconfig` 的 `CODA_APP_NAME` 经 `INFOPLIST_KEY_CFBundleDisplayName` 注入）。开发安装通过构建参数覆盖为 `com.maoyue.app.dev`，显示 猫乐 Dev，不修改项目默认团队配置。内部 target / scheme / `.app` 文件名仍为 Heartbeat，不影响显示名与标识。
 
 ```sh
 xcodebuild -workspace ios/Heartbeat.xcworkspace -scheme Heartbeat -configuration Debug \
   -destination 'generic/platform=iOS' -derivedDataPath /tmp/coda-device-build \
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$CODA_DEVELOPMENT_TEAM" \
-  PRODUCT_BUNDLE_IDENTIFIER=com.tinyixia.app.dev \
-  INFOPLIST_KEY_CFBundleDisplayName='tin一下 Dev' build
+  PRODUCT_BUNDLE_IDENTIFIER=com.maoyue.app.dev \
+  INFOPLIST_KEY_CFBundleDisplayName='猫乐 Dev' build
 ```
 
 命令在仓库根目录执行。签名团队需匹配有效证书和设备描述文件。

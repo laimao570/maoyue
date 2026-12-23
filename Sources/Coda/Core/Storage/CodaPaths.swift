@@ -47,6 +47,12 @@ enum CodaPaths {
             .appendingPathComponent(CodaIdentity.namespace + "/spatial-covers", isDirectory: true)
     }
 
+    /// Rendered element-motion loop videos, one per album.
+    static var elementMotionCovers: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(CodaIdentity.namespace + "/element-motion-covers", isDirectory: true)
+    }
+
     static var storageRoots: [URL] {
         if isOfflineUITest { return [applicationSupport] }
         #if os(iOS)

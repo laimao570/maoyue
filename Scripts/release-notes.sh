@@ -12,7 +12,7 @@ FORMAT="${2:-md}"
 
 # First matching section only: the upstream Heartbeat history further down
 # the changelog reuses some version numbers (e.g. its own 1.0.0), and those
-# sections must not leak into a tin一下 release.
+# sections must not leak into a 猫乐 release.
 SECTION="$(awk -v ver="$VERSION" '
   /^## / { if (on) exit; on = ($2 == ver); next }
   on { print }

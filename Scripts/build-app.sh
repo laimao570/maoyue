@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds tin一下 with SwiftPM and wraps the product into a .app bundle.
+# Builds 猫乐 with SwiftPM and wraps the product into a .app bundle.
 # Usage: Scripts/build-app.sh [debug|release]
 set -euo pipefail
 
@@ -10,7 +10,7 @@ cd "$ROOT"
 CONF="${1:-debug}"
 source "$ROOT/Scripts/app-identity.sh"
 # Internal SwiftPM executable product name (Package.swift). The display name
-# ($APP_NAME, e.g. tin一下) names the .app bundle and its executable instead,
+# ($APP_NAME, e.g. 猫乐) names the .app bundle and its executable instead,
 # so renaming the product is not required to rename the app.
 PRODUCT_NAME="Heartbeat"
 BUNDLE_ID="${CODA_BUILD_BUNDLE_ID:-$BUNDLE_ID}"
@@ -171,7 +171,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
-    <key>NSHumanReadableCopyright</key><string>© 2026 tin一下 contributors; based on Heartbeat and Coda © 2026 Wow-CaiCai</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 猫乐 contributors; based on Heartbeat and Coda © 2026 Wow-CaiCai</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key>

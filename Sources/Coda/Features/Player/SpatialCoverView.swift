@@ -59,38 +59,26 @@ struct SpatialCoverView: View {
     private var sweeping: Bool { isPlaying && !reduceMotion }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !sweeping)) { timeline in
-            GeometryReader { geometry in
-                let side = max(geometry.size.width, geometry.size.height)
-                // Lock-screen sweep reference at 720pt wide: foreground
-                // ±22pt, background ∓12pt over an 8s sin cycle. Scale by
-                // the cover size so the depth reads the same at any size —
-                // clearly visible, not overdone.
-                let scale = side / 720
-                let elapsed = bankedSeconds
-                    + (segmentStart.map { timeline.date.timeIntervalSince($0) } ?? 0)
-                let sweep = sweeping ? sin(elapsed / 8 * 2 * .pi) : sin(bankedSeconds / 8 * 2 * .pi)
-                // Foreground travels further than the background; the
-                // difference is the depth. Tilt adds on top of the sweep.
-                let foregroundX = sweep * 22 * scale + (reduceMotion ? 0 : tilt.roll * 42)
-                let foregroundY = sweep * 6 * scale + (reduceMotion ? 0 : tilt.pitch * 30)
-                let backgroundX = -sweep * 12 * scale + (reduceMotion ? 0 : -tilt.roll * 24)
-                let backgroundY = reduceMotion ? 0 : -tilt.pitch * 18
-                ZStack {
-                    Image(uiImage: layers.background)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: side * 1.16, height: side * 1.16)
-                        .offset(x: backgroundX, y: backgroundY)
-                    Image(uiImage: layers.foreground)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: side * 1.10, height: side * 1.10)
-                        .offset(x: foregroundX, y: foregroundY)
-                }
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .clipped()
+        // Complete-cover contract: aspect-FIT (never cropped), sharp,
+        // and still. No segmented cutout layer (it can slice the
+        // subject), no whole-cover sway; only the blurred fill behind
+        // the fitted cover may drift a couple of points with tilt.
+        GeometryReader { geometry in
+            let side = max(geometry.size.width, geometry.size.height)
+            ZStack {
+                Image(uiImage: layers.background)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: side * 1.08, height: side * 1.08)
+                    .offset(x: reduceMotion ? 0 : -tilt.roll * 6,
+                            y: reduceMotion ? 0 : -tilt.pitch * 4)
+                Image(uiImage: layers.sharp)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
         }
         .onAppear {
             if sweeping {

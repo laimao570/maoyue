@@ -74,7 +74,7 @@ final class CustomSourcesPresentation: ObservableObject {
 }
 
 /// Settings → 自定义音源: scripts the user imports in the LX Music custom-source
-/// format. tin一下 ships none; enabled scripts are tried, top to bottom, before
+/// format. 猫乐 ships none; enabled scripts are tried, top to bottom, before
 /// the platform accounts when a track cannot play on its own platform.
 struct CustomSourcesSection: View {
     @ObservedObject private var store = CustomSourceStore.shared
@@ -95,6 +95,8 @@ struct CustomSourcesSection: View {
     /// Where the current drag began: the row's index and height.
     @State private var dragStart: (index: Int, height: CGFloat)?
     @State private var rowFrames: [String: CGRect] = [:]
+    @State private var speedResults: [String: [SourceNodeSpeed]] = [:]
+    @State private var speedTesting: Set<String> = []
 
     var body: some View {
         Section {
@@ -148,7 +150,7 @@ struct CustomSourcesSection: View {
                 #endif
             }
         } footer: {
-            Text("tin一下 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。")
+            Text("猫乐 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。")
         }
         .disabled(presentation.isImporting)
         .onPreferenceChange(SourceRowFrames.self) { rowFrames = $0 }
@@ -182,6 +184,7 @@ struct CustomSourcesSection: View {
                                 .foregroundStyle(.secondary)
                         }
                         status(source)
+                        speedRow(source)
                     }
                 }
                 if let notice = store.updateNotices[source.id] {
@@ -283,6 +286,54 @@ struct CustomSourcesSection: View {
         }
     }
     #endif
+
+    /// 音源节点测速：真实请求脚本引用的节点并计时，结果按延迟排序。
+    @ViewBuilder
+    private func speedRow(_ source: CustomSource) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                speedTesting.insert(source.id)
+                Task {
+                    let results = await SourceSpeedTester.test(script: source.script)
+                    speedResults[source.id] = results
+                    speedTesting.remove(source.id)
+                }
+            } label: {
+                Label(speedTesting.contains(source.id) ? "测速中…" : "节点测速",
+                      systemImage: "gauge.with.needle")
+                    .font(Theme.Typography.caption)
+            }
+            .buttonStyle(.borderless)
+            .disabled(speedTesting.contains(source.id))
+            if speedTesting.contains(source.id) {
+                ProgressView().controlSize(.small)
+            }
+        }
+        if let results = speedResults[source.id] {
+            if results.isEmpty {
+                Text("脚本里没有可测速的节点地址")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(results) { node in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(node.milliseconds == nil ? Color.red
+                                  : (node.milliseconds! < 300 ? Color.green : Color.orange))
+                            .frame(width: 7, height: 7)
+                        Text(node.host)
+                            .font(Theme.Typography.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(node.label)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+    }
 
     /// Green when the script loaded and declared platforms, red when it failed,
     /// gray (breathing while loading) when it is off or not loaded yet.

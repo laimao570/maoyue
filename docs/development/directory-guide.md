@@ -107,8 +107,8 @@ iOS 使用 Xcode 打开 `ios/Heartbeat.xcworkspace`，选择 `Heartbeat`。iPad 
 
 工程目录保存代码、配置和文档；实际登录资料、离线音乐与缓存位于系统应用资料目录或 iOS 沙盒中。
 
-- 正式版应用标识为 `com.tinyixia.app`，开发版为 `com.tinyixia.app.dev`（显示名 tin一下，内部工程名仍为 Heartbeat）。
-- Mac 开发版安装在 `/Applications/tin一下 Dev.app`，其应用资料位于 `~/Library/Application Support/com.tinyixia.app.dev`，缓存位于对应标识的缓存目录。
+- 正式版应用标识为 `com.maoyue.app`，开发版为 `com.maoyue.app.dev`（显示名 猫乐，内部工程名仍为 Heartbeat）。
+- Mac 开发版安装在 `/Applications/猫乐 Dev.app`，其应用资料位于 `~/Library/Application Support/com.maoyue.app.dev`，缓存位于对应标识的缓存目录。
 - 正式版、开发版及原 Kumone 的本地资料相互隔离；不应通过搬动源码目录来迁移账号或下载内容。
 - `.build` 是可重新生成的构建缓存；`dist/validation` 保存本次验证证据，需要留存时先备份。二者都不作为源码提交。
 - `ThirdPartyNotices`、许可证文件和 `Package.resolved` 保存工程依赖及来源记录。

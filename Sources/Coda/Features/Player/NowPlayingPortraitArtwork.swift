@@ -14,6 +14,10 @@ struct NowPlayingPortraitArtwork: View {
     var track: Track? = nil
 
     @EnvironmentObject private var settings: SettingsManager
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var themeRaw = PlayerColorTheme.classicBlue.rawValue
+    @AppStorage(PlayerAppearanceKeys.playerSkin)
+    private var skinRaw = PlayerSkin.classic.rawValue
 
     @State private var bounceScale: CGFloat = 1
 
@@ -39,12 +43,21 @@ struct NowPlayingPortraitArtwork: View {
                     isPlaying: isPlaying,
                     motionEnabled: settings.motionCoverEnabled,
                     mvEnabled: settings.mvCoverEnabled,
-                    spatialEnabled: settings.spatialCoverEnabled
+                    spatialEnabled: settings.spatialCoverEnabled,
+                    elementEnabled: settings.elementMotionCoverEnabled
                 )
             }
         }
+        .overlay {
+            // Theme wash: faint, never covers the sharp artwork.
+            (PlayerColorTheme(rawValue: themeRaw) ?? .classicBlue).backdropWash
+                .allowsHitTesting(false)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .playerSkin(PlayerSkin(rawValue: skinRaw) ?? .classic,
+                    isPlaying: isPlaying,
+                    accent: (PlayerColorTheme(rawValue: themeRaw) ?? .classicBlue).accent)
         .scaleEffect(bounceScale)
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowOffset)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isPlaying)

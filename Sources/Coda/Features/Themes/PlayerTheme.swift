@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Player colour themes and skins for 猫乐, designed in-house.
+// The idea of offering switchable player skins / accent themes /
+// alternate app icons is a common music-player feature; every colour,
+// layout and line of code here is original to this project.
+
+import SwiftUI
+
+/// UserDefaults keys for the player-appearance choices. Read through
+/// `@AppStorage` at each call site so the player page, the settings
+/// page and the artwork views all observe the same persisted value
+/// without widening `SettingsManager`.
+enum PlayerAppearanceKeys {
+    static let colorTheme = "settings.playerColorTheme"
+    static let playerSkin = "settings.playerSkin"
+    static let appIcon = "settings.appIconOption"
+}
+
+/// A switchable accent palette for the player page. The theme tints
+/// the player's controls (progress fill, active rows, control tint)
+/// and washes a soft gradient over the artwork backdrop; it never
+/// replaces the artwork-driven background itself, so the flowing
+/// light / blurred artwork styles keep working underneath.
+enum PlayerColorTheme: String, CaseIterable, Identifiable {
+    case classicBlue
+    case coralRed
+    case deepTeal
+    case violet
+    case amberGold
+    case rosePink
+    case monochrome
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classicBlue: String(localized: "猫乐蓝")
+        case .coralRed: String(localized: "珊瑚红")
+        case .deepTeal: String(localized: "深海青")
+        case .violet: String(localized: "紫罗兰")
+        case .amberGold: String(localized: "琥珀金")
+        case .rosePink: String(localized: "玫瑰粉")
+        case .monochrome: String(localized: "曜石白")
+        }
+    }
+
+    /// Primary accent: progress fill, active states, control tint.
+    var accent: Color {
+        switch self {
+        case .classicBlue: Color(red: 0.102, green: 0.431, blue: 0.878) // #1A6EE0, the app-icon blue
+        case .coralRed: Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
+        case .deepTeal: Color(red: 0.055, green: 0.624, blue: 0.541) // #0E9F8A
+        case .violet: Color(red: 0.486, green: 0.361, blue: 1.0) // #7C5CFF
+        case .amberGold: Color(red: 0.910, green: 0.627, blue: 0.125) // #E8A020
+        case .rosePink: Color(red: 0.910, green: 0.365, blue: 0.620) // #E85D9E
+        case .monochrome: Color(red: 0.949, green: 0.949, blue: 0.961) // #F2F2F5
+        }
+    }
+
+    /// Companion colour for gradients and secondary highlights.
+    var secondary: Color {
+        switch self {
+        case .classicBlue: Color(red: 0.302, green: 0.639, blue: 1.0) // #4DA3FF
+        case .coralRed: Color(red: 1.0, green: 0.541, blue: 0.361) // #FF8A5C
+        case .deepTeal: Color(red: 0.220, green: 0.839, blue: 0.769) // #38D6C4
+        case .violet: Color(red: 0.694, green: 0.549, blue: 1.0) // #B18CFF
+        case .amberGold: Color(red: 1.0, green: 0.788, blue: 0.361) // #FFC95C
+        case .rosePink: Color(red: 1.0, green: 0.620, blue: 0.769) // #FF9EC4
+        case .monochrome: Color(red: 0.604, green: 0.604, blue: 0.639) // #9A9AA3
+        }
+    }
+
+    var gradient: LinearGradient {
+        LinearGradient(
+            colors: [accent, secondary],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    /// Soft wash laid over the player backdrop. Kept faint so lyric
+    /// contrast and the artwork background stay dominant.
+    var backdropWash: LinearGradient {
+        LinearGradient(
+            stops: [
+                .init(color: accent.opacity(0.18), location: 0),
+                .init(color: secondary.opacity(0.07), location: 0.45),
+                .init(color: .clear, location: 0.85),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+}
+
+/// Layout variant for the artwork on the player page. Skins only
+/// re-frame the existing artwork view (still image, dynamic cover,
+/// spatial scene or MV loop, whichever is active); they never swap
+/// the cover source, so the cover priority chain is untouched.
+enum PlayerSkin: String, CaseIterable, Identifiable {
+    /// The original large rounded-square cover, unchanged.
+    case classic
+    /// Spinning vinyl disc with the cover as its label and a tonearm.
+    case vinyl
+    /// Cover mounted on a raised card with a theme-tinted border.
+    case card
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic: String(localized: "经典大封面")
+        case .vinyl: String(localized: "唱机黑胶")
+        case .card: String(localized: "卡片")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .classic: String(localized: "大尺寸圆角封面")
+        case .vinyl: String(localized: "播放时唱片旋转，唱臂落下")
+        case .card: String(localized: "封面装裱在主题色卡片里")
+        }
+    }
+}
+
+extension PlayerColorTheme {
+    /// Alternate app-icon asset name for this theme; nil = primary icon
+    /// (猫乐蓝 #1A6EE0). Assets live in the iOS asset catalog as
+    /// `AppIcon<Name>.appiconset`, same glyph, theme-coloured ground.
+    var alternateIconName: String? {
+        switch self {
+        case .classicBlue: nil
+        case .coralRed: "AppIconCoralRed"
+        case .deepTeal: "AppIconDeepTeal"
+        case .violet: "AppIconViolet"
+        case .amberGold: "AppIconAmberGold"
+        case .rosePink: "AppIconRosePink"
+        case .monochrome: "AppIconMonochrome"
+        }
+    }
+}

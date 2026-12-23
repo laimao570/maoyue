@@ -649,7 +649,7 @@ final class PlayerService: ObservableObject {
               context: PlayContext? = nil, startPosition: TimeInterval = 0) {
         guard !tracks.isEmpty else { return }
         let provider = MusicProviderContext.shared.current
-        guard tracks.allSatisfy({ ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
+        guard tracks.allSatisfy({ $0.isLocalSourceTrack || ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
@@ -2161,7 +2161,7 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
-        guard (track.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else {
+        guard track.isLocalSourceTrack || (track.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
@@ -2231,6 +2231,17 @@ final class PlayerService: ObservableObject {
                                 localLease: OfflinePlaybackLease? = nil,
                                 skipsLocalCopies: Bool = false,
                                 resumeAt: TimeInterval = 0) async {
+        // User-owned track (local file / WebDAV): resolve directly,
+        // before cache, custom sources or any platform request.
+        if let localURL = LocalSourceStore.shared.playbackURL(for: track) {
+            _ = await loadResolvedURL(track, url: localURL, durationMS: track.durationMS > 0 ? track.durationMS : nil,
+                                      generation: generation, resumeAt: resumeAt)
+            return
+        }
+        if track.isLocalSourceTrack {
+            handleUnplayable(track, reason: String(localized: "本地文件或服务器歌曲不可用，请检查文件或服务器连接"))
+            return
+        }
         let settings = SettingsManager.shared
         // The first third-party failure reason in this load, for the
         // unplayable toast when nothing can serve the song.
@@ -3064,10 +3075,13 @@ final class PlayerService: ObservableObject {
     private func samplePlaybackReporting(position: TimeInterval, advancing: Bool) {
         kugouReporter.sample(position: position, advancing: advancing)
         cloudHistoryReporter.sample(position: position, advancing: advancing)
+        ListeningHistoryStore.shared.sample(position: position, advancing: advancing)
     }
 
     private func scrobbleStartIfNeeded() {
         guard let track = currentTrack else { return }
+        ListeningHistoryStore.shared.begin(track: track, position: engine.currentPlaybackTime ?? progress)
+        WidgetPublisher.publish(player: self)
         if !isTrial { cloudHistoryReporter.begin(track) }
         kugouReporter.begin(track: track, position: engine.currentPlaybackTime ?? progress)
         guard historySession == nil else { return }
@@ -3077,6 +3091,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func scrobbleIfNeeded(completed: Bool) {
+        ListeningHistoryStore.shared.finish(position: engine.currentPlaybackTime ?? progress, completed: completed)
         cloudHistoryReporter.finish()
         if source.qishuiFeed != nil { qishuiContinuation.record(currentTrack, position: progress) }
         kugouReporter.finish(position: engine.currentPlaybackTime ?? progress, completed: completed)

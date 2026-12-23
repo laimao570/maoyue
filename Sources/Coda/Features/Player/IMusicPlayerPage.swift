@@ -1264,7 +1264,8 @@ struct IMusicPlayerPage: View {
                         isPlaying: player.isPlaying,
                         motionEnabled: settings.motionCoverEnabled,
                         mvEnabled: settings.mvCoverEnabled,
-                        spatialEnabled: settings.spatialCoverEnabled
+                        spatialEnabled: settings.spatialCoverEnabled,
+                        elementEnabled: settings.elementMotionCoverEnabled
                     )
                 }
             }

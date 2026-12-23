@@ -58,11 +58,18 @@ struct PlayerAppearanceSettingsView: View {
                     String(localized: "空间场景封面"),
                     isOn: $settings.spatialCoverEnabled
                 )
+
+                Toggle(
+                    String(localized: "封面元素动态"),
+                    isOn: $settings.elementMotionCoverEnabled
+                )
             } header: {
                 Text("背景与封面", comment: "Player appearance background section")
             } footer: {
-                Text(backgroundFooter + String(localized: " 动态封面会按歌名、歌手与专辑名匹配 Apple Music 的动态封面，在播放页与锁屏（iOS 26）全屏播放；没有动态封面时依次用空间场景、MV 高光循环，倾斜手机时主体与背景轻轻错开。"))
+                Text(backgroundFooter + String(localized: " 优先级：真动态封面 > 封面元素动态（火焰摇曳、海浪涌动、云飘、光斑闪、眼睛眨动，其余画面清晰不动）> 空间场景（清晰封面+边缘模糊）> MV 高光循环 > 静态封面。真动态封面按歌名、歌手与专辑名匹配 Apple Music，在播放页与锁屏（iOS 26）全屏播放。"))
             }
+
+            ThemeSettingsSection()
 
             Section {
                 Picker(

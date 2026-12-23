@@ -121,7 +121,7 @@ final class MusicAccountManager: ObservableObject {
         var errorDescription: String? {
             switch self {
             case .empty: return "没有可导出的登录数据，请先登录账号。"
-            case .invalid: return "剪贴板中没有有效的 tin一下 登录数据，或数据版本不受支持。"
+            case .invalid: return "剪贴板中没有有效的 猫乐 登录数据，或数据版本不受支持。"
             }
         }
     }

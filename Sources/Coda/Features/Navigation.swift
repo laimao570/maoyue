@@ -131,6 +131,9 @@ enum Destination: Hashable {
     case podcastCategory(PodcastCategory)
     case podcastProgram(PodcastProgram)
     case songRecognition
+    case listeningReport
+    case localSources
+    case coverFlow
 }
 
 extension Destination {
@@ -267,6 +270,12 @@ struct DestinationsModifier: ViewModifier {
             PodcastCategoryView(category: category)
         case .podcastProgram(let program):
             PodcastProgramDetailView(program: program)
+        case .listeningReport:
+            ListeningReportView()
+        case .localSources:
+            LocalSourcesView()
+        case .coverFlow:
+            CoverFlowView()
         case .songRecognition:
             #if os(iOS)
             SongRecognitionView()

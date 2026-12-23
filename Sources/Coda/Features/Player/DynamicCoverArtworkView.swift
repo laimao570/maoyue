@@ -2,8 +2,9 @@
 import SwiftUI
 
 /// Resolves what stands in for the still cover, in priority order:
-/// real motion artwork, spatial scene, MV highlight loop, then nothing
-/// (still cover).
+/// real motion artwork > element motion (flame/water/cloud/glow/eyes
+/// move, everything else sharp and still) > spatial scene (sharp cover,
+/// blurred edges) > MV highlight loop > still cover.
 @MainActor
 final class DynamicCoverModel: ObservableObject {
     enum Content {
@@ -12,6 +13,9 @@ final class DynamicCoverModel: ObservableObject {
     }
 
     @Published private(set) var content: Content?
+    /// Key the current content belongs to; the view renders nothing
+    /// when it doesn't match the playing track (no stale cover flash).
+    @Published private(set) var contentKey: String?
     private var albumKey: String?
     /// Whether the motion-artwork lookup already finished for `albumKey`,
     /// so re-runs (cover arriving late) don't search again — but a spatial
@@ -21,13 +25,15 @@ final class DynamicCoverModel: ObservableObject {
     /// Identity for the dynamic layer. Falls back to artist/title/track id
     /// when the album or artist name is missing (singles, some platforms):
     /// a nil album key must not skip spatial/MV entirely.
-    static func coverKey(_ track: Track) -> String { MotionCoverStore.coverKey(track) }
+    static func coverKey(_ track: Track) -> String { MotionCoverStore.artworkKey(track) }
 
     func load(track: Track?, cover: UIImage?,
-              motionEnabled: Bool, mvEnabled: Bool, spatialEnabled: Bool) async {
+              motionEnabled: Bool, mvEnabled: Bool, spatialEnabled: Bool,
+              elementEnabled: Bool = true) async {
         guard let track else {
             albumKey = nil
             content = nil
+            contentKey = nil
             motionResolved = false
             return
         }
@@ -35,14 +41,16 @@ final class DynamicCoverModel: ObservableObject {
         if key != albumKey {
             albumKey = key
             content = nil
+            contentKey = nil
             motionResolved = false
         }
         if motionEnabled, let cached = MotionCoverStore.shared.cached(for: track) {
             motionResolved = true
             content = .motion(cached)
+            contentKey = key
             return
         }
-        if content != nil, motionResolved || !motionEnabled { return }
+        if case .motion = content, motionResolved || !motionEnabled { return }
 
         // Show the spatial scene right away instead of leaving the still
         // cover up for the whole motion-artwork network lookup; if real
@@ -52,7 +60,20 @@ final class DynamicCoverModel: ObservableObject {
             // per album, neither side redoes or cancels the other's.
             if let layers = await SpatialCoverEngine.layers(forKey: key, cover: cover) {
                 guard !Task.isCancelled, albumKey == key else { return }
-                if content == nil { content = .spatial(layers) }
+                if content == nil { content = .spatial(layers); contentKey = key }
+            }
+        }
+
+        // Element motion outranks the spatial scene: render (or reuse)
+        // the local loop and swap it in over the spatial placeholder.
+        if elementEnabled, let cover {
+            if let videos = await ElementMotionEngine.loopVideos(for: track, cover: cover),
+               let square = videos.square {
+                guard !Task.isCancelled, albumKey == key else { return }
+                content = .motion(square)
+                contentKey = key
+                // Still let a real motion cover upgrade it below.
+                if !motionEnabled || motionResolved { return }
             }
         }
 
@@ -64,6 +85,7 @@ final class DynamicCoverModel: ObservableObject {
             motionResolved = true
             if let url {
                 content = .motion(url)
+                contentKey = key
                 return
             }
         }
@@ -73,6 +95,7 @@ final class DynamicCoverModel: ObservableObject {
             if let cached = MVCoverStore.shared.cached(for: track) {
                 guard albumKey == key else { return }
                 content = .motion(cached)
+                contentKey = key
                 return
             }
             if !motionEnabled, !spatialEnabled {
@@ -81,6 +104,7 @@ final class DynamicCoverModel: ObservableObject {
             if let url = await MVCoverStore.shared.video(for: track) {
                 guard !Task.isCancelled, albumKey == key else { return }
                 content = .motion(url)
+                contentKey = key
                 return
             }
         }
@@ -96,13 +120,14 @@ struct DynamicCoverArtworkView: View {
     let motionEnabled: Bool
     let mvEnabled: Bool
     let spatialEnabled: Bool
+    var elementEnabled: Bool = true
 
     @StateObject private var model = DynamicCoverModel()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
-            if !reduceMotion {
+            if !reduceMotion, model.contentKey == track.map({ DynamicCoverModel.coverKey($0) }) {
                 switch model.content {
                 case .motion(let url):
                     LoopingVideo(url: url, playing: isPlaying, onReady: {})
@@ -119,7 +144,8 @@ struct DynamicCoverArtworkView: View {
             await model.load(track: track, cover: cover,
                              motionEnabled: motionEnabled,
                              mvEnabled: mvEnabled,
-                             spatialEnabled: spatialEnabled)
+                             spatialEnabled: spatialEnabled,
+                             elementEnabled: elementEnabled)
         }
     }
 
@@ -127,7 +153,7 @@ struct DynamicCoverArtworkView: View {
         // Cover presence, not object identity: a re-decoded cover image for
         // the same song must not cancel and restart the whole load.
         let album = track.map { DynamicCoverModel.coverKey($0) } ?? ""
-        return "\(album)|\(cover != nil)|\(motionEnabled)|\(mvEnabled)|\(spatialEnabled)"
+        return "\(album)|\(cover != nil)|\(motionEnabled)|\(mvEnabled)|\(spatialEnabled)|\(elementEnabled)"
     }
 }
 #endif

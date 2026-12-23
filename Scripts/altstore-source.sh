@@ -52,7 +52,7 @@ MIN_OS="$(setting IPHONEOS_DEPLOYMENT_TARGET)"
 REPO="${GITHUB_REPOSITORY:-$REPO}"
 RELEASE_BASE="https://github.com/$REPO/releases/download/v$VERSION"
 ICON_URL="https://raw.githubusercontent.com/$REPO/main/docs/assets/icon.png"
-TINT="#1A6EE0" # tin一下 brand blue (app icon background)
+TINT="#1A6EE0" # 猫乐 brand blue (app icon background)
 SIZE="$(wc -c < "$IPA" | tr -d '[:space:]')"
 DATE="$(date -u +%Y-%m-%d)"
 
@@ -84,7 +84,7 @@ cat <<JSON
 {
   "name": "$APP_NAME",
   "subtitle": "多平台原生音乐客户端 · Native music client",
-  "description": "$APP_NAME 是基于 Heartbeat 修改的原生音乐客户端，支持网易云音乐、QQ 音乐、酷狗音乐、汽水音乐与波点音乐，各平台能力不同，并支持真动态封面与锁屏动态封面。iOS IPA 未签名，需通过适用的侧载签名工具安装。\n\nA native music client based on Heartbeat, for NetEase Cloud Music, QQ Music, KuGou, Qishui and Bodian. Service capabilities vary. The iOS IPA requires signing before installation.",
+  "description": "$APP_NAME 是基于 Heartbeat 二次开发的原生音乐客户端，支持网易云音乐、QQ 音乐、酷狗音乐、汽水音乐与波点音乐，各平台能力不同，并支持真动态封面与锁屏动态封面。iOS IPA 未签名，需通过适用的侧载签名工具安装。\n\nA native music client based on Heartbeat, for NetEase Cloud Music, QQ Music, KuGou, Qishui and Bodian. Service capabilities vary. The iOS IPA requires signing before installation.",
   "iconURL": "$ICON_URL",
   "website": "https://github.com/$REPO",
   "tintColor": "$TINT",

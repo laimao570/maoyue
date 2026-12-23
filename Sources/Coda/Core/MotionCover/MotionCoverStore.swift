@@ -7,7 +7,7 @@ import os
 final class MotionCoverStore {
     static let shared = MotionCoverStore()
 
-    private static let log = Logger(subsystem: "com.tinyixia.app", category: "motion-cover")
+    private static let log = Logger(subsystem: "com.maoyue.app", category: "motion-cover")
 
     struct Entry: Codable, Equatable {
         /// File name of the video; nil when the album has no motion artwork
@@ -51,6 +51,15 @@ final class MotionCoverStore {
         let artist = MotionCoverMatcher.normalized(track.artists.first?.name ?? "")
         let title = MotionCoverMatcher.normalized(track.name)
         return "track|\(artist)|\(title)|\(track.id)"
+    }
+
+    /// Per-track artwork identity: album key alone made same-album tracks
+    /// share element/spatial renders and made Now Playing treat a track
+    /// switch as the same song, leaving the previous cover mounted.
+    /// Includes track/album ids and the cover URL so different covers
+    /// never collide in cache.
+    nonisolated static func artworkKey(_ track: Track) -> String {
+        "\(coverKey(track))|track:\(track.id)|album:\(track.album.id)|pic:\(track.album.picUrl ?? "")"
     }
 
     /// One key for every song of an album; nil when the album is unknown.

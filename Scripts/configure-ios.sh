@@ -95,7 +95,7 @@ fi
 
 if [ "$CARPLAY" -eq 1 ]; then
   cat <<'EOF'
-✅ Configured tin一下 with CarPlay ENABLED.
+✅ Configured 猫乐 with CarPlay ENABLED.
 
 Signing this build needs the CarPlay (Audio) capability on your App ID:
   1. Enable CarPlay (Audio) for the App ID at
@@ -108,5 +108,5 @@ Signing this build needs the CarPlay (Audio) capability on your App ID:
 Run `make configure` to switch back to a CarPlay-free build.
 EOF
 else
-  echo "✅ Configured tin一下 (default: CarPlay disabled)."
+  echo "✅ Configured 猫乐 (default: CarPlay disabled)."
 fi

@@ -40,7 +40,7 @@ struct MVCoverQQCredentials: Sendable {
 /// MV id, otherwise a strictly matched QQ Music MV. The download is a
 /// temporary file the caller deletes after rendering; nil on any failure.
 struct MVCoverSource: Sendable {
-    private static let log = Logger(subsystem: "com.tinyixia.app", category: "mv-cover")
+    private static let log = Logger(subsystem: "com.maoyue.app", category: "mv-cover")
 
     /// Hard cap on the source download; a 720p MV is normally well under it.
     static let maximumDownloadBytes: Int64 = 80 * 1024 * 1024

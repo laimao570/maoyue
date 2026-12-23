@@ -8,7 +8,7 @@ import os
 /// to 720x960, with the head cross-faded over the tail so the loop point
 /// has no visible cut. H.264 MP4, a few megabytes.
 enum MVCoverRenderer {
-    private static let log = Logger(subsystem: "com.tinyixia.app", category: "mv-cover")
+    private static let log = Logger(subsystem: "com.maoyue.app", category: "mv-cover")
 
     private static let renderSize = CGSize(width: 720, height: 960)
     private static let framesPerSecond: Int32 = 30
@@ -287,7 +287,7 @@ enum MVCoverRenderer {
         }
         writer.startSession(atSourceTime: .zero)
 
-        let queue = DispatchQueue(label: "com.tinyixia.mv-cover-render")
+        let queue = DispatchQueue(label: "com.maoyue.mv-cover-render")
         var finished = false
         var appendFailed = false
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

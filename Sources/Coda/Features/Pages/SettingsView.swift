@@ -23,6 +23,9 @@ struct SettingsView: View {
     private enum SettingsPage: Hashable {
         case licenses
         case storage
+        case listeningReport
+        case localSources
+        case coverFlow
         #if os(iOS)
         case playbackAudio
         case playerAppearance
@@ -143,6 +146,40 @@ struct SettingsView: View {
                 }
                 #endif
 
+                Section {
+                    NavigationLink(value: SettingsPage.listeningReport) {
+                        Label("听歌报告", systemImage: "chart.bar.xaxis")
+                    }
+                    .pageFormNavigationRow()
+                    NavigationLink(value: SettingsPage.localSources) {
+                        Label("本地与服务器", systemImage: "externaldrive")
+                    }
+                    .pageFormNavigationRow()
+                    NavigationLink(value: SettingsPage.coverFlow) {
+                        Label("Cover Flow", systemImage: "rectangle.stack")
+                    }
+                    .pageFormNavigationRow()
+                    #if os(iOS)
+                    LabeledContent {
+                        Text(WidgetPublisher.isAvailable ? "可用" : "当前签名下不可用")
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        Label("桌面与锁屏小组件", systemImage: "rectangle.on.rectangle")
+                    }
+                    Text("长按桌面或锁屏添加「猫乐正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                    Text("一键更新：设置 › 关于 › 检查更新。装有巨魔时自动安装新版；否则下载 IPA 后导入签名工具。")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                    #endif
+                    Text("iCloud 播放接力：在下方 iCloud 区开启同步并在各设备选同一个 iCloud Drive 文件夹，即可在设备间接续播放（需登录网易云）。")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("猫乐")
+                }
+
                 Section("存储空间") {
                     SongCacheControls(automaticLimitMB: automaticCacheLimitMB)
 
@@ -199,6 +236,12 @@ struct SettingsView: View {
             switch page {
             case .licenses:
                 OpenSourceLicensesView()
+            case .listeningReport:
+                ListeningReportView()
+            case .localSources:
+                LocalSourcesView()
+            case .coverFlow:
+                CoverFlowView()
             case .storage:
                 // On iPhone the sheet's openDestination closes settings first.
                 StorageSpaceDetailView(model: storageModel, pendingDeletion: $pendingStorageDeletion) {

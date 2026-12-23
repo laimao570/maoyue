@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// 猫乐小组件：主屏（封面 + 歌名 + 当前歌词）与锁屏（歌词 / 封面）。
+// 数据来自 App Group 共享快照；未签名 IPA 重签后 App Group 可能被
+// 替换或剥离（见 WidgetSharedStore），此时显示占位而不是旧数据。
+
+import SwiftUI
+import WidgetKit
+
+struct MaoyueWidgetEntry: TimelineEntry {
+    let date: Date
+    let snapshot: WidgetNowPlayingSnapshot
+    let artworkData: Data?
+}
+
+struct MaoyueWidgetProvider: TimelineProvider {
+    func placeholder(in context: Context) -> MaoyueWidgetEntry {
+        MaoyueWidgetEntry(date: Date(), snapshot: .placeholder, artworkData: nil)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (MaoyueWidgetEntry) -> Void) {
+        completion(currentEntry(at: Date()))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<MaoyueWidgetEntry>) -> Void) {
+        let now = Date()
+        let base = currentEntry(at: now)
+        var entries = [base]
+        // Advance through pre-scheduled lyric lines without app writes.
+        if base.snapshot.isPlaying, !base.snapshot.isStale(at: now) {
+            for upcoming in base.snapshot.upcomingLyrics where upcoming.date > now {
+                var snapshot = base.snapshot
+                snapshot.lyricLine = upcoming.text
+                snapshot.nextLyricLine = upcoming.nextText
+                snapshot.progress += upcoming.date.timeIntervalSince(base.snapshot.updatedAt)
+                snapshot.updatedAt = upcoming.date
+                entries.append(MaoyueWidgetEntry(
+                    date: upcoming.date, snapshot: snapshot,
+                    artworkData: base.artworkData))
+            }
+        }
+        let refresh = entries.last.map { $0.date.addingTimeInterval(60) }
+            ?? now.addingTimeInterval(15 * 60)
+        completion(Timeline(entries: entries, policy: .after(refresh)))
+    }
+
+    private func currentEntry(at date: Date) -> MaoyueWidgetEntry {
+        guard let read = WidgetSharedStore.read() else {
+            return MaoyueWidgetEntry(date: date, snapshot: .placeholder, artworkData: nil)
+        }
+        var snapshot = read.snapshot
+        if snapshot.isStale(at: date) {
+            snapshot.isPlaying = false
+        }
+        return MaoyueWidgetEntry(date: date, snapshot: snapshot, artworkData: read.artworkData)
+    }
+}
+
+struct MaoyueWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: MaoyueWidgetEntry
+
+    private var snapshot: WidgetNowPlayingSnapshot { entry.snapshot }
+    private var artwork: UIImage? {
+        entry.artworkData.flatMap(UIImage.init(data:))
+    }
+
+    var body: some View {
+        Group {
+            switch family {
+            case .accessoryRectangular:
+                lockScreenLyrics
+            case .accessoryCircular:
+                lockScreenCover
+            case .accessoryInline:
+                Text(inlineText)
+            case .systemMedium:
+                homeMedium
+            default:
+                homeSmall
+            }
+        }
+        .modifier(WidgetBackground(family: family, artwork: artwork))
+    }
+
+    private var inlineText: String {
+        guard snapshot.hasTrack else { return "猫乐" }
+        return snapshot.lyricLine ?? "\(snapshot.title ?? "") · \(snapshot.artist ?? "")"
+    }
+
+    private var lockScreenLyrics: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: snapshot.isPlaying ? "music.note" : "pause.fill")
+                    .font(.caption2)
+                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                    .font(.caption.bold())
+                    .lineLimit(1)
+            }
+            Text(snapshot.hasTrack
+                 ? (snapshot.lyricLine ?? snapshot.artist ?? "")
+                 : "播放歌曲后这里显示歌词")
+                .font(.caption)
+                .lineLimit(2)
+            if let next = snapshot.nextLyricLine, snapshot.hasTrack {
+                Text(next)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var lockScreenCover: some View {
+        ZStack {
+            if let artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: "music.note")
+                    .font(.title3)
+            }
+            if snapshot.duration > 0 {
+                Circle()
+                    .trim(from: 0, to: min(max(progressFraction, 0), 1))
+                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .padding(1)
+            }
+        }
+        .clipShape(Circle())
+    }
+
+    private var progressFraction: Double {
+        guard snapshot.duration > 0 else { return 0 }
+        let elapsed = snapshot.isPlaying
+            ? snapshot.progress + entry.date.timeIntervalSince(snapshot.updatedAt)
+            : snapshot.progress
+        return elapsed / snapshot.duration
+    }
+
+    private var homeSmall: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            coverImage(size: 52)
+            Spacer(minLength: 0)
+            Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Text(snapshot.hasTrack
+                 ? (snapshot.lyricLine ?? snapshot.artist ?? "")
+                 : "点按打开，播放后显示歌词")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var homeMedium: some View {
+        HStack(spacing: 14) {
+            coverImage(size: 104)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(snapshot.artist ?? "")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                Text(snapshot.hasTrack
+                     ? (snapshot.lyricLine ?? "")
+                     : "播放歌曲后这里同步歌词")
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                if let next = snapshot.nextLyricLine, snapshot.hasTrack {
+                    Text(next)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if snapshot.duration > 0 {
+                    ProgressView(value: min(max(progressFraction, 0), 1))
+                        .tint(.white)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func coverImage(size: CGFloat) -> some View {
+        if let artwork {
+            Image(uiImage: artwork)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        } else {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.white.opacity(0.22))
+                .frame(width: size, height: size)
+                .overlay {
+                    Image(systemName: "music.note")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                }
+        }
+    }
+}
+
+struct MaoyueNowPlayingWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: WidgetSharedStore.widgetKind,
+                            provider: MaoyueWidgetProvider()) { entry in
+            MaoyueWidgetView(entry: entry)
+        }
+        .configurationDisplayName("猫乐正在播放")
+        .description("封面、歌名与当前歌词，主屏和锁屏都能放。")
+        .supportedFamilies([
+            .systemSmall, .systemMedium,
+            .accessoryRectangular, .accessoryCircular, .accessoryInline,
+        ])
+    }
+}
+
+@main
+struct MaoyueWidgetsBundle: WidgetBundle {
+    var body: some Widget {
+        MaoyueNowPlayingWidget()
+    }
+}
+
+
+/// `containerBackground` is iOS 17+; on iOS 16 fall back to a plain
+/// background so the extension still loads there.
+private struct WidgetBackground: ViewModifier {
+    let family: WidgetFamily
+    let artwork: UIImage?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOSApplicationExtension 17.0, *) {
+            content.containerBackground(for: .widget) { background }
+        } else {
+            content.background { background }
+        }
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        if family == .systemSmall || family == .systemMedium {
+            ZStack {
+                Color(red: 0.102, green: 0.431, blue: 0.878)
+                if let artwork {
+                    Image(uiImage: artwork)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .blur(radius: 24)
+                        .overlay(Color.black.opacity(0.35))
+                }
+            }
+        } else {
+            Color.clear
+        }
+    }
+}

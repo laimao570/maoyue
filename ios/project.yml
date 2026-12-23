@@ -34,6 +34,8 @@ targets:
     dependencies:
       - package: Coda
         product: CodaCore
+      - target: MaoyueWidgets
+        embed: true
     settings:
       base:
         # CODE_SIGN_ENTITLEMENTS is deliberately NOT set here. Target-level build
@@ -46,6 +48,25 @@ targets:
           DEVELOPMENT_TEAM: "" # own team via .env.local / build params, not upstream's
         Release:
           DEVELOPMENT_TEAM: ""
+  MaoyueWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MaoyueWidgets/MaoyueWidgets.swift
+      - path: ../Sources/Coda/Features/Widgets/WidgetSharedStore.swift
+    settings:
+      base:
+        PRODUCT_NAME: MaoyueWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODA_BUNDLE_IDENTIFIER).widgets
+        INFOPLIST_FILE: MaoyueWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MaoyueWidgets/MaoyueWidgets.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 猫乐
+        MARKETING_VERSION: $(MARKETING_VERSION)
+        CURRENT_PROJECT_VERSION: $(CURRENT_PROJECT_VERSION)
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+
   HeartbeatCoreTests:
     type: bundle.unit-test
     platform: iOS
@@ -54,6 +75,8 @@ targets:
     dependencies:
       - package: Coda
         product: CodaCore
+      - target: MaoyueWidgets
+        embed: true
     settings:
       base:
         PRODUCT_NAME: $(TARGET_NAME)
@@ -83,6 +106,25 @@ schemes:
         - HeartbeatUITests
     archive:
       config: Release
+  MaoyueWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MaoyueWidgets/MaoyueWidgets.swift
+      - path: ../Sources/Coda/Features/Widgets/WidgetSharedStore.swift
+    settings:
+      base:
+        PRODUCT_NAME: MaoyueWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODA_BUNDLE_IDENTIFIER).widgets
+        INFOPLIST_FILE: MaoyueWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MaoyueWidgets/MaoyueWidgets.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 猫乐
+        MARKETING_VERSION: $(MARKETING_VERSION)
+        CURRENT_PROJECT_VERSION: $(CURRENT_PROJECT_VERSION)
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+
   HeartbeatCoreTests:
     build:
       targets:

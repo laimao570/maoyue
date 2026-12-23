@@ -1,4 +1,4 @@
-# tin一下 发布准备
+# 猫乐 发布准备
 
 发布前在 [CHANGELOG.md](../../CHANGELOG.md) 写好对应版本的段落（`## <版本号> - <日期>`），否则发布流水线会在提取发行说明时停止。Mac 版本号在 `Scripts/build-app.sh` 中设置，打标签时以标签版本为准。
 
@@ -10,8 +10,8 @@
 
 私钥、证书及密码不能提交到源码。iOS 始终发布未签名 IPA，由用户通过 AltStore / SideStore 自签安装。
 
-本地 Mac 打包不提供 `CODA_SPARKLE_PUBLIC_ED_KEY` 时不会生成 Sparkle 更新源或公钥配置，也不会启动更新器。提供自己的公钥后才可启用；自动检查仍由用户设置控制。iOS 更新检查和 AltStore 源使用 tin一下 仓库（laimao570/tin-yixia），仓库或 Release 尚不存在时提示暂无已发布版本。Homebrew 发布已移除。
+本地 Mac 打包不提供 `CODA_SPARKLE_PUBLIC_ED_KEY` 时不会生成 Sparkle 更新源或公钥配置，也不会启动更新器。提供自己的公钥后才可启用；自动检查仍由用户设置控制。iOS 更新检查和 AltStore 源使用 猫乐 仓库（laimao570/maoyue），仓库或 Release 尚不存在时提示暂无已发布版本。Homebrew 发布已移除。
 
-正式版标识是 `com.tinyixia.app`；开发标识为 `com.tinyixia.app.dev`。版本号由 `v*` 标签派生，构建号由版本号派生（1.0.0 为 build 1，公式见 `.github/workflows/release.yml`），不再使用提交数。发布资产名使用 ASCII 前缀：`tin-yixia-<版本>-unsigned.ipa` 与 `tin-yixia-<版本>.zip`（Mac 包内为 `tin一下.app`），Release 标题为「tin一下 <版本>」。本机开发证书不能代替 Mac 公开分发的 Developer ID 签名与公证。iOS 流水线输出未签名 IPA，安装需适用的签名渠道；本次没有上架 App Store 或 TestFlight。
+正式版标识是 `com.maoyue.app`；开发标识为 `com.maoyue.app.dev`。版本号由 `v*` 标签派生，构建号由版本号派生（1.0.0 为 build 1，公式见 `.github/workflows/release.yml`），不再使用提交数。发布资产名使用 ASCII 前缀：`maoyue-<版本>-unsigned.ipa` 与 `maoyue-<版本>.zip`（Mac 包内为 `猫乐.app`），Release 标题为「猫乐 <版本>」。本机开发证书不能代替 Mac 公开分发的 Developer ID 签名与公证。iOS 流水线输出未签名 IPA，安装需适用的签名渠道；本次没有上架 App Store 或 TestFlight。
 
 发布前核对实际功能、截图、隐私说明、音乐服务与内容授权，许可证说明见 [ThirdPartyNotices/README.md](../../ThirdPartyNotices/README.md)。保留上游版权及所有第三方许可。安装包位于 dist，不提交源码仓库。

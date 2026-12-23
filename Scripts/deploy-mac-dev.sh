@@ -74,7 +74,7 @@ def normalize_linkedit(data):
         slice_at(0)
     return bytes(data)
 
-with tempfile.TemporaryDirectory(prefix='.tin-yixia-dev-', dir='/Applications') as temporary:
+with tempfile.TemporaryDirectory(prefix='.maoyue-dev-', dir='/Applications') as temporary:
     staged = temporary + '/' + dev_name + '.app'
     backup = temporary + '/previous.app'
     shutil.copytree(source, staged, symlinks=True)

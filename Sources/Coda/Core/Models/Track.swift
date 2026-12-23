@@ -9,6 +9,30 @@ struct ArtistRef: Codable, Hashable, Identifiable {
         self.name = name
     }
 
+    /// A user-owned track (imported file / WebDAV server). It has no
+    /// platform song; `LocalSourceStore` resolves its playback URL by id
+    /// before any platform request. Ids are stable and negative.
+    init(localID: Int, name: String, artists: [ArtistRef], album: AlbumRef, durationMS: Int) {
+        id = localID
+        self.name = name
+        platformSong = nil
+        self.artists = artists
+        self.album = album
+        self.durationMS = durationMS
+        alias = []
+        transNames = []
+        fee = 0
+        mvID = 0
+        trackNo = 0
+        disc = nil
+        noCopyright = false
+        isCloud = false
+        embeddedPrivilege = nil
+    }
+
+    /// Imported-file / WebDAV track: no platform, negative stable id.
+    var isLocalSourceTrack: Bool { platformSong == nil && id < 0 }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(Int.self, forKey: .id)) ?? 0

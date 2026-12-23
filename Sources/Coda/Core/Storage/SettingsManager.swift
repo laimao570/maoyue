@@ -213,6 +213,8 @@ final class SettingsManager: ObservableObject {
         static let spatialCover = "settings.spatialCoverEnabled"
         /// Whether an MV highlight loop stands in when there is no motion artwork.
         static let mvCover = "settings.mvCoverEnabled"
+        /// Whether cover elements (flame/water/cloud/glow/eyes) animate locally.
+        static let elementMotionCover = "settings.elementMotionCoverEnabled"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
     }
@@ -266,6 +268,13 @@ final class SettingsManager: ObservableObject {
     /// priority. On by default.
     @Published var mvCoverEnabled: Bool {
         didSet { UserDefaults.standard.set(mvCoverEnabled, forKey: Keys.mvCover) }
+    }
+
+    /// Element motion: flames flicker, water swells, clouds drift,
+    /// eyes blink — locally rendered, everything else sharp and still.
+    /// Sits between real motion artwork and the spatial scene.
+    @Published var elementMotionCoverEnabled: Bool {
+        didSet { UserDefaults.standard.set(elementMotionCoverEnabled, forKey: Keys.elementMotionCover) }
     }
 
     /// When the player page keeps the screen awake.
@@ -511,6 +520,7 @@ final class SettingsManager: ObservableObject {
         motionCoverEnabled = defaults.object(forKey: Keys.motionCover) as? Bool ?? true
         spatialCoverEnabled = defaults.object(forKey: Keys.spatialCover) as? Bool ?? true
         mvCoverEnabled = defaults.object(forKey: Keys.mvCover) as? Bool ?? true
+        elementMotionCoverEnabled = defaults.object(forKey: Keys.elementMotionCover) as? Bool ?? true
         playerScreenAwakeMode = defaults.string(forKey: Keys.playerScreenAwakeMode).flatMap(PlayerScreenAwakeMode.init(rawValue:)) ?? .lyrics
         volumeControlMode = defaults.string(forKey: Keys.volumeControlMode).flatMap(PlaybackVolumeControlMode.init(rawValue:)) ?? .system
         alwaysHighestAudioQuality = defaults.bool(forKey: Keys.highestQuality)
