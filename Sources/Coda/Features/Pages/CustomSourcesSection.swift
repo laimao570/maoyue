@@ -12,14 +12,81 @@ final class CustomSourcesPresentation: ObservableObject {
     @Published var importError: String?
     @Published var pendingDeletion: CustomSource?
 
-    func importFile(_ url: URL) {
+    func importFile(_ url: URL) { importFiles([url]) }
+
+    /// Imports every picked file; one bad file never blocks the rest, and
+    /// failures are reported per file in plain Chinese instead of silently.
+    func importFiles(_ urls: [URL]) {
+        guard !isImporting, !urls.isEmpty else { return }
+        isImporting = true
+        Task { @MainActor in
+            defer { isImporting = false }
+            var imported: [String] = []
+            var failures: [String] = []
+            for url in urls {
+                do {
+                    let data = try await Self.readPickedFile(url)
+                    let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
+                    if case .failed(let message) = CustomSourceStore.shared.statuses[source.id] {
+                        failures.append("「\(source.name)」已导入但加载失败：\(message)")
+                    } else {
+                        imported.append(source.name)
+                    }
+                } catch {
+                    failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
+                }
+            }
+            if !imported.isEmpty {
+                ToastCenter.shared.show(imported.count == 1
+                    ? String(localized: "已导入「\(imported[0])」")
+                    : String(localized: "已导入 \(imported.count) 个音源"))
+            }
+            if !failures.isEmpty {
+                importError = failures.joined(separator: "\n")
+            }
+        }
+    }
+
+    /// Reads a picked file through the security scope, downloading it first
+    /// when it is still an iCloud placeholder (a plain `Data(contentsOf:)`
+    /// on an undownloaded placeholder throws or reads nothing, which looked
+    /// like "local files cannot be imported").
+    private nonisolated static func readPickedFile(_ url: URL) async throws -> Data {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            run { try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent) }
-        } catch {
-            importError = error.localizedDescription
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw NSError(domain: "maoyue.custom-source", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: String(localized: "是文件夹，请选择里面的 .js 音源文件")])
+        }
+        if let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+           values.isUbiquitousItem == true,
+           values.ubiquitousItemDownloadingStatus != .current {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            for _ in 0..<100 {
+                let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+                    .ubiquitousItemDownloadingStatus
+                if status == .current { break }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            var coordinationError: NSError?
+            coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
+                do {
+                    continuation.resume(returning: try Data(contentsOf: readURL))
+                } catch {
+                    continuation.resume(throwing: NSError(
+                        domain: "maoyue.custom-source", code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试（\(error.localizedDescription)）")]))
+                }
+            }
+            if let coordinationError {
+                continuation.resume(throwing: NSError(
+                    domain: "maoyue.custom-source", code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试（\(coordinationError.localizedDescription)）")]))
+            }
         }
     }
 
@@ -404,13 +471,27 @@ private struct SourceRowFrames: PreferenceKey {
 struct CustomSourcesPresenter: ViewModifier {
     @ObservedObject var presentation: CustomSourcesPresentation
 
+    /// LX scripts arrive as `.js`, but chat apps and browsers often rename
+    /// them (`.js.txt`, no extension, dynamic UTIs that show grayed out).
+    /// Accept every text/data flavour plus the script extensions explicitly
+    /// so the picker never grays a real script out; content is validated
+    /// after reading, with a clear message when it is not a script.
+    private static let scriptContentTypes: [UTType] = {
+        var types: [UTType] = [.javaScript, .sourceCode, .plainText, .text, .json, .data, .item]
+        for ext in ["js", "mjs", "cjs", "txt"] {
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
+        return types
+    }()
+
     func body(content: Content) -> some View {
         content
             .fileImporter(isPresented: $presentation.showsFileImporter,
-                          allowedContentTypes: [.javaScript, .plainText, .text, .data]) { result in
+                          allowedContentTypes: Self.scriptContentTypes,
+                          allowsMultipleSelection: true) { result in
                 switch result {
-                case .success(let url):
-                    presentation.importFile(url)
+                case .success(let urls):
+                    presentation.importFiles(urls)
                 case .failure(let error):
                     if (error as NSError).code != NSUserCancelledError { presentation.importError = error.localizedDescription }
                 }

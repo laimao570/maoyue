@@ -44,7 +44,7 @@ final class CustomSourceStore: ObservableObject {
             switch self {
             case .empty: return String(localized: "文件为空")
             case .tooLarge: return String(localized: "脚本超过 5 MB")
-            case .notScript: return String(localized: "不是有效的音源脚本")
+            case .notScript: return String(localized: "不是落雪音源脚本（没找到 lx 接口），请确认选的是 .js 音源文件")
             case .invalidURL: return String(localized: "请输入 http 或 https 链接")
             case .download(let status): return String(localized: "下载失败（HTTP \(status)）")
             }
@@ -80,7 +80,7 @@ final class CustomSourceStore: ObservableObject {
     func importScript(_ data: Data, fileName: String, sourceURL: String? = nil) async throws -> CustomSource {
         guard !data.isEmpty else { throw ImportError.empty }
         guard data.count <= Self.maximumScriptSize else { throw ImportError.tooLarge }
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+        guard let text = Self.decodeScript(data) else {
             throw ImportError.notScript
         }
         let source = try upsert(script: text, fallbackName: (fileName as NSString).deletingPathExtension, sourceURL: sourceURL)
@@ -88,12 +88,34 @@ final class CustomSourceStore: ObservableObject {
         return source
     }
 
+    /// Decodes a script file. Scripts saved on Windows or passed through
+    /// chat apps arrive as UTF-8 with BOM, UTF-16, or GBK/GB18030; the old
+    /// UTF-8/UTF-16-only decode rejected GBK scripts as "not a script".
+    nonisolated static func decodeScript(_ data: Data) -> String? {
+        let bytes = [UInt8](data.prefix(3))
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return String(data: data.dropFirst(3), encoding: .utf8)
+        }
+        if bytes.starts(with: [0xFF, 0xFE]) || bytes.starts(with: [0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf16)
+        }
+        if let text = String(data: data, encoding: .utf8) { return text }
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        if let text = String(data: data, encoding: gb18030) { return text }
+        return String(data: data, encoding: .utf16)
+    }
+
     /// Adds or replaces (by name) a source without loading it.
     @discardableResult
-    private func upsert(script text: String, fallbackName: String, sourceURL: String?, isEnabled: Bool? = nil) throws -> CustomSource {
-        guard !text.isEmpty else { throw ImportError.empty }
+    private func upsert(script rawText: String, fallbackName: String, sourceURL: String?, isEnabled: Bool? = nil) throws -> CustomSource {
+        // A leading BOM breaks the header-comment check and the JS parser.
+        let text = rawText.hasPrefix("\u{FEFF}") ? String(rawText.dropFirst()) : rawText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ImportError.empty }
         guard text.utf8.count <= Self.maximumScriptSize else { throw ImportError.tooLarge }
-        guard text.contains("lx") else { throw ImportError.notScript }
+        guard text.contains("lx") || text.contains("LX") || text.contains("musicUrl") else {
+            throw ImportError.notScript
+        }
         let header = Self.header(of: text)
         let name = header["name"].flatMap { $0.isEmpty ? nil : $0 } ?? (fallbackName.isEmpty ? String(localized: "未命名音源") : fallbackName)
         let existing = sources.firstIndex { $0.name == String(name.prefix(48)) }
