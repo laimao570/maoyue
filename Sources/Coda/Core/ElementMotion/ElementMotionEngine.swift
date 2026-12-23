@@ -279,11 +279,17 @@ enum ElementMotionEngine {
         let left = plausible.filter { Double($0.maxX) < centre }.max { $0.maxX < $1.maxX }
         let right = plausible.filter { Double($0.minX) > centre }.min { $0.minX < $1.minX }
         guard let left, let right else { return [] }
-        return [left, right].map {
-            CGRect(x: CGFloat($0.minX) / CGFloat(side), y: CGFloat($0.minY) / CGFloat(side),
-                   width: CGFloat($0.maxX - $0.minX) / CGFloat(side),
-                   height: CGFloat($0.maxY - $0.minY) / CGFloat(side))
+        let sideValue = CGFloat(side)
+        func normalizedRect(_ cluster: (minX: Int, maxX: Int, minY: Int, maxY: Int)) -> CGRect {
+            let x = CGFloat(cluster.minX) / sideValue
+            let y = CGFloat(cluster.minY) / sideValue
+            let width = CGFloat(cluster.maxX - cluster.minX) / sideValue
+            let height = CGFloat(cluster.maxY - cluster.minY) / sideValue
+            return CGRect(x: x, y: y, width: width, height: height)
         }
+        let leftRect: CGRect = normalizedRect(left)
+        let rightRect: CGRect = normalizedRect(right)
+        return [leftRect, rightRect]
     }
 
     /// Feathered ring above/around the eyes where hair sits.
