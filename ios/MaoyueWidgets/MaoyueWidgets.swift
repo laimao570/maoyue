@@ -4,6 +4,7 @@
 // 替换或剥离（见 WidgetSharedStore），此时显示占位而不是旧数据。
 
 import SwiftUI
+import UIKit
 import WidgetKit
 
 struct MaoyueWidgetEntry: TimelineEntry {
