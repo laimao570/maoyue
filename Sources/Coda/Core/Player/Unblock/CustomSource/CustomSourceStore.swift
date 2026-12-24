@@ -254,6 +254,21 @@ final class CustomSourceStore: ObservableObject {
         save()
     }
 
+    /// Reorders sources to the given id sequence (ids not named
+    /// keep their relative order at the end) and persists it.
+    /// Playback tries enabled sources top to bottom, so this is
+    /// also the playback selection order.
+    func reorder(ids: [String]) {
+        let rank = Dictionary(uniqueKeysWithValues:
+            ids.enumerated().map { ($0.element, $0.offset) })
+        sources = sources.enumerated().sorted { lhs, rhs in
+            let left = rank[lhs.element.id] ?? Int.max
+            let right = rank[rhs.element.id] ?? Int.max
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }.map(\.element)
+        save()
+    }
+
     func remove(_ id: String) {
         unload(id)
         sources.removeAll { $0.id == id }

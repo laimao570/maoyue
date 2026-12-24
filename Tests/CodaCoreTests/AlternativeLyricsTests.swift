@@ -244,6 +244,48 @@ import Testing
         #expect(LyricsSource.saved(for: 2, defaults: defaults) == .kugou)
     }
 
+    @Test func convertsAMLLTTMLWordTimingTranslationAndRomanization() throws {
+        let ttml = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+        <p begin="12.476" end="14.868" ttm:agent="v1"><span begin="12.476" end="13.000">夢</span><span begin="13.000" end="14.868">ならば</span><span ttm:role="x-translation">如果只是一场梦</span><span ttm:role="x-romanization">yume naraba</span></p>
+        <p begin="1:02.278" end="1:04.776" ttm:agent="v2"><span begin="1:02.278" end="1:04.776">心電感応</span></p>
+        </div></body></tt>
+        """
+        let converted = try #require(AMLLTTML.convert(ttml))
+        #expect(converted.yrc.contains("[12476,2392](12476,524,0)夢(13000,1868,0)ならば"))
+        #expect(converted.yrc.contains("[62278,2498](62278,2498,0)心電感応"))
+        #expect(converted.lrc.contains("[00:12.476]夢ならば"))
+        #expect(converted.translation == "[00:12.476]如果只是一场梦")
+        #expect(converted.romanization == "[00:12.476]yume naraba")
+        // The converted shapes parse through the shared parser.
+        let response = LyricResponse(
+            lrc: .init(lyric: converted.lrc),
+            tlyric: converted.translation.map { .init(lyric: $0) },
+            romalrc: converted.romanization.map { .init(lyric: $0) },
+            yrc: .init(lyric: converted.yrc),
+            ytlrc: nil, yromalrc: nil,
+            lyricUser: nil, transUser: nil, nolyric: nil, uncollected: nil)
+        let lyrics = LyricsParser.parse(response)
+        #expect(lyrics.lines.map(\.text) == ["夢ならば", "心電感応"])
+        #expect(lyrics.lines[0].words?.map(\.start) == [12.476, 13])
+        #expect(lyrics.lines[0].translation == "如果只是一场梦")
+        #expect(lyrics.lines[0].romaji == "yume naraba")
+    }
+
+    @Test func providerRomajiSurvivesJapaneseHeuristicMiss() throws {
+        // Kanji-heavy lines with a provider romalrc: kana density
+        // is too low for the heuristic, but the supplied romaji
+        // must not be discarded.
+        let response = LyricResponse(
+            lrc: .init(lyric: "[00:01.00]心電感応\n[00:03.00]夢幻泡影\n[00:05.00]一期一会\n[00:07.00]花鳥風月\n[00:09.00]森羅万象\n[00:11.00]電光石火"),
+            tlyric: nil,
+            romalrc: .init(lyric: "[00:01.00]shinden kannou"),
+            yrc: nil, ytlrc: nil, yromalrc: nil,
+            lyricUser: nil, transUser: nil, nolyric: nil, uncollected: nil)
+        let lyrics = LyricsParser.parse(response)
+        #expect(lyrics.lines.first?.romaji == "shinden kannou")
+    }
+
     @Test func cacheUsesFullTrackMetadata() async throws {
         let cache = LyricsSelectionCache(), first = try track()
         let selection = LyricsSelection(source: .kugou, response: try candidate(.kugou, wordTimed: true).response)

@@ -189,10 +189,20 @@ struct IOSMiniPlayerBar: View {
     #endif
     let presentation: Presentation
 
+    /// Horizontal swipe-to-skip (1.1.7): follows the finger, a
+    /// short swipe springs back, past the threshold it skips.
+    /// Taps and transport buttons keep working; a real swipe
+    /// suppresses the tap/button release it ends on.
+    @State private var dragOffset: CGFloat = 0
+    @State private var suppressTapUntil = Date.distantPast
+
     var body: some View {
         playerBarSurface
-            .simultaneousGesture(expandGesture)
+            .offset(x: dragOffset)
+            .simultaneousGesture(barDragGesture)
     }
+
+    private var tapSuppressed: Bool { Date() < suppressTapUntil }
 
     @ViewBuilder
     private var playerBarSurface: some View {
@@ -218,17 +228,17 @@ struct IOSMiniPlayerBar: View {
             if !presentation.isInline {
                 PlayerTransportButton(icon: "backward.fill", label: "上一首", size: controlIconSize,
                                       width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, disabled: player.isFMMode,
-                                      action: player.previous)
+                                      action: { if !tapSuppressed { player.previous() } })
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
 
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: controlIconSize, width: controlSize, tint: PlayerControlAppearance.barTint,
-                                  height: controlSize, action: player.togglePlayPause)
+                                  height: controlSize, action: { if !tapSuppressed { player.togglePlayPause() } })
 
             if !presentation.isInline {
                 PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
-                                      width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, action: player.next)
+                                      width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, action: { if !tapSuppressed { player.next() } })
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
@@ -292,9 +302,38 @@ struct IOSMiniPlayerBar: View {
         return "\(title)，\(artist)"
     }
 
-    private var expandGesture: some Gesture {
+    /// One drag for both axes: horizontal follows the finger and
+    /// skips on release past the threshold (left = next, right =
+    /// previous); vertical up keeps expanding to the player page.
+    private var barDragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                dragOffset = max(-90, min(90, value.translation.width * 0.6))
+                if abs(value.translation.width) > 12 {
+                    suppressTapUntil = Date().addingTimeInterval(0.35)
+                }
+            }
             .onEnded { value in
+                // Re-arm suppression at release: onChanged armed it
+                // 0.35 s ago, and a held swipe would otherwise let
+                // the button under the finger fire on lift.
+                if abs(value.translation.width) > 12 {
+                    suppressTapUntil = Date().addingTimeInterval(0.35)
+                }
+                let width = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    dragOffset = 0
+                }
+                if abs(width) > abs(value.translation.height) {
+                    if width < -60 || predicted < -130 {
+                        if !player.isFMMode { player.next() }
+                    } else if width > 60 || predicted > 130 {
+                        if !player.isFMMode { player.previous() }
+                    }
+                    return
+                }
                 #if os(iOS)
                 guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
                     translation: value.translation.height,
@@ -309,7 +348,7 @@ struct IOSMiniPlayerBar: View {
 
     private func showNowPlaying() {
         // The bar stays visible while idle; there is no player page to open yet.
-        guard player.hasCurrentTrack else { return }
+        guard player.hasCurrentTrack, !tapSuppressed else { return }
         #if os(iOS)
         if #available(iOS 18.0, *) {
             player.showNowPlaying = true

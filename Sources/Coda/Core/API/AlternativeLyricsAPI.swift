@@ -4,8 +4,8 @@ import Foundation
 import zlib
 
 enum LyricsSource: String, CaseIterable, Identifiable {
-    case automatic, netease, qqMusic, kugou, qishui, bodian, lrclib
-    static let providers: [Self] = [.netease, .qqMusic, .kugou, .qishui, .bodian, .lrclib]
+    case automatic, netease, qqMusic, kugou, qishui, bodian, lrclib, amll
+    static let providers: [Self] = [.netease, .qqMusic, .kugou, .qishui, .bodian, .amll, .lrclib]
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -16,6 +16,7 @@ enum LyricsSource: String, CaseIterable, Identifiable {
         case .qishui: return "汽水音乐"
         case .bodian: return "波点音乐"
         case .lrclib: return "LRCLIB"
+        case .amll: return "AMLL 社区逐词"
         }
     }
     static func saved(for trackID: Int, defaults: UserDefaults = .standard) -> Self {
@@ -126,6 +127,7 @@ enum AlternativeLyricsAPI {
         case .qishui: return try await qishui(track)
         case .bodian: return try await bodian(track)
         case .lrclib: return try await lrclib(track)
+        case .amll: return try await amll(track)
         }
     }
 
@@ -257,6 +259,81 @@ enum AlternativeLyricsAPI {
         let candidate = LyricsCandidate(source: source, id: id, title: title, artists: artists,
                                         album: album, duration: duration, response: response, matchedByID: matchedByID)
         return LyricsMatching.score(candidate, for: track) == nil ? nil : candidate
+    }
+
+
+    /// AMLL TTML DB (amll-dev/amll-ttml-db, CC0): community
+    /// word-timed lyrics, addressed by platform id — NetEase id
+    /// under ncm-lyrics/, QQ mid under qq-lyrics/. The repo
+    /// publishes .yrc/.lrc renditions next to the TTML for most
+    /// songs; a minority exist only as .ttml, so the TTML is
+    /// fetched too and converted when the renditions are missing
+    /// (and its translation/romanization, which the renditions
+    /// drop, are attached when present). Only id-addressed
+    /// lookups: no fuzzy search against the index, so a hit is
+    /// the same recording by construction (matchedByID). 404
+    /// simply means the community has not timed this song yet.
+    private static func amll(_ track: Track) async throws -> [LyricsCandidate] {
+        var paths: [String] = []
+        if let song = track.platformSong {
+            // A platform track's own id is a negative local handle
+            // (PlatformMusicAPI.identifier), never the catalog id:
+            // the NetEase id lives on the ProviderSong, the QQ id
+            // is the mid. Local/imported tracks (negative id, no
+            // platform song) have no AMLL address at all.
+            if song.source == .netease, song.id > 0 {
+                paths.append("ncm-lyrics/\(song.id)")
+            }
+            if song.source == .qq, let mid = song.qqMid,
+               !mid.isEmpty,
+               mid.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) {
+                paths.append("qq-lyrics/\(mid)")
+            }
+        } else if track.id > 0 {
+            paths.append("ncm-lyrics/\(track.id)")
+        }
+        guard !paths.isEmpty else { return [] }
+        for path in paths {
+            try Task.checkCancellation()
+            async let yrc = fetchText(
+                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).yrc")
+            async let lrc = fetchText(
+                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).lrc")
+            async let ttml = fetchText(
+                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).ttml")
+            let (yrcText, lrcText, ttmlText) = await (yrc, lrc, ttml)
+            let converted = ttmlText.flatMap { AMLLTTML.convert($0) }
+            guard yrcText != nil || lrcText != nil || converted != nil else { continue }
+            let response = LyricResponse(
+                lrc: (lrcText ?? converted?.lrc).map { .init(lyric: $0) },
+                tlyric: converted?.translation.map { .init(lyric: $0) },
+                romalrc: converted?.romanization.map { .init(lyric: $0) },
+                yrc: (yrcText ?? converted?.yrc).map { .init(lyric: $0) },
+                ytlrc: nil, yromalrc: nil,
+                lyricUser: nil, transUser: nil,
+                nolyric: nil, uncollected: nil)
+            return [LyricsCandidate(
+                source: .amll, id: path, title: track.name,
+                artists: track.artists.map(\.name),
+                album: track.album.name, duration: track.duration,
+                response: response, matchedByID: true)]
+        }
+        return []
+    }
+
+    private static func fetchText(_ address: String) async -> String? {
+        guard let url = URL(string: address) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.httpShouldHandleCookies = false
+        request.setValue("Heartbeat/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              data.count <= 2 * 1024 * 1024,
+              let text = String(data: data, encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return text
     }
 
     private static func lrclib(_ track: Track) async throws -> [LyricsCandidate] {
@@ -502,6 +579,195 @@ enum AlternativeLyricsAPI {
               let rows = translation["lyricContent"] as? [Any] else { return [] }
         return rows.map { row in
             ((row as? [Any])?.first as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
+/// Minimal AMLL TTML reader: converts word-timed `<p>`/`<span>`
+/// lines to the YRC/LRC shapes the shared lyric parser already
+/// reads, carrying `x-translation` / `x-romanization` spans into
+/// the translation/romanization LRCs. Duet agents and background
+/// vocals are flattened into the line (the YRC shape has no
+/// agent channel); nothing is invented — a line with no timed
+/// spans keeps its plain text at line level.
+enum AMLLTTML {
+    struct Converted {
+        var yrc: String
+        var lrc: String
+        var translation: String?
+        var romanization: String?
+    }
+
+    private struct Word {
+        var begin: TimeInterval
+        var end: TimeInterval
+        var text: String
+    }
+
+    private struct Line {
+        var begin: TimeInterval
+        var end: TimeInterval
+        var words: [Word] = []
+        var plainText = ""
+        var translation: String?
+        var romanization: String?
+        var text: String {
+            words.isEmpty
+                ? plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                : words.map(\.text).joined()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    static func convert(_ ttml: String) -> Converted? {
+        let delegate = Delegate()
+        let parser = XMLParser(data: Data(ttml.utf8))
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        guard parser.parse() else { return nil }
+        let lines = delegate.lines
+            .filter { !$0.text.isEmpty }
+            .sorted { $0.begin < $1.begin }
+        guard !lines.isEmpty else { return nil }
+
+        func stamp(_ seconds: TimeInterval) -> String {
+            let ms = max(Int((seconds * 1000).rounded()), 0)
+            return String(format: "[%02d:%02d.%03d]",
+                          ms / 60000, ms / 1000 % 60, ms % 1000)
+        }
+        func clean(_ text: String) -> String {
+            text.replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+        }
+
+        var yrc: [String] = []
+        var lrc: [String] = []
+        var translation: [String] = []
+        var romanization: [String] = []
+        for line in lines {
+            lrc.append(stamp(line.begin) + clean(line.text))
+            if let value = line.translation, !value.isEmpty {
+                translation.append(stamp(line.begin) + clean(value))
+            }
+            if let value = line.romanization, !value.isEmpty {
+                romanization.append(stamp(line.begin) + clean(value))
+            }
+            let startMS = max(Int((line.begin * 1000).rounded()), 0)
+            let durationMS = max(
+                Int(((line.end - line.begin) * 1000).rounded()), 1)
+            if line.words.isEmpty {
+                yrc.append("[\(startMS),\(durationMS)]\(clean(line.text))")
+            } else {
+                let words = line.words.map { word -> String in
+                    let wordStart = max(Int((word.begin * 1000).rounded()), 0)
+                    let wordDuration = max(
+                        Int(((word.end - word.begin) * 1000).rounded()), 1)
+                    return "(\(wordStart),\(wordDuration),0)\(clean(word.text))"
+                }.joined()
+                yrc.append("[\(startMS),\(durationMS)]\(words)")
+            }
+        }
+        return Converted(
+            yrc: yrc.joined(separator: "\n"),
+            lrc: lrc.joined(separator: "\n"),
+            translation: translation.isEmpty
+                ? nil : translation.joined(separator: "\n"),
+            romanization: romanization.isEmpty
+                ? nil : romanization.joined(separator: "\n"))
+    }
+
+    /// TTML clock: "12.476", "1:02.278", "00:01:02.278" (an
+    /// optional trailing "s" is tolerated).
+    fileprivate static func seconds(_ value: String?) -> TimeInterval? {
+        guard var value else { return nil }
+        if value.hasSuffix("s") { value.removeLast() }
+        let parts = value.split(separator: ":")
+        guard !parts.isEmpty, parts.count <= 3 else { return nil }
+        var total: TimeInterval = 0
+        for part in parts {
+            guard let number = Double(part), number.isFinite, number >= 0
+            else { return nil }
+            total = total * 60 + number
+        }
+        return total
+    }
+
+    private final class Delegate: NSObject, XMLParserDelegate {
+        private(set) var lines: [Line] = []
+        private var current: Line?
+        private var spans: [(role: String?, begin: TimeInterval?,
+                             end: TimeInterval?, text: String)] = []
+
+        func parser(_ parser: XMLParser, didStartElement element: String,
+                    namespaceURI: String?, qualifiedName: String?,
+                    attributes: [String: String]) {
+            switch element {
+            case "p":
+                current = Line(
+                    begin: AMLLTTML.seconds(attributes["begin"]) ?? 0,
+                    end: AMLLTTML.seconds(attributes["end"]) ?? 0)
+                spans = []
+            case "span":
+                spans.append((
+                    role: attributes["ttm:role"],
+                    begin: AMLLTTML.seconds(attributes["begin"]),
+                    end: AMLLTTML.seconds(attributes["end"]),
+                    text: ""))
+            default:
+                break
+            }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            guard current != nil else { return }
+            if spans.isEmpty {
+                current?.plainText += string
+            } else {
+                spans[spans.count - 1].text += string
+            }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement element: String,
+                    namespaceURI: String?, qualifiedName: String?) {
+            switch element {
+            case "span":
+                guard let span = spans.popLast(), current != nil else { return }
+                let insideSecondary = spans.contains {
+                    $0.role == "x-translation" || $0.role == "x-romanization"
+                }
+                let trimmed = span.text
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                switch span.role {
+                case "x-translation":
+                    if !trimmed.isEmpty { current?.translation = trimmed }
+                case "x-romanization":
+                    if !trimmed.isEmpty { current?.romanization = trimmed }
+                default:
+                    if !insideSecondary, let begin = span.begin,
+                       let end = span.end, end > begin, !span.text.isEmpty {
+                        current?.words.append(
+                            Word(begin: begin, end: end, text: span.text))
+                    }
+                }
+                // Containers (x-bg, translation wrappers) collect
+                // their children's text.
+                if !spans.isEmpty {
+                    spans[spans.count - 1].text += span.text
+                }
+            case "p":
+                if var line = current {
+                    if line.end <= line.begin {
+                        line.end = line.words.map(\.end).max()
+                            ?? (line.begin + 1)
+                    }
+                    line.words.sort { $0.begin < $1.begin }
+                    lines.append(line)
+                }
+                current = nil
+                spans = []
+            default:
+                break
+            }
         }
     }
 }

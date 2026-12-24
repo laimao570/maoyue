@@ -22,6 +22,13 @@ final class SleepTimer: ObservableObject {
     #endif
 
     var onDeadlineReached: (() -> Void)?
+    /// Fired `fadeOutSeconds` before the deadline so playback can
+    /// ramp down instead of cutting out (借鉴 Musify 的睡眠渐弱).
+    var onFadeOutStart: (() -> Void)?
+    /// Fired when a pending timer is cancelled/replaced, so a
+    /// fade already in progress can restore the volume.
+    var onCancelled: (() -> Void)?
+    static let fadeOutSeconds: TimeInterval = 30
     #if os(macOS)
     /// Every change of `state`. The player uses it to drop an already-armed
     /// hand-over the moment "stop after this track" is chosen, and to re-arm
@@ -31,6 +38,7 @@ final class SleepTimer: ObservableObject {
     #endif
 
     private var deadlineTask: Task<Void, Never>?
+    private var fadeTask: Task<Void, Never>?
     private var generation = 0
 
     func schedule(afterMinutes minutes: Int) {
@@ -39,8 +47,24 @@ final class SleepTimer: ObservableObject {
         generation += 1
         let scheduledGeneration = generation
         deadlineTask?.cancel()
+        fadeTask?.cancel()
+        // Replacing a timer whose fade is already running must
+        // restore the volume, or playback stays faded until the
+        // new timer's own fade (or deadline) happens to fire.
+        onCancelled?()
 
         let seconds = TimeInterval(minutes * 60)
+        if seconds > Self.fadeOutSeconds {
+            fadeTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(
+                        for: .seconds(seconds - Self.fadeOutSeconds))
+                } catch { return }
+                guard let self, !Task.isCancelled,
+                      self.generation == scheduledGeneration else { return }
+                self.onFadeOutStart?()
+            }
+        }
         state = .countdown(deadline: Date.now.addingTimeInterval(seconds))
         deadlineTask = Task { [weak self] in
             do {
@@ -67,6 +91,9 @@ final class SleepTimer: ObservableObject {
     func scheduleAtEndOfCurrentTrack() {
         generation += 1
         deadlineTask?.cancel()
+        fadeTask?.cancel()
+        // Same restore as schedule(): a fade in progress ends here.
+        onCancelled?()
         deadlineTask = nil
         state = .endOfCurrentTrack
     }
@@ -74,6 +101,8 @@ final class SleepTimer: ObservableObject {
     func cancel() {
         generation += 1
         deadlineTask?.cancel()
+        fadeTask?.cancel()
+        onCancelled?()
         deadlineTask = nil
         state = .inactive
     }

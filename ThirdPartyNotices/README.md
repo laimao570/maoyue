@@ -15,7 +15,7 @@
 | 仓库 | 版本 | 许可证 | 在 Coda 中的位置 | 说明文件 |
 | --- | --- | --- | --- | --- |
 | [dimitris-c/AudioStreaming](https://github.com/dimitris-c/AudioStreaming) | 1.2.8 `4d9bb98` | MIT | `Sources/Coda/Core/Player/Streaming`（iOS 播放） | [AudioStreaming.md](AudioStreaming.md) |
-| [youshen2/MeloX](https://github.com/youshen2/MeloX) | `a41ea0e`、`09713ed` | GPL-3.0-only | `Core/Player/Lyrics`、`LyricsCursor`、`DesktopLyricScrollTransition`、歌词排版与网易云歌词请求 | [MeloX.md](MeloX.md) |
+| [youshen2/MeloX](https://github.com/youshen2/MeloX) | `a41ea0e`、`09713ed` | GPL-3.0-only | `Core/Player/Lyrics`、`LyricsCursor`、`DesktopLyricScrollTransition`、歌词排版与网易云歌词请求；罗马音/假名歌词副行思路（借鉴，未复制该部分源码） | [MeloX.md](MeloX.md) |
 | [XIaodou0416/Beans-Music](https://github.com/XIaodou0416/Beans-Music) | `f988131` | MIT | QQ 音乐 / 酷狗 API 与登录（`Core/API/Providers`） | [Beans-Music.md](Beans-Music.md) |
 | [WXRIW/Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper) | `77e7acb` | Apache-2.0 | `AlternativeLyricsAPI.swift`（QQ / 酷狗 / LRCLIB 歌词、KRC 解码） | [Lyricify-Lyrics-Helper.md](Lyricify-Lyrics-Helper.md) |
 | [guowenye/qishui-api](https://github.com/guowenye/qishui-api) | `e409c10` | MIT | `QishuiMusicAPI.swift` | [Qishui-API.md](Qishui-API.md) |
@@ -58,6 +58,9 @@
 | [Px-asen/Twilight-Echo-plugins](https://github.com/Px-asen/Twilight-Echo-plugins) | — | 汽水登录 1049 状态处理 | `docs/development/qishui-integration.md` |
 | [jayfunc/BetterLyrics](https://github.com/jayfunc/BetterLyrics) | — | 流光背景与歌词高亮的视觉参考 | [BetterLyrics.md](BetterLyrics.md) |
 | [FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg) | LGPL-2.1+ | `qt-faststart.c` 的 MP4 重排思路（AudioStreaming 上游注释） | `Streaming/.../Mp4Restructure.swift` |
+| Musify | — | 睡眠定时渐弱停播的思路（借鉴，未复制源码） | 睡眠定时渐弱停播 |
+| Spotube | — | 交叉淡化与响度均衡的思路（借鉴，未复制源码） | 交叉淡化与响度均衡 |
+| [amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) | CC0 | AMLL 社区逐词歌词数据，按网易云/QQ 歌曲 ID 精确匹配（借鉴） | 歌词来源「AMLL 社区逐词」 |
 
 ## 5. 历史调研资料
 

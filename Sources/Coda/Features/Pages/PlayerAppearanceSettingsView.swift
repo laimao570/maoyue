@@ -54,6 +54,10 @@ struct PlayerAppearanceSettingsView: View {
                        isOn: $settings.mvCoverEnabled)
                 Toggle(String(localized: "第二层 · 封面歌词"),
                        isOn: $settings.lyricCoverEnabled)
+                Toggle(String(localized: "锁屏歌词氛围光晕"),
+                       isOn: $settings.lyricAmbienceEnabled)
+                Toggle(String(localized: "合唱左右分列"),
+                       isOn: $settings.duetLyricsEnabled)
                 LabeledContent {
                     Text(diagnostic.isEmpty ? "暂无记录" : diagnostic)
                         .font(.caption).foregroundStyle(.secondary)
@@ -67,7 +71,7 @@ struct PlayerAppearanceSettingsView: View {
             } header: {
                 Label("动态封面", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("锁屏就两层：官方动态，没有官方动态就原封面加歌词。官方迟到会替换已显示的封面歌词。MV 只在播放页。")
+                Text("锁屏就两层：官方动态，没有官方动态就原封面加歌词。官方迟到会替换已显示的封面歌词。MV 只在播放页。氛围光晕按歌曲情绪给封面歌词打底色：快歌暖色律动、慢歌冷色呼吸，判定不了用中性光。合唱分列让双人对唱左右分开、合唱居中，播放页与锁屏一致；判定不了的歌保持普通排版。")
             }
 
             #if os(iOS)
@@ -80,6 +84,21 @@ struct PlayerAppearanceSettingsView: View {
                 Text("锁屏是系统播放卡片，点按封面展开全屏动态封面。开启后播放时歌手行逐句显示当前歌词，歌名行不变；没歌词或暂停时恢复显示歌手。")
             }
             #endif
+
+            Section {
+                Picker(
+                    String(localized: "歌词注音"),
+                    selection: $settings.lyricsAnnotation
+                ) {
+                    ForEach(LyricsAnnotation.allCases) { annotation in
+                        Text(annotation.displayName).tag(annotation)
+                    }
+                }
+            } header: {
+                Label("歌词注音", systemImage: "textformat")
+            } footer: {
+                Text("日语歌可在每句上方显示罗马音副行，或在汉字上方标注假名读音；没有注音数据的歌保持原样。")
+            }
 
             Section {
                 LabeledContent {

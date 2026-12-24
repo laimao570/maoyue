@@ -145,10 +145,39 @@ enum LyricsMatching {
         candidate.response.pureMusic == true || LyricsParser.parse(candidate.response).isInstrumental
     }
 
+    /// Script agreement (1.1.7): lyrics keep their original
+    /// script, so a simplified song must not auto-select a
+    /// traditional candidate (LRCLIB word-timed lyrics kept
+    /// winning on quality bonus alone), and a traditional song
+    /// keeps traditional lyrics. The track's script comes from
+    /// its title/artists/album; undetectable defaults to
+    /// simplified. The penalty outweighs the word-timing bonus
+    /// (max 24) and same-platform bonus (15); manual selection
+    /// never passes through here.
+    static func scriptPenalty(_ candidate: LyricsCandidate, for track: Track) -> Double {
+        let trackText = ([track.name] + track.artists.map(\.name)
+            + [track.album.name]).joined(separator: " ")
+        let trackLeaning = ChineseScript.leaning(of: trackText)
+        let parsed = LyricsParser.parse(candidate.response, track: track)
+        // Original lines only: a traditional lyric with a
+        // simplified translation (common from QQ) would dilute
+        // the leaning and let the wrong script win.
+        let candidateText = parsed.lines.map(\.text)
+            .joined(separator: " ")
+        let candidateLeaning = ChineseScript.leaning(of: candidateText)
+        if trackLeaning > 0.2 {
+            // Traditional song: penalise simplified candidates.
+            return candidateLeaning < -0.2 ? 40 * -candidateLeaning : 0
+        }
+        // Simplified or unknown song: penalise traditional ones.
+        return candidateLeaning > 0.2 ? 40 * candidateLeaning : 0
+    }
+
     static func score(_ candidate: LyricsCandidate, for track: Track) -> Double? {
         guard candidate.source != .automatic,
               let quality = qualityScore(candidate.response, duration: track.duration, track: track) else { return nil }
-        if candidate.matchedByID { return 100 + quality }
+        let penalty = scriptPenalty(candidate, for: track)
+        if candidate.matchedByID { return 100 + quality - penalty }
         // Same platform as the audio first: its lyric timeline was
         // made for this exact recording.
         let samePlatform: Bool = {
@@ -164,7 +193,7 @@ enum LyricsMatching {
         guard let metadata = metadataScore(title: candidate.title, artists: candidate.artists, album: candidate.album,
                                            duration: candidate.duration, track: track,
                                            instrumental: isInstrumental(candidate)) else { return nil }
-        return metadata + quality + (samePlatform ? 15 : 0)
+        return metadata + quality + (samePlatform ? 15 : 0) - penalty
     }
 
     /// Each platform reports instrumentals its own way; providers translate

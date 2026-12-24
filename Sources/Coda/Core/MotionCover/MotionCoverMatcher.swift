@@ -21,18 +21,45 @@ struct MotionCoverMatcher: Sendable {
     /// the network fails, which must not be remembered as "no such album".
     let searchPage: @Sendable (String) async throws -> String
     let albumPage: @Sendable (String) async throws -> String
+    /// Cover image bytes for fingerprint comparison. Nil (or a failed
+    /// fetch) falls back to strict same-version text matching; a
+    /// fetched cover that differs from the track's own cover rejects
+    /// the candidate outright, whatever the titles say.
+    var coverData: @Sendable (URL) async -> Data? = { _ in nil }
 
     func find(_ track: Track) async throws -> Outcome {
         guard !track.album.name.isEmpty,
               let artist = track.artists.first?.name, !artist.isEmpty else { return .unmatched }
         var opened = Set<String>()
         var matched = false
+        // The playing track's own cover fingerprint, fetched once.
+        // Cover-first: a candidate album whose cover is a different
+        // picture is a different release (original vs re-recording),
+        // even when song title and duration agree.
+        let ownCoverURL = Self.ownCoverURL(track)
+        var ownFingerprint: UInt64?
+        if let ownCoverURL, let data = await coverData(ownCoverURL) {
+            ownFingerprint = CoverFingerprint.hash(imageData: data)
+        }
+
+        func coverAgrees(_ album: AppleMusicPage.Album) async -> Bool {
+            guard let candidate = album.artworkURL else { return true }
+            if let ownCoverURL, CoverFingerprint.sameImageAddress(candidate, ownCoverURL) {
+                return true
+            }
+            guard let ownFingerprint,
+                  let data = await coverData(candidate),
+                  let candidateFingerprint = CoverFingerprint.hash(imageData: data)
+            else { return true }
+            return CoverFingerprint.isSameCover(ownFingerprint, candidateFingerprint)
+        }
 
         func open(_ ids: [String]) async throws -> Outcome? {
             for id in ids where opened.count < Self.pageLimit && opened.insert(id).inserted {
                 try Task.checkCancellation()
                 guard let album = AppleMusicPage.album(try await albumPage(id)),
-                      Self.accepts(album, track: track) else { continue }
+                      Self.accepts(album, track: track),
+                      await coverAgrees(album) else { continue }
                 matched = true
                 if let playlist = album.tallVideo ?? album.squareVideo {
                     return .video(albumID: album.id, playlist: playlist)
@@ -64,12 +91,47 @@ struct MotionCoverMatcher: Sendable {
     }
 
     /// The same release, and the song is on it at about the same length.
+    /// Variant markers (Taylor's Version, remix, live, another
+    /// language edition...) must agree on both sides: a re-recording
+    /// is a different release with its own official artwork, and
+    /// borrowing it for the original misrepresents both.
     static func accepts(_ album: AppleMusicPage.Album, track: Track) -> Bool {
-        guard sameRelease(album.title, track.album.name) else { return false }
+        guard sameRelease(album.title, track.album.name),
+              !variantMismatch(candidateTitle: album.title, candidateAlbum: album.title,
+                               ownTitle: track.name, ownAlbum: track.album.name)
+        else { return false }
         return album.tracks.contains { candidate in
             titleMatches(candidate.title, track.name)
+                && !variantMismatch(candidateTitle: candidate.title, candidateAlbum: album.title,
+                                    ownTitle: track.name, ownAlbum: track.album.name)
                 && (track.duration <= 0 || candidate.duration <= 0
                     || abs(candidate.duration - track.duration) <= 5)
+        }
+    }
+
+    /// The track's own album cover address, whichever field carries it.
+    static func ownCoverURL(_ track: Track) -> URL? {
+        if let pic = track.album.picUrl, let url = URL(string: pic) { return url }
+        return track.platformSong?.coverURL
+    }
+
+    /// Version-variant markers, normalised (punctuation stripped, so
+    /// "Taylor's Version" is "taylorsversion"). A marker present on
+    /// exactly one side means different versions of the song.
+    static let variantMarkers = [
+        "taylorsversion", "remix", "混音", "live", "现场", "演唱会",
+        "伴奏", "instrumental", "karaoke", "纯音乐", "cover", "翻唱",
+        "粤语版", "国语版", "日语版", "韩语版", "英语版", "台语版",
+        "spedup", "slowed", "加速", "减速", "女声版", "男声版",
+        "原唱", "demo", "radioedit", "acoustic", "不插电",
+    ]
+
+    static func variantMismatch(candidateTitle: String, candidateAlbum: String,
+                                ownTitle: String, ownAlbum: String) -> Bool {
+        let candidate = normalized(candidateTitle) + "|" + normalized(candidateAlbum)
+        let own = normalized(ownTitle) + "|" + normalized(ownAlbum)
+        return variantMarkers.contains {
+            candidate.contains($0) != own.contains($0)
         }
     }
 

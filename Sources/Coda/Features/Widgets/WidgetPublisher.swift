@@ -41,7 +41,16 @@ enum WidgetPublisher {
     /// only reached the widget incidentally (lyrics arrival, scrobble
     /// start, play-state toggle) — when lyrics failed to load, the
     /// widget stayed on the previous song indefinitely.
-    static func publish(player: PlayerService, isTrackChange: Bool = false) {
+    /// `positionOverride`: seek publishes before the engine lands
+    /// on the target, when `livePlaybackTime` still reports the
+    /// pre-seek position — scheduling from that stale position
+    /// left the widget walking the old timeline after a scrub
+    /// (真机: 拉进度条后小组件歌词不动/跑偏). `forceCritical`
+    /// bypasses dedupe/coalescing for seek completion, pause and
+    /// resume, where the timeline must be rebuilt now.
+    static func publish(player: PlayerService, isTrackChange: Bool = false,
+                        positionOverride: TimeInterval? = nil,
+                        forceCritical: Bool = false) {
         guard let track = player.currentTrack else {
             lastPublishedSignature = nil
             lastPublishedProgress = nil
@@ -57,7 +66,8 @@ enum WidgetPublisher {
         let now = Date()
         let position = isTrackChange
             ? 0
-            : player.livePlaybackTime + player.lyricsTimeOffset
+            : (positionOverride ?? player.livePlaybackTime)
+                + player.lyricsTimeOffset
         let lines = isTrackChange ? [] : (player.lyrics?.lines ?? [])
         let active = lines.lastIndex { $0.time <= position }
         let currentLine = active.flatMap { lines.indices.contains($0) ? lines[$0].text : nil }
@@ -65,7 +75,12 @@ enum WidgetPublisher {
         // Pre-schedule upcoming lines so the widget timeline advances
         // lyrics on its own between app writes.
         var upcoming: [WidgetUpcomingLyric] = []
-        if player.isPlaying {
+        // Only pre-schedule while audio actually advances: during
+        // buffering the wall clock runs but the song does not, and
+        // entries dated from `now` would fire early and drift the
+        // widget ahead of lock screen / island. The play-state /
+        // buffering-end publish rebuilds the schedule.
+        if player.isPlaying, !player.isBuffering {
             let start = (active ?? -1) + 1
             for index in start..<min(lines.count, start + 60) {
                 let line = lines[index]
@@ -93,7 +108,8 @@ enum WidgetPublisher {
             }
             seekDeviation = abs(position - expected) > 2.5
         }
-        let critical = trackChanged
+        let critical = forceCritical
+            || trackChanged
             || lastIsPlaying != player.isPlaying
             || seekDeviation
         // Duplicate publish (play-state didSet + scrobble start):

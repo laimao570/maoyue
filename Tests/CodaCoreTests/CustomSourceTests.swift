@@ -135,4 +135,42 @@ struct CustomSourceTests {
         #expect(CustomSourcesSection.detail(source("V3.0.0")) == "V3.0.0")
         #expect(CustomSourcesSection.detail(source("")) == nil)
     }
+
+    @Test func decodesScriptEncodings() {
+        let plain = "const { on } = globalThis.lx // 音源"
+        #expect(CustomSourceStore.decodeScript(Data(plain.utf8)) == plain)
+        var bom = Data([0xEF, 0xBB, 0xBF]); bom.append(Data(plain.utf8))
+        #expect(CustomSourceStore.decodeScript(bom) == plain)
+        #expect(CustomSourceStore.decodeScript(plain.data(using: .utf16)!) == plain)
+        // GBK bytes for 音源 (D2 F4 D4 B4), as saved by Windows editors.
+        var gbk = Data("const lx = '".utf8)
+        gbk.append(Data([0xD2, 0xF4, 0xD4, 0xB4]))
+        gbk.append(Data("'".utf8))
+        #expect(CustomSourceStore.decodeScript(gbk) == "const lx = '音源'")
+    }
+
+    @Test @MainActor func reorderPersistsPlaybackOrder() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("custom-sources-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = CustomSourceStore(fileURL: file)
+        for name in ["甲", "乙", "丙"] {
+            let script = "/**\n * @name \(name)\n */\nconst { send, EVENT_NAMES } = globalThis.lx\nsend(EVENT_NAMES.inited, { sources: {} })"
+            try await store.importScript(Data(script.utf8), fileName: "\(name).js")
+        }
+        let ids = store.sources.map(\.id)
+        store.reorder(ids: [ids[2], ids[0], ids[1]])
+        #expect(store.sources.map(\.name) == ["丙", "甲", "乙"])
+        #expect(CustomSourceStore(fileURL: file).sources.map(\.name) == ["丙", "甲", "乙"])
+        // Ids not named keep their relative order at the end.
+        store.reorder(ids: [ids[1]])
+        #expect(store.sources.map(\.name) == ["乙", "丙", "甲"])
+    }
+
+    @Test func speedTestNodesDedupeByHostAndPort() {
+        let script = "https://a.example.com/x https://a.example.com/y "
+            + "https://a.example.com:8443/z http://b.example.com"
+        let nodes = SourceSpeedTester.nodes(in: script).map(\.absoluteString)
+        #expect(nodes == ["https://a.example.com", "https://a.example.com:8443", "http://b.example.com"])
+        #expect(SourceSpeedTester.nodes(in: "no addresses here").isEmpty)
+    }
 }

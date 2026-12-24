@@ -313,6 +313,7 @@ enum IMusicPlaybackPositionPolicy {
 struct IMusicPlayerPage: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
+    @ObservedObject private var lyricPiP = LyricPiPController.shared
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
     @StateObject private var motionFrameRate = IMusicFrameRateLease()
@@ -964,6 +965,34 @@ struct IMusicPlayerPage: View {
                                                 : settings.showLyricsTranslation
                                                 ? "翻译已显示" : "翻译已隐藏")
                             Spacer()
+                            // 画中画悬浮歌词入口，与翻译按钮同在歌词页
+                            // 底部工具区（右下角）。不支持 PiP 的设备
+                            // 按钮禁用置灰，辅助功能里说明原因。
+                            Button {
+                                lyricPiP.toggle()
+                            } label: {
+                                Image(systemName: lyricPiP.isActive
+                                      || lyricPiP.isStarting
+                                      ? "pip.fill" : "pip")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .frame(width: 44, height: 44)
+                                    .background(
+                                        .white.opacity(
+                                            lyricPiP.isActive
+                                            || lyricPiP.isStarting
+                                            ? 0.38 : 0.2),
+                                        in: Circle())
+                                    .opacity(LyricPiPController.isSupported
+                                             ? 1 : 0.35)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!LyricPiPController.isSupported)
+                            .accessibilityLabel("画中画悬浮歌词")
+                            .accessibilityValue(
+                                !LyricPiPController.isSupported
+                                ? "此设备不支持画中画"
+                                : lyricPiP.isActive ? "已开启" : "已关闭")
+                            .accessibilityIdentifier("lyricPictureInPicture")
                         }
                     }
                     .foregroundStyle(.white)
@@ -1611,6 +1640,11 @@ struct IMusicScrubber: View {
     /// In-flight quality probe, so a track or serving-source change can
     /// cancel it and start a fresh one instead of leaving the old tiers up.
     @State private var qualityProbeTask: Task<Void, Never>?
+    /// Cached chorus position + the key it was computed for: the
+    /// scrubber re-renders at 30 Hz, and re-running the detector
+    /// (normalising every line) per frame is wasted work.
+    @State private var cachedChorusKey: String?
+    @State private var cachedChorusTime: TimeInterval?
     /// Reports whether the quality Menu is open, so the player page can
     /// hold its bottom controls while the user is choosing. Defaults to a
     /// constant false for call sites that don't observe it.
@@ -1672,6 +1706,53 @@ struct IMusicScrubber: View {
         }
     }
 
+    private var chorusKey: String {
+        let lines = player.lyrics?.lines ?? []
+        let sample = [lines.first?.text, lines.dropFirst(lines.count / 2).first?.text,
+                      lines.last?.text]
+            .map { $0 ?? "" }.joined(separator: "|")
+        return "\(player.currentTrack?.id ?? 0)|\(lines.count)"
+            + "|\(Int(player.duration))|\(sample.hashValue)"
+    }
+
+    private var chorusTime: TimeInterval? {
+        cachedChorusKey == chorusKey ? cachedChorusTime : nil
+    }
+
+    private func refreshChorus() {
+        let key = chorusKey
+        guard key != cachedChorusKey else { return }
+        cachedChorusKey = key
+        cachedChorusTime = player.lyrics?.lines.flatMap {
+            ChorusDetector.chorusStart(lines: $0, duration: player.duration)
+        }
+    }
+
+
+    /// Measured-peak bars across the scrubber width; played bars
+    /// bright, upcoming dim. Bar count adapts to width so bars
+    /// stay ~3 pt with 2 pt gaps.
+    private func waveformBars(peaks: [Float], width: CGFloat,
+                              progress: Double) -> some View {
+        let barCount = max(min(Int(width / 5), peaks.count), 1)
+        return HStack(alignment: .center, spacing: 2) {
+            ForEach(0..<barCount, id: \.self) { index in
+                // Max over the bucket, not its first sample: point
+                // sampling aliases loud transients out of the bars.
+                let start = index * peaks.count / barCount
+                let end = max(start + 1, (index + 1) * peaks.count / barCount)
+                let peak = peaks[start..<min(end, peaks.count)].max() ?? 0
+                Capsule()
+                    .fill(.white.opacity(
+                        Double(index) / Double(barCount) <= progress
+                            ? 0.92 : 0.28))
+                    .frame(width: 3,
+                           height: max(3, CGFloat(peak) * 22))
+            }
+        }
+        .frame(width: width, height: 24)
+    }
+
     private func fraction(at playbackPosition: TimeInterval) -> Double {
         guard player.duration > 0 else { return 0 }
         let value = isDragging ? dragProgress : playbackPosition
@@ -1697,6 +1778,8 @@ struct IMusicScrubber: View {
         }
         .onChange(of: player.currentTrack?.id) { _ in cancelScrubbing() }
         .onChange(of: qualityProbeKey) { _ in startQualityProbe() }
+        .onAppear { refreshChorus() }
+        .onChange(of: chorusKey) { _ in refreshChorus() }
         .onDisappear {
             cancelScrubbing()
             qualityProbeTask?.cancel()
@@ -1716,12 +1799,42 @@ struct IMusicScrubber: View {
                 let progress = fraction(at: position)
                 let trackHeight: CGFloat = isDragging ? 11 : 7
                 ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.white.opacity(0.22))
-                        .frame(height: trackHeight)
-                    Capsule()
-                        .fill(.white.opacity(isDragging ? 1 : 0.72))
-                        .frame(width: max(trackHeight, width * progress), height: trackHeight)
+                    if let peaks = player.audioProfile?.peaks, !peaks.isEmpty {
+                        // Waveform scrubber (1.1.7): measured peaks
+                        // from the cached audio file. No cached
+                        // file, no profile, plain bar below — the
+                        // waveform is never fabricated.
+                        waveformBars(peaks: peaks, width: width,
+                                     progress: progress)
+                    } else {
+                        Capsule()
+                            .fill(.white.opacity(0.22))
+                            .frame(height: trackHeight)
+                        Capsule()
+                            .fill(.white.opacity(isDragging ? 1 : 0.72))
+                            .frame(width: max(trackHeight, width * progress), height: trackHeight)
+                    }
+                    // Chorus marker (1.1.7): tap to jump to the
+                    // chorus. Shown only when the lyric-repetition
+                    // heuristic actually finds one.
+                    if let chorus = chorusTime, player.duration > 0 {
+                        Circle()
+                            .fill(Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255))
+                            .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                            .frame(width: 13, height: 13)
+                            .offset(x: width * chorus / player.duration - 6.5)
+                            // High priority: the scrubber's own
+                            // zero-distance drag would otherwise
+                            // also fire and seek to the tap point,
+                            // racing the chorus jump.
+                            .highPriorityGesture(TapGesture().onEnded {
+                                onSeek?()
+                                player.seek(to: chorus) {
+                                    player.refreshPlaybackPresentation()
+                                }
+                            })
+                            .accessibilityLabel("跳到副歌")
+                    }
                 }
                 .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isDragging)
                 .frame(maxHeight: .infinity)

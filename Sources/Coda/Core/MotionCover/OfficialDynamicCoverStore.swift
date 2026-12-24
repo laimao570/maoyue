@@ -80,7 +80,7 @@ final class OfficialDynamicCoverStore {
     /// differs by a second or two between catalogs; a live take or an
     /// edit differs by more, and must not match.
     private static let durationTolerance: TimeInterval = 3
-    static let matcherVersion = 2
+    static let matcherVersion = 3
 
     private static let neteaseUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
     private static let neteaseWebUserAgent =
@@ -181,6 +181,8 @@ final class OfficialDynamicCoverStore {
         let artists: [String]
         let album: String
         let duration: TimeInterval
+        /// The playing track's own cover, for fingerprint gating.
+        let coverURL: URL?
 
         init(_ track: Track) {
             title = track.name.isEmpty ? (track.platformSong?.name ?? "") : track.name
@@ -193,6 +195,7 @@ final class OfficialDynamicCoverStore {
             artists = names
             album = track.album.name.isEmpty ? (track.platformSong?.album ?? "") : track.album.name
             duration = track.duration > 0 ? track.duration : (track.platformSong?.duration ?? 0)
+            coverURL = MotionCoverMatcher.ownCoverURL(track)
         }
     }
 
@@ -204,7 +207,12 @@ final class OfficialDynamicCoverStore {
     /// QQ. `video(for:token:)` reuses the sibling file after the NetEase
     /// attempt, so nothing is downloaded twice.
     func cached(for track: Track) -> URL? {
-        if let file = entries[Self.trackKey(track)]?.file,
+        // Positives from an older matcher may be cross-version
+        // matches; only current-matcher positives are trusted. The
+        // own-id NetEase file below is exact identity, not a match.
+        if let entry = entries[Self.trackKey(track)],
+           entry.matcherVersion == Self.matcherVersion,
+           let file = entry.file,
            let url = existingFile(file) {
             return url
         }
@@ -345,7 +353,8 @@ final class OfficialDynamicCoverStore {
             return .cancelled
         }
         entries[key] = Entry(file: url.lastPathComponent, source: source,
-                             negativeKind: nil, checkedAt: now())
+                             negativeKind: nil, checkedAt: now(),
+                             matcherVersion: Self.matcherVersion)
         trim(keeping: url.lastPathComponent)
         save()
         Self.log.info("已匹配官方动态封面（\(source, privacy: .public) \(url.lastPathComponent, privacy: .public)）")
@@ -376,7 +385,8 @@ final class OfficialDynamicCoverStore {
         let fileName = Self.neteaseFileName(songID)
         if let url = existingFile(fileName) {
             entries[Self.neteaseSongKey(songID)] = Entry(file: fileName, source: "netease",
-                                                         negativeKind: nil, checkedAt: now())
+                                                         negativeKind: nil, checkedAt: now(),
+                                                         matcherVersion: Self.matcherVersion)
             return .video(url)
         }
         if isCurrentNegative(entries[Self.neteaseSongKey(songID)]) {
@@ -392,7 +402,8 @@ final class OfficialDynamicCoverStore {
                                              fileName: fileName, expectedSize: 0,
                                              deadline: deadline)
                 entries[Self.neteaseSongKey(songID)] = Entry(file: fileName, source: "netease",
-                                                             negativeKind: nil, checkedAt: now())
+                                                             negativeKind: nil, checkedAt: now(),
+                                                             matcherVersion: Self.matcherVersion)
                 return .video(url)
             } catch is CancellationError {
                 throw CancellationError()
@@ -448,9 +459,12 @@ final class OfficialDynamicCoverStore {
                              title: Self.string(song["name"]) ?? "",
                              artists: Self.array(song["ar"])?.compactMap { Self.string($0["name"]) } ?? [],
                              album: Self.string(Self.dictionary(song["al"])?["name"]) ?? "",
-                             duration: TimeInterval(Self.int(song["dt"]) ?? 0) / 1000)
+                             duration: TimeInterval(Self.int(song["dt"]) ?? 0) / 1000,
+                             coverURL: Self.string(Self.dictionary(song["al"])?["picUrl"])
+                                .flatMap(URL.init(string:)))
         }
-        let strict = Self.strictCandidates(candidates, info: info)
+        let strict = await coverGate(Self.strictCandidates(candidates, info: info),
+                                     info: info, deadline: deadline)
         guard strict.count == 1, let id = Int(strict[0].id) else { return .unmatched }
         return .matched(id)
     }
@@ -625,7 +639,8 @@ final class OfficialDynamicCoverStore {
         let fileName = Self.qqFileName(albumMID)
         if let url = existingFile(fileName) {
             entries[Self.qqAlbumKey(albumMID)] = Entry(file: fileName, source: "qq",
-                                                       negativeKind: nil, checkedAt: now())
+                                                       negativeKind: nil, checkedAt: now(),
+                                                       matcherVersion: Self.matcherVersion)
             return .video(url)
         }
         if isCurrentNegative(entries[Self.qqAlbumKey(albumMID)]) {
@@ -654,7 +669,8 @@ final class OfficialDynamicCoverStore {
                                              fileName: fileName, expectedSize: stream.size,
                                              deadline: deadline)
                 entries[Self.qqAlbumKey(albumMID)] = Entry(file: fileName, source: "qq",
-                                                           negativeKind: nil, checkedAt: now())
+                                                           negativeKind: nil, checkedAt: now(),
+                                                           matcherVersion: Self.matcherVersion)
                 return .video(url)
             } catch is CancellationError {
                 throw CancellationError()
@@ -698,9 +714,11 @@ final class OfficialDynamicCoverStore {
                                  title: Self.string(item["songname"]) ?? "",
                                  artists: Self.array(item["singer"])?.compactMap { Self.string($0["name"]) } ?? [],
                                  album: Self.string(item["albumname"]) ?? Self.string(item["albumName"]) ?? "",
-                                 duration: TimeInterval(Self.int(item["interval"]) ?? 0))
+                                 duration: TimeInterval(Self.int(item["interval"]) ?? 0),
+                                 coverURL: Self.qqAlbumCoverURL(mid))
             }
-            let strict = Self.strictCandidates(candidates, info: info)
+            let strict = await coverGate(Self.strictCandidates(candidates, info: info),
+                                         info: info, deadline: deadline)
             guard strict.count == 1 else { return .unmatched }
             return .matched(strict[0].id)
         }
@@ -733,8 +751,10 @@ final class OfficialDynamicCoverStore {
                 }
                 let candidate = Candidate(id: detail.albumMID, title: detail.title,
                                           artists: detail.artists, album: detail.album,
-                                          duration: detail.duration)
-                if Self.strictCandidates([candidate], info: info).count == 1 {
+                                          duration: detail.duration,
+                                          coverURL: Self.qqAlbumCoverURL(detail.albumMID))
+                if await coverGate(Self.strictCandidates([candidate], info: info),
+                                   info: info, deadline: deadline).count == 1 {
                     return .matched(detail.albumMID)
                 }
             }
@@ -745,11 +765,18 @@ final class OfficialDynamicCoverStore {
                 guard let mid = Self.string(album["mid"]), !mid.isEmpty,
                       let name = Self.string(album["name"]),
                       MotionCoverMatcher.sameRelease(name, info.album),
+                      !MotionCoverMatcher.variantMismatch(
+                          candidateTitle: name, candidateAlbum: name,
+                          ownTitle: info.title, ownAlbum: info.album),
                       let singer = Self.string(album["singer"]),
                       MotionCoverMatcher.artistMatches(singer, info.artists[0]) else { return nil }
                 return mid
             }
-            if albumHits.count == 1 { return .matched(albumHits[0]) }
+            if albumHits.count == 1,
+               await coverAgrees(candidateCover: Self.qqAlbumCoverURL(albumHits[0]),
+                                 info: info, deadline: deadline) {
+                return .matched(albumHits[0])
+            }
         }
         return .unmatched
     }
@@ -786,7 +813,10 @@ final class OfficialDynamicCoverStore {
     /// Sanity check for an exact song-mid resolution: the detail must be
     /// the same song, not whatever a stale mid now points at.
     private static func detailMatches(_ detail: QQSongDetail, info: TrackInfo) -> Bool {
-        guard MotionCoverMatcher.titleMatches(detail.title, info.title) else { return false }
+        guard MotionCoverMatcher.titleMatches(detail.title, info.title),
+              !MotionCoverMatcher.variantMismatch(
+                  candidateTitle: detail.title, candidateAlbum: detail.album,
+                  ownTitle: info.title, ownAlbum: info.album) else { return false }
         guard let main = info.artists.first else { return true }
         return detail.artists.contains { MotionCoverMatcher.artistMatches($0, main) }
     }
@@ -888,6 +918,9 @@ final class OfficialDynamicCoverStore {
         let artists: [String]
         let album: String
         let duration: TimeInterval
+        /// Candidate album cover, for fingerprint gating against the
+        /// playing track's own cover.
+        let coverURL: URL?
     }
 
     private static func canSearch(_ info: TrackInfo) -> Bool {
@@ -908,8 +941,9 @@ final class OfficialDynamicCoverStore {
         let passing = candidates.filter { candidate in
             guard seen.insert(candidate.id).inserted,
                   MotionCoverMatcher.titleMatches(candidate.title, info.title),
-                  !isRejectedVariant(candidate.title, info: info),
-                  !isRejectedAlbumVariant(candidate.album, info: info),
+                  !MotionCoverMatcher.variantMismatch(
+                      candidateTitle: candidate.title, candidateAlbum: candidate.album,
+                      ownTitle: info.title, ownAlbum: info.album),
                   candidate.artists.contains(where: { !MotionCoverMatcher.artistKeys($0).isDisjoint(with: mainKeys) })
             else { return false }
             let albumAgrees = !info.album.isEmpty && !candidate.album.isEmpty
@@ -941,23 +975,51 @@ final class OfficialDynamicCoverStore {
         return passing.filter { score($0) == best }
     }
 
-    /// A different-language or live album edition is a different
-    /// release even at the same duration ("嘉宾 (粤语版)" matched the
-    /// Mandarin single before this check).
-    private static func isRejectedAlbumVariant(_ album: String, info: TrackInfo) -> Bool {
-        let markers = ["粤语版", "国语版", "live", "现场", "伴奏", "纯音乐", "karaoke"]
-        let candidate = MotionCoverMatcher.normalized(album)
-        let own = MotionCoverMatcher.normalized(info.album)
-        return markers.contains { candidate.contains($0) && !own.contains($0) }
+    // MARK: - Cover gate
+
+    static func qqAlbumCoverURL(_ albumMID: String) -> URL? {
+        URL(string: "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMID).jpg")
     }
 
-    private static func isRejectedVariant(_ title: String, info: TrackInfo) -> Bool {
-        let markers = ["live", "现场", "演唱会", "翻唱", "cover", "伴奏", "纯音乐",
-                       "karaoke", "remix", "混音", "spedup", "slowed", "加速", "减速",
-                       "女声版", "男声版", "原唱"]
-        let candidate = MotionCoverMatcher.normalized(title)
-        let own = MotionCoverMatcher.normalized(info.title)
-        return markers.contains { candidate.contains($0) && !own.contains($0) }
+    /// Cover-first gate: a candidate whose album cover is a
+    /// different picture from the playing track's cover is a
+    /// different release (original vs re-recording share title and
+    /// duration; the cover does not lie) and is dropped whatever
+    /// the text match said. Covers that cannot be fetched or
+    /// compared keep the strict text result as fallback.
+    private func coverGate(_ candidates: [Candidate], info: TrackInfo,
+                           deadline: Date) async -> [Candidate] {
+        guard !candidates.isEmpty else { return candidates }
+        var kept: [Candidate] = []
+        for candidate in candidates {
+            if await coverAgrees(candidateCover: candidate.coverURL,
+                                 info: info, deadline: deadline) {
+                kept.append(candidate)
+            }
+        }
+        return kept
+    }
+
+    private func coverAgrees(candidateCover: URL?, info: TrackInfo,
+                             deadline: Date) async -> Bool {
+        guard let candidateCover, let ownCover = info.coverURL else { return true }
+        if CoverFingerprint.sameImageAddress(candidateCover, ownCover) { return true }
+        guard let ownData = await coverImageData(ownCover, deadline: deadline),
+              let own = CoverFingerprint.hash(imageData: ownData),
+              let candidateData = await coverImageData(candidateCover, deadline: deadline),
+              let candidate = CoverFingerprint.hash(imageData: candidateData)
+        else { return true }
+        return CoverFingerprint.isSameCover(own, candidate)
+    }
+
+    private func coverImageData(_ url: URL, deadline: Date) async -> Data? {
+        let target = url.absoluteString.resizedImageURL(300) ?? url
+        var request = URLRequest(url: target)
+        request.timeoutInterval = (try? remaining(deadline)) ?? 5
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              data.count <= 5 * 1024 * 1024 else { return nil }
+        return data
     }
 
     // MARK: - Transport
@@ -1102,7 +1164,7 @@ final class OfficialDynamicCoverStore {
     }
 
     private func save() {
-        entries = entries.filter { $0.value.file != nil || isCurrentNegative($0.value) }
+        entries = entries.filter { ($0.value.file != nil && $0.value.matcherVersion == Self.matcherVersion) || isCurrentNegative($0.value) }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? JSONEncoder().encode(entries).write(to: Self.index(in: directory), options: .atomic)
     }

@@ -25,7 +25,7 @@ enum SourceSpeedTester {
         for match in regex.matches(in: script, range: NSRange(location: 0, length: ns.length)) {
             let text = ns.substring(with: match.range)
             guard let url = URL(string: text), let host = url.host,
-                  seen.insert(host).inserted else { continue }
+                  seen.insert(url.port.map { "\(host):\($0)" } ?? host).inserted else { continue }
             urls.append(url)
             if urls.count >= 12 { break }
         }
@@ -50,7 +50,8 @@ enum SourceSpeedTester {
     }
 
     private static func measure(_ url: URL) async -> SourceNodeSpeed {
-        let host = url.host ?? url.absoluteString
+        let host = url.host.map { base in url.port.map { "\(base):\($0)" } ?? base }
+            ?? url.absoluteString
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 6
         configuration.timeoutIntervalForResource = 6

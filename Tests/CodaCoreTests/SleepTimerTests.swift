@@ -31,6 +31,22 @@ import Testing
         #expect(count == 2)
     }
 
+    /// Replacing a timer (either mode) fires onCancelled so a
+    /// fade-out already in progress restores the volume instead
+    /// of leaving playback faded under the new timer.
+    @Test func replacingATimerFiresOnCancelled() {
+        let timer = SleepTimer()
+        var cancellations = 0
+        timer.onCancelled = { cancellations += 1 }
+
+        timer.schedule(afterMinutes: 30)
+        timer.schedule(afterMinutes: 15)
+        timer.scheduleAtEndOfCurrentTrack()
+        #expect(cancellations == 3)
+        timer.cancel()
+        #expect(cancellations == 4)
+    }
+
     @Test func consumingIsOnlyForTheEndOfTrackMode() {
         let timer = SleepTimer()
         timer.schedule(afterMinutes: 30)

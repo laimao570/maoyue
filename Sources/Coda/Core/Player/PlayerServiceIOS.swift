@@ -101,7 +101,51 @@ final class PlayerService: ObservableObject {
             // the previous song. Lyrics/position are still the old
             // song's at this point; publish suppresses both.
             WidgetPublisher.publish(player: self, isTrackChange: true)
+            loadAudioProfile(for: currentTrack)
         }
+    }
+
+    /// Measured waveform/loudness/silence profile of the current
+    /// track (cached audio only; nil = plain progress bar, unity
+    /// gain, no silence skipping — nothing estimated).
+    @Published private(set) var audioProfile: TrackAudioProfile?
+    private var loudnessTrim: Float = 1
+    private var tailSilenceSkippedTrackID: Int?
+
+    private func loadAudioProfile(for track: Track?) {
+        audioProfile = nil
+        loudnessTrim = 1
+        tailSilenceSkippedTrackID = nil
+        applyEffectiveVolume()
+        guard let track else { return }
+        Task { @MainActor [weak self] in
+            let profile = await TrackAudioProfiler.shared.profile(trackID: track.id)
+            guard let self, self.currentTrack?.id == track.id,
+                  let profile else { return }
+            // A cached file whose length disagrees with the track
+            // is a different edit/version (or a trial fragment):
+            // its waveform, loudness and silence bounds do not
+            // describe what is playing, so use none of them.
+            if track.duration > 0,
+               abs(profile.duration - track.duration) > 4 { return }
+            self.audioProfile = profile
+            if SettingsManager.shared.loudnessNormalizationEnabled {
+                self.loudnessTrim = profile.loudnessTrim
+                self.applyEffectiveVolume()
+            }
+            if SettingsManager.shared.skipSilenceEnabled,
+               profile.headSilenceEnd > 0,
+               self.livePlaybackTime < profile.headSilenceEnd - 0.5 {
+                self.seek(to: profile.headSilenceEnd)
+            }
+        }
+    }
+
+    /// User volume times the measured loudness trim. Sleep-fade
+    /// and crossfade write the engine gain directly and restore
+    /// through here when they finish.
+    private func applyEffectiveVolume() {
+        engine.volume = min(max(volume * loudnessTrim, 0), 1)
     }
     /// Positive values display lyrics earlier; integer tenths avoid rounding drift.
     @Published private(set) var lyricsTimingSteps = 0 {
@@ -123,6 +167,7 @@ final class PlayerService: ObservableObject {
         let key = "lyrics.timing.\(track.id)"
         if steps == 0 { UserDefaults.standard.removeObject(forKey: key) }
         else { UserDefaults.standard.set(steps, forKey: key) }
+        WidgetPublisher.publish(player: self, forceCritical: true)
     }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
@@ -139,10 +184,23 @@ final class PlayerService: ObservableObject {
     @Published private var trackResolution: (generation: Int, task: Task<Void, Never>)?
     private var qishuiPrefetch: (trackID: String, quality: AudioQuality, task: Task<Void, Never>)?
     @Published private(set) var isPlaying = false {
-        didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting(); WidgetPublisher.publish(player: self) }
+        didSet {
+            updateLyricsCursor(at: livePlaybackTime)
+            samplePlaybackReporting()
+            // Pause/resume rebuilds the widget timeline immediately:
+            // paused snapshots carry no upcoming entries, resumed
+            // ones re-date every future line from now.
+            WidgetPublisher.publish(player: self, forceCritical: true)
+        }
     }
     @Published private(set) var isBuffering = false {
-        didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting() }
+        didSet {
+            updateLyricsCursor(at: livePlaybackTime)
+            samplePlaybackReporting()
+            if !isBuffering, isPlaying {
+                WidgetPublisher.publish(player: self, forceCritical: true)
+            }
+        }
     }
     @Published private(set) var duration: TimeInterval = 0
     typealias AudioQualityBadgeState = PlaybackState.AudioQualityBadge
@@ -207,7 +265,7 @@ final class PlayerService: ObservableObject {
     @Published private(set) var shuffleEnabled = false
     @Published var volume: Float = 1 {
         didSet {
-            engine.volume = volume
+            applyEffectiveVolume()
             UserDefaults.standard.set(volume, forKey: "player.volume")
         }
     }
@@ -218,7 +276,9 @@ final class PlayerService: ObservableObject {
     /// final value to `volume` on drag end, which publishes once and
     /// persists it.
     func setVolumeLive(_ value: Float) {
-        engine.volume = min(max(value, 0), 1)
+        // Same loudness trim as the committed volume, so letting
+        // go of the slider does not jump.
+        engine.volume = min(max(value * loudnessTrim, 0), 1)
     }
 
     @Published private(set) var isFMMode = false
@@ -400,6 +460,8 @@ final class PlayerService: ObservableObject {
     private var networkObservation: AnyCancellable?
     private var equalizerObservation: AnyCancellable?
     private var autoMixObservation: AnyCancellable?
+    private var loudnessObservation: AnyCancellable?
+    private var skipSilenceObservation: AnyCancellable?
     private var offlineActivatedScope: String?
     /// Set by an automatic advance and consumed by `startPlaying`: a song that
     /// turns out to be missing offline is skipped rather than reported.
@@ -420,7 +482,14 @@ final class PlayerService: ObservableObject {
 
     private init() {
         sleepTimer.onDeadlineReached = { [weak self] in
+            self?.finishSleepFade()
             self?.pause()
+        }
+        sleepTimer.onFadeOutStart = { [weak self] in
+            self?.beginSleepFade()
+        }
+        sleepTimer.onCancelled = { [weak self] in
+            self?.cancelSleepFade()
         }
         // The iPad uses the system volume control; avoid a second persisted
         // gain underneath it. Other layouts retain their in-app volume control.
@@ -533,6 +602,42 @@ final class PlayerService: ObservableObject {
                 await self.autoMixAnalysisDownloader.clear()
             }
         }
+        // Loudness normalization / skip-silence apply to the song
+        // already playing, not only from the next track: toggling
+        // either switch mid-song must be audible at once (or the
+        // switch reads as a fake). @Published fires before the new
+        // value lands, so read the incoming value.
+        loudnessObservation = SettingsManager.shared
+            .$loudnessNormalizationEnabled
+            .removeDuplicates().dropFirst().sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled, let profile = self.audioProfile {
+                    self.loudnessTrim = profile.loudnessTrim
+                } else {
+                    self.loudnessTrim = 1
+                    if enabled, self.audioProfile == nil {
+                        self.loadAudioProfile(for: self.currentTrack)
+                        return
+                    }
+                }
+                self.applyEffectiveVolume()
+            }
+        skipSilenceObservation = SettingsManager.shared
+            .$skipSilenceEnabled
+            .removeDuplicates().dropFirst().sink { [weak self] enabled in
+                guard let self, enabled,
+                      let profile = self.audioProfile else {
+                    if enabled { self?.loadAudioProfile(for: self?.currentTrack) }
+                    return
+                }
+                // Tail silence is re-checked every clock tick; the
+                // head only needs this one jump when switched on
+                // while still inside the measured intro gap.
+                if profile.headSilenceEnd > 0,
+                   self.livePlaybackTime < profile.headSilenceEnd - 0.5 {
+                    self.seek(to: profile.headSilenceEnd)
+                }
+            }
         // Smart-mix planning: the coordinator hands each plan to the
         // player once per pair; the player arms its spare deck from it
         // in smartCrossfadeTick.
@@ -637,9 +742,14 @@ final class PlayerService: ObservableObject {
             let shouldResume = wasPlayingBeforeInterruption && options.contains(.shouldResume)
             wasPlayingBeforeInterruption = false
             guard shouldResume else { return }
+            // Hand the session back in playback shape and re-claim
+            // Now Playing, or the island can stay pointed at the
+            // interrupting app (call / Siri / alarm).
+            reactivatePlaybackSession()
             engine.play()
             isPlaying = engine.state == .playing || engine.state == .loading
-            NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+            NowPlayingManager.shared.reassertOwnership(
+                elapsed: progress, rate: isPlaying ? 1 : 0)
         @unknown default:
             break
         }
@@ -761,12 +871,17 @@ final class PlayerService: ObservableObject {
             startPlaying(track, resumeAt: progress)
             return
         } else {
+            // Claim the audio session before playing so the system
+            // media island / lock card belong to 猫乐, not whichever
+            // app played last while we were paused.
+            reactivatePlaybackSession()
             engine.play()
             zzTrace("toggle engine.play state=\(engine.state) t=\(String(describing: engine.currentPlaybackTime)) progress=\(progress)")
             isPlaying = engine.state == .playing || engine.state == .loading
             if isPlaying { scrobbleStartIfNeeded() }
         }
-        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+        NowPlayingManager.shared.reassertOwnership(
+            elapsed: progress, rate: isPlaying ? 1 : 0)
     }
 
     func pause() {
@@ -786,8 +901,49 @@ final class PlayerService: ObservableObject {
         crossfade?.deck.pause()
         isPlaying = false
         AudioSpectrum.shared.reset()
-        NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+        NowPlayingManager.shared.reassertOwnership(elapsed: progress, rate: 0)
         persistState()
+    }
+
+    // MARK: - Sleep timer fade-out (1.1.7, 借鉴 Musify)
+
+    private var sleepFadeTask: Task<Void, Never>?
+
+    /// Ramps the live gain to silence over the timer's last
+    /// 30 seconds (cosine curve), without touching the persisted
+    /// volume. Cancelling the timer restores it at once.
+    private func beginSleepFade() {
+        sleepFadeTask?.cancel()
+        let steps = 60
+        sleepFadeTask = Task { @MainActor [weak self] in
+            for step in 1...steps {
+                try? await Task.sleep(
+                    for: .seconds(SleepTimer.fadeOutSeconds / Double(steps)))
+                guard let self, !Task.isCancelled else { return }
+                let t = Double(step) / Double(steps)
+                let gain = Float(cos(t * .pi / 2))
+                // Read the live user volume + loudness trim each
+                // step: dragging the volume during the fade is
+                // honoured instead of overwritten by a stale start.
+                self.engine.volume = min(
+                    max(self.volume * self.loudnessTrim, 0), 1) * gain
+            }
+        }
+    }
+
+    private func cancelSleepFade() {
+        guard sleepFadeTask != nil else { return }
+        sleepFadeTask?.cancel()
+        sleepFadeTask = nil
+        applyEffectiveVolume()
+    }
+
+    /// Deadline reached: stop the ramp and restore the real
+    /// volume so the next play is not silent.
+    private func finishSleepFade() {
+        sleepFadeTask?.cancel()
+        sleepFadeTask = nil
+        applyEffectiveVolume()
     }
 
     // Manual skips cut straight to the next/previous song: MeloX's
@@ -887,7 +1043,11 @@ final class PlayerService: ObservableObject {
         updateLyricsCursor(at: target)
         lyricsCursor.seekRevision &+= 1
         NowPlayingManager.shared.updateElapsed(target, rate: 0)
-        WidgetPublisher.publish(player: self)
+        // Rebuild the widget lyric timeline from the seek target
+        // now — livePlaybackTime still reports the pre-seek
+        // position until the engine lands.
+        WidgetPublisher.publish(player: self, positionOverride: target,
+                                forceCritical: true)
         persistState()
     }
 
@@ -1116,6 +1276,9 @@ final class PlayerService: ObservableObject {
         updateLyricsCursor(at: progress)
         lyricsCursor.seekRevision &+= 1
         NowPlayingManager.shared.updateElapsed(progress, rate: Double(engine.rate))
+        // Seek landed: rebuild the widget timeline from the real
+        // position so its lyrics keep walking after a scrub.
+        WidgetPublisher.publish(player: self, forceCritical: true)
         let completion = seekCompletion
         seekCompletion = nil
         completion?()
@@ -1144,6 +1307,12 @@ final class PlayerService: ObservableObject {
     /// Reanchor from the engine before showing lyrics after system overlays or
     /// background suspension; a projected clock may span missed engine events.
     func refreshPlaybackPresentation() {
+        // Returning to the foreground: re-claim the system media
+        // island so tapping it comes back to 猫乐.
+        if currentTrack != nil {
+            NowPlayingManager.shared.reassertOwnership(
+                elapsed: livePlaybackTime, rate: isPlaying ? 1 : 0)
+        }
         samplePlaybackClock()
         updateLyricsCursor(at: livePlaybackTime)
         lyricsCursor.seekRevision &+= 1
@@ -1152,6 +1321,19 @@ final class PlayerService: ObservableObject {
     private func samplePlaybackClock() {
         guard !isScrubbing, pendingSeek == nil,
               let seconds = engine.currentPlaybackTime, seconds.isFinite else { return }
+        // Skip-silence (measured tail): advance once when playback
+        // reaches the trailing silence, unless a crossfade already
+        // owns the seam.
+        if SettingsManager.shared.skipSilenceEnabled,
+           crossfade == nil, isPlaying,
+           let track = currentTrack,
+           tailSilenceSkippedTrackID != track.id,
+           let tailStart = audioProfile?.tailSilenceStart,
+           seconds >= tailStart {
+            tailSilenceSkippedTrackID = track.id
+            advanceToNext(userInitiated: false)
+            return
+        }
         samplePlaybackReporting(position: seconds, advancing: isPlaying && engine.state == .playing && !isBuffering)
         updateLyricsCursor(at: seconds)
         if let actualDuration = engine.playbackDuration(referenceDuration: currentTrack?.duration ?? duration), abs(actualDuration - duration) > 0.1 {
@@ -1556,12 +1738,17 @@ final class PlayerService: ObservableObject {
                 let fadeStart = duration - xf.fadeDuration
                 t = min(max((now - fadeStart) / xf.fadeDuration, 0), 1)
             }
+            // Outgoing keeps its measured loudness trim through the
+            // fade (dropping it would jump the level at fade start);
+            // the incoming song's trim is applied when its profile
+            // loads after the swap.
             let base = volume
+            let outgoingBase = min(max(volume * loudnessTrim, 0), 1)
             // MeloX's envelope: the progress is smoothstepped before the
             // cos/sin (equal-power) gains, so the fade eases in and out
             // instead of starting and ending abruptly.
             let gains = AutoMixFadeEnvelope.gains(at: t, curve: xf.fadeCurve)
-            engine.volume = base * gains.outgoing
+            engine.volume = outgoingBase * gains.outgoing
             xf.deck.volume = base * gains.incoming
             // Publish the handover progress for the "混音中" pill
             // (same as the smart tick). At 1 the pill hides — the
@@ -1732,8 +1919,9 @@ final class PlayerService: ObservableObject {
                 autoMixIncomingSongName = xf.track.name
             }
             let base = volume
+            let outgoingBase = min(max(volume * loudnessTrim, 0), 1)
             let gains = AutoMixFadeEnvelope.gains(at: progress, curve: plan.fadeCurve)
-            engine.volume = base * gains.outgoing
+            engine.volume = outgoingBase * gains.outgoing
             xf.deck.volume = base * gains.incoming
             engine.rate = AutoMixTempoEnvelope.playbackRate(
                 at: progress, startRate: 1, endRate: plan.outgoingEndPlaybackRate)
@@ -2124,8 +2312,9 @@ final class PlayerService: ObservableObject {
         xf.deck.onFailure = nil
         xf.deck.clear()
         if let lease = xf.cacheLease { releaseAudioCacheLease(lease) }
-        // The fade may have lowered the outgoing deck: put it back.
-        engine.volume = volume
+        // The fade may have lowered the outgoing deck: put it back
+        // (with its loudness trim, not bare user volume).
+        applyEffectiveVolume()
         if xf.plan != nil {
             // A smart fade may have ramped the outgoing deck's rate and
             // bent its EQ: put both back before the song plays on alone.

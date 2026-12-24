@@ -29,6 +29,9 @@ enum AppleMusicPage {
         let title: String
         let artists: [String]
         let tracks: [AlbumTrack]
+        /// The still album cover, for fingerprint comparison against
+        /// the playing track's cover (original vs re-recording).
+        let artworkURL: URL?
         /// HLS master playlists: the 3:4 cut made for phones, and the square one.
         let tallVideo: URL?
         let squareVideo: URL?
@@ -97,8 +100,39 @@ enum AppleMusicPage {
                                   duration: (item["duration"] as? Double ?? 0) / 1000)
             }
         return Album(id: id, title: title, artists: artists, tracks: tracks,
+                     artworkURL: artworkURL(in: header),
                      tallVideo: video(header["tallVideoArtwork"], "motionDetailTall"),
                      squareVideo: video(header["videoArtwork"], "motionDetailSquare"))
+    }
+
+    /// The still cover address inside the header's artwork payloads.
+    /// The shape is undocumented, so walk the header for mzstatic
+    /// image addresses and keep the largest square-ish one; video
+    /// playlist addresses never end in an image extension.
+    private static func artworkURL(in header: Object) -> URL? {
+        var best: (url: URL, size: Int)?
+        func walk(_ value: Any) {
+            switch value {
+            case let text as String:
+                guard text.hasPrefix("https://"), text.contains("mzstatic.com") else { return }
+                let lower = text.lowercased()
+                guard lower.hasSuffix(".jpg") || lower.hasSuffix(".png")
+                        || lower.hasSuffix(".webp") else { return }
+                let size = lower.range(of: #"/(\d+)x(\d+)"#, options: .regularExpression)
+                    .flatMap { Int(lower[$0].dropFirst().split(separator: "x").first ?? "") } ?? 0
+                if let url = URL(string: text), size >= (best?.size ?? -1) {
+                    best = (url, size)
+                }
+            case let object as Object:
+                object.values.forEach(walk)
+            case let array as [Any]:
+                array.forEach(walk)
+            default:
+                break
+            }
+        }
+        walk(header)
+        return best?.url
     }
 
     private static func video(_ artwork: Any?, _ key: String) -> URL? {

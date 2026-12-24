@@ -36,21 +36,40 @@ final class CustomSourcesPresentation: ObservableObject {
     /// failures are reported per file in plain Chinese instead of silently.
     func importFiles(_ urls: [URL]) {
         guard !isImporting, !urls.isEmpty else { return }
+        // Copy picked files into our own temp directory NOW, while
+        // the picker's security scope is unquestionably alive.
+        // Starting access later, inside an async task after the
+        // picker dismissed, intermittently lost the scope and the
+        // read failed with a permission error — "JS 文件无法导入"
+        // even though the script itself was fine (all 28 of the
+        // user's real scripts decode and pass validation locally).
+        var staged: [(url: URL, name: String)] = []
+        var failures: [String] = []
+        for url in urls {
+            do {
+                staged.append((try Self.stagePickedFile(url),
+                               url.lastPathComponent))
+            } catch {
+                failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
+            }
+        }
         isImporting = true
         Task { @MainActor in
-            defer { isImporting = false }
+            defer {
+                isImporting = false
+                staged.forEach { try? FileManager.default.removeItem(at: $0.url) }
+            }
             var imported: [String] = []
-            var failures: [String] = []
-            for url in urls {
+            for item in staged {
                 do {
-                    let data = try await Self.readPickedFile(url)
+                    let data = try Data(contentsOf: item.url)
                     // Saved = imported. Script loading continues in the
                     // background and its result shows on the row; it must
                     // not turn a successful import into a failure message.
-                    let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
+                    let source = try await CustomSourceStore.shared.importScript(data, fileName: item.name)
                     imported.append(source.name)
                 } catch {
-                    failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
+                    failures.append("「\(item.name)」\(error.localizedDescription)")
                 }
             }
             if !imported.isEmpty {
@@ -64,11 +83,21 @@ final class CustomSourcesPresentation: ObservableObject {
         }
     }
 
-    /// Reads a picked file through the security scope, downloading it first
-    /// when it is still an iCloud placeholder (a plain `Data(contentsOf:)`
-    /// on an undownloaded placeholder throws or reads nothing, which looked
-    /// like "local files cannot be imported").
-    private nonisolated static func readPickedFile(_ url: URL) async throws -> Data {
+    /// Copies a picked file into a temp staging file under its
+    /// security scope. iCloud placeholders are downloaded first
+    /// (a plain read on an undownloaded placeholder throws or
+    /// reads nothing, which looked like "local files cannot be
+    /// imported"); the wait is bounded and synchronous because
+    /// the scope must be held throughout.
+    private nonisolated static func stagePickedFile(_ url: URL) throws -> URL {
+        let data = try readPickedFileSync(url)
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("maoyue-import-\(UUID().uuidString).js")
+        try data.write(to: staged, options: .atomic)
+        return staged
+    }
+
+    private nonisolated static func readPickedFileSync(_ url: URL) throws -> Data {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
@@ -87,29 +116,25 @@ final class CustomSourcesPresentation: ObservableObject {
                 let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
                     .ubiquitousItemDownloadingStatus
                 if status == .current || status == .downloaded { break }
-                try await Task.sleep(for: .milliseconds(200))
+                Thread.sleep(forTimeInterval: 0.2)
             }
         }
         // Coordinated read first (file providers, iCloud); if coordination
         // itself fails, fall back to a plain read before giving up, and
         // report the real underlying error either way.
         do {
-            return try await withCheckedThrowingContinuation { continuation in
-                let resumed = ResumeGuard()
-                let coordinator = NSFileCoordinator(filePresenter: nil)
-                var coordinationError: NSError?
-                coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
-                    do {
-                        let data = try Data(contentsOf: readURL)
-                        if resumed.claim() { continuation.resume(returning: data) }
-                    } catch {
-                        if resumed.claim() { continuation.resume(throwing: error) }
-                    }
-                }
-                if let coordinationError, resumed.claim() {
-                    continuation.resume(throwing: coordinationError)
-                }
+            var result: Result<Data, Error>?
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            var coordinationError: NSError?
+            coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
+                result = Result { try Data(contentsOf: readURL) }
             }
+            if let coordinationError { throw coordinationError }
+            guard let result else {
+                throw NSError(domain: "maoyue.custom-source", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试")])
+            }
+            return try result.get()
         } catch {
             do {
                 return try Data(contentsOf: url)
@@ -248,6 +273,18 @@ struct CustomSourcesSection: View {
                     .font(Theme.Typography.caption)
                     .foregroundStyle(.secondary)
             }
+            Button { sortBySpeed() } label: {
+                Label("按测速排序（快到慢）", systemImage: "arrow.up.arrow.down")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .modifier(AccountActionStyle())
+            // Sorting is a whole-list decision: only once every enabled
+            // source has a result (全部节点测速, or each tested by hand),
+            // never after testing just one and sinking the rest untested.
+            .disabled(isTestingAll
+                      || !store.sources.contains { $0.isEnabled }
+                      || store.sources.contains { $0.isEnabled && speedResults[$0.id] == nil })
             ForEach(store.sources) { source in
                 row(source)
                     .background {
@@ -347,6 +384,28 @@ struct CustomSourcesSection: View {
                 allSpeedSummary = String(localized: "测完 \(enabled.count) 个音源：\(total) 个节点全部不可达")
             }
         }
+    }
+
+    /// One tap after a speed test: enabled sources reorder by
+    /// their fastest node, quick to slow; unreachable sources sink
+    /// below reachable ones, untested/disabled keep their relative
+    /// order at the end. The new order persists in the store and
+    /// is the order playback tries sources in.
+    private func sortBySpeed() {
+        // Reachable (fastest first) < untested < tested-but-unreachable.
+        func rank(_ source: CustomSource) -> (Int, Int) {
+            guard let results = speedResults[source.id] else { return (1, 0) }
+            guard let best = results.compactMap({ $0.milliseconds }).min() else { return (2, 0) }
+            return (0, best)
+        }
+        let enabled = store.sources.filter { $0.isEnabled }
+        let ranked = enabled.enumerated().sorted { lhs, rhs in
+            let left = rank(lhs.element), right = rank(rhs.element)
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }.map { $0.element.id }
+        let rest = store.sources.filter { !$0.isEnabled }.map { $0.id }
+        withAnimation { store.reorder(ids: ranked + rest) }
+        ToastCenter.shared.show(String(localized: "已按测速排序，播放时按此顺序选源"))
     }
 
     private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {

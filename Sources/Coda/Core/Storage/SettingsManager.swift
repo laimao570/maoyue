@@ -213,6 +213,10 @@ final class SettingsManager: ObservableObject {
         static let mvCover = "settings.mvCoverEnabled"
         static let lyricCover = "settings.lyricCoverEnabled"
         static let lockScreenLyricArtist = "settings.lockScreenLyricArtistEnabled"
+        static let lyricAmbience = "settings.lyricAmbienceEnabled"
+        static let duetLyrics = "settings.duetLyricsEnabled"
+        static let loudnessNormalization = "settings.loudnessNormalizationEnabled"
+        static let skipSilence = "settings.skipSilenceEnabled"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
     }
@@ -274,6 +278,37 @@ final class SettingsManager: ObservableObject {
     /// paused restores the artist name. On by default.
     @Published var lockScreenLyricArtistEnabled: Bool {
         didSet { UserDefaults.standard.set(lockScreenLyricArtistEnabled, forKey: Keys.lockScreenLyricArtist) }
+    }
+
+    /// Ambient glow behind the lock-screen lyric column, coloured
+    /// by the song's mood (warm pulse / cool breath / neutral).
+    /// On by default: it only tints the blurred cover, lyrics and
+    /// layout are untouched, and it is the visible point of the
+    /// feature. Off restores the plain blurred cover.
+    @Published var lyricAmbienceEnabled: Bool {
+        didSet { UserDefaults.standard.set(lyricAmbienceEnabled, forKey: Keys.lyricAmbience) }
+    }
+
+    /// Duet layout: two-voice songs split left/right (together in
+    /// the middle) in the player and on the lock-screen lyric
+    /// cover. On by default; songs without duet evidence render
+    /// exactly as before either way.
+    @Published var duetLyricsEnabled: Bool {
+        didSet { UserDefaults.standard.set(duetLyricsEnabled, forKey: Keys.duetLyrics) }
+    }
+
+    /// Loudness normalization (借鉴 Spotube): per-track gain trim
+    /// measured from the cached audio file's RMS level. Off by
+    /// default; tracks without a cached file play at unity gain —
+    /// nothing is estimated.
+    @Published var loudnessNormalizationEnabled: Bool {
+        didSet { UserDefaults.standard.set(loudnessNormalizationEnabled, forKey: Keys.loudnessNormalization) }
+    }
+
+    /// Skip head/tail silence measured from the cached audio
+    /// file. Off by default; no cached file, no skipping.
+    @Published var skipSilenceEnabled: Bool {
+        didSet { UserDefaults.standard.set(skipSilenceEnabled, forKey: Keys.skipSilence) }
     }
 
     /// When the player page keeps the screen awake.
@@ -520,6 +555,10 @@ final class SettingsManager: ObservableObject {
         mvCoverEnabled = defaults.object(forKey: Keys.mvCover) as? Bool ?? true
         lyricCoverEnabled = defaults.object(forKey: Keys.lyricCover) as? Bool ?? true
         lockScreenLyricArtistEnabled = defaults.object(forKey: Keys.lockScreenLyricArtist) as? Bool ?? true
+        lyricAmbienceEnabled = defaults.object(forKey: Keys.lyricAmbience) as? Bool ?? true
+        duetLyricsEnabled = defaults.object(forKey: Keys.duetLyrics) as? Bool ?? true
+        loudnessNormalizationEnabled = defaults.object(forKey: Keys.loudnessNormalization) as? Bool ?? false
+        skipSilenceEnabled = defaults.object(forKey: Keys.skipSilence) as? Bool ?? false
         playerScreenAwakeMode = defaults.string(forKey: Keys.playerScreenAwakeMode).flatMap(PlayerScreenAwakeMode.init(rawValue:)) ?? .lyrics
         volumeControlMode = defaults.string(forKey: Keys.volumeControlMode).flatMap(PlaybackVolumeControlMode.init(rawValue:)) ?? .system
         alwaysHighestAudioQuality = defaults.bool(forKey: Keys.highestQuality)
@@ -541,8 +580,9 @@ final class SettingsManager: ObservableObject {
         // Carry over the old on/off romaji toggle for anyone who had it on.
         let storedAnnotation = defaults.string(forKey: Keys.annotation).flatMap(LyricsAnnotation.init)
             ?? (defaults.bool(forKey: Keys.showRomaji) ? .romaji : .off)
-        // Furigana no longer has a settings entry; keep only the romaji toggle.
-        let annotation = storedAnnotation == .furigana ? LyricsAnnotation.off : storedAnnotation
+        // 1.1.7: furigana （汉字读音） is a first-class annotation
+        // again alongside romaji; keep whichever was stored.
+        let annotation = storedAnnotation
         lyricsAnnotation = annotation
         defaults.set(annotation.rawValue, forKey: Keys.annotation)
         defaults.set(true, forKey: Keys.verbatimLyrics)

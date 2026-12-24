@@ -1284,13 +1284,18 @@ struct NowPlayingView: View {
     @ViewBuilder
     private var lyricsAnnotationButtonContents: some View {
         if hasLyricsRomaji {
-            iPadPanelButton("", label: "罗马音",
-                            selected: settings.lyricsAnnotation == .romaji,
+            iPadPanelButton("", label: "歌词注音",
+                            selected: settings.lyricsAnnotation != .off,
                             customIcon: Image("LyricsRomaji").renderingMode(.template)) {
-                settings.lyricsAnnotation = settings.lyricsAnnotation == .romaji ? .off : .romaji
+                // Cycle 关闭 → 罗马音 → 汉字读音（假名） → 关闭.
+                settings.lyricsAnnotation = switch settings.lyricsAnnotation {
+                case .off: .romaji
+                case .romaji: .furigana
+                case .furigana: .off
+                }
             }
-            .accessibilityValue(settings.lyricsAnnotation == .romaji ? "已显示" : "已隐藏")
-            .accessibilityHint("切换罗马音的显示")
+            .accessibilityValue(settings.lyricsAnnotation.displayName)
+            .accessibilityHint("切换罗马音与汉字读音的显示")
             .accessibilityIdentifier("iPadLyricsRomajiButton")
         }
         if hasLyricsTranslation {
@@ -1578,6 +1583,7 @@ struct LyricMainText: View {
     let weight: Font.Weight
     let verbatim: Bool
     var inactiveOpacity: Double = 0.45
+    var alignment: NSTextAlignment = .left
 
     @EnvironmentObject private var settings: SettingsManager
 
@@ -1593,14 +1599,16 @@ struct LyricMainText: View {
         // when it activates. The resting ink also keeps one color; brightening
         // it while it fades out would flash the unsung words.
         LyricText(
-            line: line, size: size, weight: weight,
+            line: line, size: size, weight: weight, alignment: alignment,
             color: .white.opacity(isActive && !jumpActive ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity)),
             coreTextLayout: wordTimed
         )
         .opacity(karaoke ? 0 : 1)
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: alignment == .right ? .topTrailing
+                 : alignment == .center ? .top : .topLeading) {
             if karaoke {
-                ActiveKaraokeLyricText(line: line, words: words, size: size, weight: weight)
+                ActiveKaraokeLyricText(line: line, words: words, size: size,
+                                       weight: weight, alignment: alignment)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -1633,6 +1641,7 @@ private struct ActiveKaraokeLyricText: View {
     let words: [LyricWord]
     let size: CGFloat
     let weight: Font.Weight
+    var alignment: NSTextAlignment = .left
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
     @ObservedObject private var windowVisibility = MainWindowVisibility.shared
@@ -1657,6 +1666,7 @@ private struct ActiveKaraokeLyricText: View {
         // playback tick or re-lays out LazyVStack during a karaoke wipe.
         KaraokeLyricLine(
             line: line, words: words, size: size, weight: weight,
+            alignment: alignment,
             revision: cursor.seekRevision,
             playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation
         )

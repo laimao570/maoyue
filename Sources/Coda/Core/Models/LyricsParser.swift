@@ -205,12 +205,25 @@ enum LyricsParser {
         }
         result.timeline = native
         result.lines = native.enumerated().map { adapt($0.element, id: $0.offset, wordTiming: true) }
-        if RomajiTranscriber.isJapanese(result.lines.map(\.text)) {
+        let isJapanese = RomajiTranscriber.isJapanese(result.lines.map(\.text))
+        // A provider-supplied romalrc is itself proof the song is
+        // Japanese, even when the kana-density heuristic misses
+        // (kanji-heavy lines, short lyrics): never discard it.
+        // In that case only kana-bearing lines are transcribed /
+        // annotated, so a Chinese interlude line does not get a
+        // Japanese reading invented for it.
+        let hasProviderRomaji = result.lines.contains {
+            $0.romaji?.trimmingCharacters(in: .whitespaces).isEmpty == false
+        }
+        if isJapanese || hasProviderRomaji {
             for index in result.lines.indices {
+                let text = result.lines[index].text
+                guard isJapanese || RomajiTranscriber.containsKana(text)
+                else { continue }
                 if result.lines[index].romaji == nil {
-                    result.lines[index].romaji = RomajiTranscriber.transcribe(result.lines[index].text)
+                    result.lines[index].romaji = RomajiTranscriber.transcribe(text)
                 }
-                result.lines[index].furigana = Furigana.segments(for: result.lines[index].text)
+                result.lines[index].furigana = Furigana.segments(for: text)
             }
         } else {
             for index in result.lines.indices { result.lines[index].romaji = nil }

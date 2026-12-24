@@ -180,10 +180,13 @@ enum LyricCoverRenderer {
                               lyrics: [TimedLyricLine],
                               start: TimeInterval,
                               duration: TimeInterval,
-                              showTranslation: Bool) -> URL? {
+                              showTranslation: Bool,
+                              ambience: LyricAmbience? = nil,
+                              duetSides: [String: LyricDuetSide] = [:]) -> URL? {
         let url = segmentURL(for: track, lyrics: lyrics,
                              start: start, duration: duration,
-                             showTranslation: showTranslation)
+                             showTranslation: showTranslation,
+                             ambience: ambience, duetSides: duetSides)
         return usable(url) ? url : nil
     }
 
@@ -191,14 +194,29 @@ enum LyricCoverRenderer {
                                    lyrics: [TimedLyricLine],
                                    start: TimeInterval,
                                    duration: TimeInterval,
-                                   showTranslation: Bool) -> URL {
+                                   showTranslation: Bool,
+                                   ambience: LyricAmbience?,
+                                   duetSides: [String: LyricDuetSide]) -> URL {
         let key = MotionCoverStore.artworkKey(track) + "|" + lyricsHash(lyrics)
         let startMS = Int((max(start, 0) * 1000).rounded())
         let durationMS = Int((max(duration, 0) * 1000).rounded())
-        // The translation flag is part of the identity: toggling it
-        // must never reuse a segment rendered the other way.
+        // Translation, ambience and duet layout are part of the
+        // identity: toggling any of them must never reuse a segment
+        // rendered the other way. v8: ambience glow + duet columns.
+        let ambienceTag: String
+        if let ambience {
+            let mood = switch ambience.mood {
+            case .warm: "w"
+            case .cool: "c"
+            case .neutral: "n"
+            }
+            ambienceTag = "a\(mood)\(Int((ambience.intensity * 10).rounded()))"
+        } else {
+            ambienceTag = "a0"
+        }
+        let duetTag = duetSides.values.contains { $0 != .center } ? "d1" : "d0"
         return directory.appendingPathComponent(
-            "lyric-v7-\(stableHash(key))-\(startMS)-\(durationMS)-3x4-t\(showTranslation ? 1 : 0).mp4")
+            "lyric-v8-\(stableHash(key))-\(startMS)-\(durationMS)-3x4-t\(showTranslation ? 1 : 0)-\(ambienceTag)-\(duetTag).mp4")
     }
 
     private static func usable(_ url: URL) -> Bool {
@@ -211,7 +229,7 @@ enum LyricCoverRenderer {
         var material = ""
         material.reserveCapacity(lyrics.count * 24)
         for line in lyrics {
-            material += "\(line.time.bitPattern),\(line.duration?.bitPattern ?? 0),\(line.text)=\(line.translation ?? "");"
+            material += "\(line.time.bitPattern),\(line.duration?.bitPattern ?? 0),\(line.text)=\(line.translation ?? "")@\(line.agent?.identifier ?? "")/\(String(describing: line.agent?.kind))/\(String(describing: line.agent?.alignment));"
             for syllable in line.syllables {
                 material += "\(syllable.startTime.bitPattern)-\(syllable.endTime.bitPattern)\(syllable.text),"
             }
@@ -241,16 +259,20 @@ enum LyricCoverRenderer {
                               token: CoverWorkToken,
                               start: TimeInterval,
                               duration: TimeInterval,
-                              showTranslation: Bool) async -> URL? {
+                              showTranslation: Bool,
+                              ambience: LyricAmbience? = nil,
+                              duetSides: [String: LyricDuetSide] = [:]) async -> URL? {
         if let cached = cachedSegment(for: track, lyrics: lyrics,
                                       start: start, duration: duration,
-                                      showTranslation: showTranslation) {
+                                      showTranslation: showTranslation,
+                                      ambience: ambience, duetSides: duetSides) {
             return cached
         }
         guard !token.isCancelled, duration > 0.5 else { return nil }
         let url = segmentURL(for: track, lyrics: lyrics,
                              start: start, duration: duration,
-                             showTranslation: showTranslation)
+                             showTranslation: showTranslation,
+                             ambience: ambience, duetSides: duetSides)
         let flightKey = url.lastPathComponent
         while true {
             inFlightLock.lock()
@@ -268,7 +290,9 @@ enum LyricCoverRenderer {
                 await renderSegmentImpl(for: track, cover: cover, lyrics: lyrics,
                                         token: token, start: start,
                                         duration: duration,
-                                        showTranslation: showTranslation, url: url)
+                                        showTranslation: showTranslation,
+                                        ambience: ambience, duetSides: duetSides,
+                                        url: url)
             }
             inFlight[flightKey] = task
             inFlightTokens[flightKey] = token
@@ -296,6 +320,8 @@ enum LyricCoverRenderer {
                                           start: TimeInterval,
                                           duration: TimeInterval,
                                           showTranslation: Bool,
+                                          ambience: LyricAmbience?,
+                                          duetSides: [String: LyricDuetSide],
                                           url: URL) async -> URL? {
         let sung = lyrics
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -304,10 +330,13 @@ enum LyricCoverRenderer {
         guard await CoverWorkGate.acquireHeavy(token) else {
             return cachedSegment(for: track, lyrics: lyrics,
                                  start: start, duration: duration,
-                                 showTranslation: showTranslation)
+                                 showTranslation: showTranslation,
+                                 ambience: ambience, duetSides: duetSides)
         }
         var segment = makeSegment(sung: sung, start: start, duration: duration)
         segment.showTranslation = showTranslation
+        segment.ambience = ambience
+        segment.duetSides = duetSides
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
         var result: URL?
@@ -354,6 +383,8 @@ enum LyricCoverRenderer {
         let duration: TimeInterval
         let lines: [(line: TimedLyricLine, next: TimedLyricLine?)]
         var showTranslation = false
+        var ambience: LyricAmbience?
+        var duetSides: [String: LyricDuetSide] = [:]
     }
 
     /// The translation worth drawing: present, non-empty, and not
@@ -410,6 +441,8 @@ enum LyricCoverRenderer {
         let translationFont: UIFont
         /// Base-size block height including the gap under it.
         let blockHeight: CGFloat
+        /// Widest row at base size, for duet right/centre placement.
+        let contentWidth: CGFloat
     }
 
     /// How much larger the current line stands than its neighbours.
@@ -502,10 +535,14 @@ enum LyricCoverRenderer {
                 }
                 height += 6 + block.height
             }
+            let contentWidth = max(
+                rows.map { $0.reduce(CGFloat(0)) { $0 + $1.width } }.max() ?? 0,
+                translationGlyphs.map(\.origin.x).max() ?? 0)
             return LaidOutLine(line: entry.line, glyphs: glyphs, font: font,
                                translationGlyphs: translationGlyphs,
                                translationFont: translationFont,
-                               blockHeight: height + 34)
+                               blockHeight: height + 34,
+                               contentWidth: contentWidth)
         }
     }
 
@@ -791,6 +828,10 @@ enum LyricCoverRenderer {
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
         context.draw(background, in: CGRect(origin: .zero, size: size))
+        if let ambience = segment.ambience {
+            drawAmbienceGlow(context: context, size: size,
+                             ambience: ambience, at: time)
+        }
 
         guard !laidOut.isEmpty else { return }
         let activeIndex = laidOut.lastIndex { $0.line.time <= time } ?? 0
@@ -851,7 +892,7 @@ enum LyricCoverRenderer {
             }
         }
 
-        let leftX = size.width * 0.09
+        let duetActive = segment.duetSides.values.contains { $0 != .center }
         for (index, block) in laidOut.enumerated() {
             guard let placement = placements[index],
                   abs(index - activeIndex) <= 3 else { continue }
@@ -861,6 +902,24 @@ enum LyricCoverRenderer {
             let translationFont = UIFont.systemFont(
                 ofSize: block.translationFont.pointSize * placement.scale,
                 weight: .semibold)
+            // Duet columns: first voice left, second voice right,
+            // together centred. Non-duet songs keep the ordinary
+            // left-aligned column untouched.
+            let leftX: CGFloat
+            if duetActive {
+                switch segment.duetSides[block.line.id] ?? .center {
+                case .left:
+                    leftX = size.width * 0.07
+                case .right:
+                    leftX = size.width * 0.93
+                        - block.contentWidth * placement.scale
+                case .center:
+                    leftX = (size.width
+                        - block.contentWidth * placement.scale) / 2
+                }
+            } else {
+                leftX = size.width * 0.09
+            }
             for glyph in block.glyphs {
                 let point = CGPoint(
                     x: leftX + glyph.origin.x * placement.scale,
@@ -920,6 +979,50 @@ enum LyricCoverRenderer {
         }
         context.setShadow(offset: .zero, blur: 0, color: nil)
 
+    }
+
+    /// Ambient glow over the blurred cover, under the lyrics:
+    /// two soft radial blobs whose alpha and radius breathe on
+    /// the mood's period — warm songs pulse quicker and stronger,
+    /// cool songs breathe slowly. Alpha is capped low so lyric
+    /// contrast never suffers; the frame clock is the song
+    /// timeline, so segments join without a phase jump.
+    private static func drawAmbienceGlow(context: CGContext, size: CGSize,
+                                         ambience: LyricAmbience,
+                                         at time: TimeInterval) {
+        let colors: (UIColor, UIColor) = switch ambience.mood {
+        case .warm:
+            (UIColor(red: 1.0, green: 0.45, blue: 0.20, alpha: 1),
+             UIColor(red: 1.0, green: 0.25, blue: 0.45, alpha: 1))
+        case .cool:
+            (UIColor(red: 0.20, green: 0.45, blue: 1.0, alpha: 1),
+             UIColor(red: 0.15, green: 0.75, blue: 0.85, alpha: 1))
+        case .neutral:
+            (UIColor(red: 0.55, green: 0.65, blue: 0.95, alpha: 1),
+             UIColor(red: 0.75, green: 0.70, blue: 0.95, alpha: 1))
+        }
+        let phase = time / ambience.period * 2 * Double.pi
+        let pulse = 0.5 + 0.5 * sin(phase)
+        let depth = ambience.mood == .warm ? 0.55 : 0.35
+        let strength = ambience.intensity * (1 - depth + depth * pulse)
+        let blobs: [(CGPoint, CGFloat, UIColor, Double)] = [
+            (CGPoint(x: size.width * 0.22, y: size.height * 0.30),
+             size.width * (0.55 + 0.10 * pulse), colors.0, 0.30),
+            (CGPoint(x: size.width * 0.82, y: size.height * 0.72),
+             size.width * (0.50 + 0.10 * (1 - pulse)), colors.1, 0.24),
+        ]
+        for (center, radius, color, peak) in blobs {
+            let alpha = peak * strength
+            guard alpha > 0.01,
+                  let gradient = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [color.withAlphaComponent(alpha).cgColor,
+                             color.withAlphaComponent(0).cgColor] as CFArray,
+                    locations: [0, 1]) else { continue }
+            context.drawRadialGradient(
+                gradient, startCenter: center, startRadius: 0,
+                endCenter: center, endRadius: radius, options: [])
+        }
     }
 }
 #endif

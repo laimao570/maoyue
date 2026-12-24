@@ -68,6 +68,8 @@ struct AppleMusicLyricsColumn: View {
     @State private var movement: LyricScrollMovement?
     #endif
     @State private var seekFeedback: LyricSeekFeedback?
+    @State private var posterLine: LyricLine?
+    @EnvironmentObject private var settings: SettingsManager
 
     private let anchor = UnitPoint(x: 0.5, y: 0.36)
 
@@ -146,6 +148,21 @@ struct AppleMusicLyricsColumn: View {
             #else
             let scrollAnchor = anchor
             #endif
+            // Duet columns (1.1.7): sides by row index, from agent
+            // metadata / role labels / two-artist alternation.
+            // Empty for solo songs — ordinary column untouched.
+            let duetSides: [Int: LyricDuetSide] = settings.duetLyricsEnabled
+                ? {
+                    let timeline = lyrics.synchronizedLines
+                    let byID = LyricDuetLayout.sides(
+                        for: timeline,
+                        artists: player.currentTrack?.artists.map(\.name) ?? [])
+                    return Dictionary(uniqueKeysWithValues:
+                        timeline.enumerated().compactMap { index, line in
+                            byID[line.id].map { (index, $0) }
+                        })
+                }()
+                : [:]
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 25 * fontSize / 36) {
@@ -158,7 +175,9 @@ struct AppleMusicLyricsColumn: View {
                                 isBrowsing: isUserScrolling,
                                 isSeekTarget: seekFeedback?.index == index,
                                 fontSize: fontSize,
-                                viewportHeight: viewport.size.height
+                                viewportHeight: viewport.size.height,
+                                duetSide: duetSides[index] ?? .center,
+                                duetActive: !duetSides.isEmpty
                             ) {
                                 seekFeedback = LyricSeekFeedback(
                                     index: index, revision: cursor.seekRevision &+ 1
@@ -170,6 +189,13 @@ struct AppleMusicLyricsColumn: View {
                             // Rows only re-render when their own visual inputs
                             // change; a line change touches a handful of rows.
                             .equatable()
+                            .contextMenu {
+                                Button {
+                                    posterLine = line
+                                } label: {
+                                    Label("分享歌词海报", systemImage: "photo.on.rectangle.angled")
+                                }
+                            }
                             #if os(macOS)
                             .modifier(DesktopLyricScrollPosition(phase: movement?.position(for: index) ?? .idle))
                             #else
@@ -230,6 +256,9 @@ struct AppleMusicLyricsColumn: View {
                 .contentShape(Rectangle())
                 .clipped()
                 .accessibilityIdentifier("syncedLyricsScroll")
+                .sheet(item: $posterLine) { line in
+                    LyricPosterSheet(line: line, track: player.currentTrack)
+                }
                 .mask {
                     lyricsViewportMask(height: viewport.size.height)
                 }
@@ -859,6 +888,8 @@ private struct AppleMusicLyricRow: View, Equatable {
     let isSeekTarget: Bool
     let fontSize: CGFloat
     let viewportHeight: CGFloat
+    var duetSide: LyricDuetSide = .center
+    var duetActive: Bool = false
     let seek: () -> Void
 
     @EnvironmentObject private var settings: SettingsManager
@@ -871,6 +902,7 @@ private struct AppleMusicLyricRow: View, Equatable {
             && lhs.visualDistance == rhs.visualDistance && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget && lhs.fontSize == rhs.fontSize
             && lhs.viewportHeight == rhs.viewportHeight
+            && lhs.duetSide == rhs.duetSide && lhs.duetActive == rhs.duetActive
     }
 
     // Both blur and opacity have reached their limits by six rows away.
@@ -917,15 +949,46 @@ private struct AppleMusicLyricRow: View, Equatable {
         }
     }
 
+    private var duetAlignment: HorizontalAlignment {
+        guard duetActive else { return .leading }
+        switch duetSide {
+        case .left: return .leading
+        case .right: return .trailing
+        case .center: return .center
+        }
+    }
+
+    private var duetTextAlignment: TextAlignment {
+        guard duetActive else { return .leading }
+        switch duetSide {
+        case .left: return .leading
+        case .right: return .trailing
+        case .center: return .center
+        }
+    }
+
+    private var duetFrameAlignment: Alignment {
+        guard duetActive else { return .leading }
+        switch duetSide {
+        case .left: return .leading
+        case .right: return .trailing
+        case .center: return .center
+        }
+    }
+
     var body: some View {
         Button(action: seek) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: duetAlignment, spacing: 0) {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
                     line: line, isActive: isActive, size: fontSize, weight: .bold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1,
+                    alignment: duetActive
+                        ? (duetSide == .right ? .right
+                           : duetSide == .center ? .center : .left)
+                        : .left
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
@@ -936,11 +999,13 @@ private struct AppleMusicLyricRow: View, Equatable {
                 }
             }
             .foregroundStyle(.white)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(duetTextAlignment)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: duetFrameAlignment)
             .opacity(opacity)
-            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
+            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98,
+                         anchor: duetActive && duetSide == .right ? .trailing
+                             : duetActive && duetSide == .center ? .center : .leading)
             // A transparent shadow still costs an offscreen pass per visible row.
             // Karaoke glyphs carry their own glow; blurring the whole row again
             // on every wipe frame drops frames.

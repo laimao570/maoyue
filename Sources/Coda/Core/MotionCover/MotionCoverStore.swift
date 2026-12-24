@@ -28,7 +28,7 @@ final class MotionCoverStore {
     private static let noVideoLifetime: TimeInterval = 7 * 86_400
     private static let unmatchedLifetime: TimeInterval = 86_400
     private static let failureLifetime: TimeInterval = 5 * 60
-    static let matcherVersion = 2
+    static let matcherVersion = 3
 
     /// Last Apple lookup outcome, shown in Settings next to the
     /// NetEase/QQ diagnostic.
@@ -94,7 +94,12 @@ final class MotionCoverStore {
 
     /// The saved video, without waiting.
     func cached(for track: Track) -> URL? {
-        guard let key = Self.albumKey(track), let file = entries[key]?.file else { return nil }
+        // Positives written by an older matcher may be cross-version
+        // matches (original song, re-recording's artwork); only
+        // current-matcher positives are trusted.
+        guard let key = Self.albumKey(track), let entry = entries[key],
+              entry.matcherVersion == Self.matcherVersion,
+              let file = entry.file else { return nil }
         let url = directory.appendingPathComponent(file)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
@@ -145,7 +150,7 @@ final class MotionCoverStore {
                 try? FileManager.default.removeItem(at: url)
                 return nil
             }
-            entries[album] = Entry(file: name, matched: true, checkedAt: now())
+            entries[album] = Entry(file: name, matched: true, checkedAt: now(), matcherVersion: Self.matcherVersion)
             diagnose("《\(track.name)》Apple命中")
             trim(keeping: name)
             save()
@@ -178,7 +183,7 @@ final class MotionCoverStore {
     }
 
     private func save() {
-        entries = entries.filter { $0.value.file != nil || isCurrent($0.value) }
+        entries = entries.filter { ($0.value.file != nil && $0.value.matcherVersion == Self.matcherVersion) || isCurrent($0.value) }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? JSONEncoder().encode(entries).write(to: Self.index(in: directory), options: .atomic)
     }
@@ -233,7 +238,15 @@ struct MotionCoverFetcher: Sendable {
             searchPage: { term in
                 try await page("search", query: [URLQueryItem(name: "term", value: term)])
             },
-            albumPage: { id in try await page("album/\(id)") }
+            albumPage: { id in try await page("album/\(id)") },
+            coverData: { url in
+                // Small copy is plenty for a 9x8 fingerprint.
+                let target = url.absoluteString.resizedImageURL(300) ?? url
+                guard let (data, response) = try? await session.data(from: target),
+                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      data.count <= 5 * 1024 * 1024 else { return nil }
+                return data
+            }
         ).find(track)
     }
 

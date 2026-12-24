@@ -62,10 +62,13 @@ struct PlaybackAudioSettingsView: View {
                 } label: {
                     LabeledContent("自动混音", value: autoMix.summary)
                 }
+
+                Toggle("响度均衡", isOn: $settings.loudnessNormalizationEnabled)
+                Toggle("跳过头尾静音", isOn: $settings.skipSilenceEnabled)
             } header: {
                 Text("音频处理")
             } footer: {
-                Text("均衡器和自动混音会同时作用于网络播放和已下载歌曲。")
+                Text("均衡器和自动混音会同时作用于网络播放和已下载歌曲。交叉淡化在「自动混音」里设置（固定交叉淡化或智能混音）。响度均衡与跳过头尾静音按已缓存音频的实测数据调整，没有缓存的歌不做调整、不估算。")
             }
         }
         .navigationTitle("播放与音频")
