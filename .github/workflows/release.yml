@@ -22,11 +22,16 @@ env:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1 # build number is derived from the tag, not history
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
 
       - name: Validate release repository
         run: |
