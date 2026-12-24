@@ -1599,8 +1599,9 @@ struct LyricMainText: View {
         // when it activates. The resting ink also keeps one color; brightening
         // it while it fades out would flash the unsung words.
         LyricText(
-            line: line, size: size, weight: weight, alignment: alignment,
+            line: line, size: size, weight: weight,
             color: .white.opacity(isActive && !jumpActive ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity)),
+            alignment: alignment,
             coreTextLayout: wordTimed
         )
         .opacity(karaoke ? 0 : 1)

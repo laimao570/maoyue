@@ -1723,8 +1723,11 @@ struct IMusicScrubber: View {
         let key = chorusKey
         guard key != cachedChorusKey else { return }
         cachedChorusKey = key
-        cachedChorusTime = player.lyrics?.lines.flatMap {
-            ChorusDetector.chorusStart(lines: $0, duration: player.duration)
+        if let lines = player.lyrics?.lines {
+            cachedChorusTime = ChorusDetector.chorusStart(
+                lines: lines, duration: player.duration)
+        } else {
+            cachedChorusTime = nil
         }
     }
 

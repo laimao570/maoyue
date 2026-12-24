@@ -25,11 +25,12 @@ import UIKit
 /// 失败一律静默：入队失败、PiP 启动失败都不影响现有播放，只是小窗
 /// 不出现/消失。所有方法只在主线程调用（按钮、Timer、AVKit 委托
 /// 回调都在主线程），与 PlayerService 的用法一致。
+@MainActor
 final class LyricPiPController: NSObject, ObservableObject {
     static let shared = LyricPiPController()
 
     /// 设备/系统是否支持画中画。不支持时入口按钮禁用并说明。
-    static var isSupported: Bool {
+    nonisolated static var isSupported: Bool {
         AVPictureInPictureController.isPictureInPictureSupported()
     }
 
@@ -130,14 +131,19 @@ final class LyricPiPController: NSObject, ObservableObject {
                 .publisher(for: \.isPictureInPicturePossible)
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self, weak controller] possible in
-                    guard possible, let self, let controller,
-                          self.isStarting, !self.didRequestStart else { return }
-                    self.requestStart(controller)
+                    guard possible else { return }
+                    Task { @MainActor [weak self, weak controller] in
+                        guard let self, let controller,
+                              self.isStarting, !self.didRequestStart else { return }
+                        self.requestStart(controller)
+                    }
                 }
             let timeout = DispatchWorkItem { [weak self] in
-                guard let self, self.isStarting, !self.isActive,
-                      !self.didRequestStart else { return }
-                self.cleanup()
+                Task { @MainActor [weak self] in
+                    guard let self, self.isStarting, !self.isActive,
+                          !self.didRequestStart else { return }
+                    self.cleanup()
+                }
             }
             possibleTimeout = timeout
             DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
@@ -199,7 +205,9 @@ final class LyricPiPController: NSObject, ObservableObject {
         // 后台模式保活，主 runloop 的 Timer 照常触发。暂停且退到
         // 后台进程可能被挂起，此时小窗是静态帧，无需刷新。
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.tick()
+            Task { @MainActor [weak self] in
+                self?.tick()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -509,7 +517,7 @@ final class LyricPiPController: NSObject, ObservableObject {
 
 // MARK: - AVPictureInPictureControllerDelegate
 
-extension LyricPiPController: AVPictureInPictureControllerDelegate {
+extension LyricPiPController: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController) {
         isStarting = false
@@ -555,7 +563,7 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
 
 // MARK: - AVPictureInPictureSampleBufferPlaybackDelegate
 
-extension LyricPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
+extension LyricPiPController: @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
     func pictureInPictureControllerTimeRangeForPlayback(
         _ pictureInPictureController: AVPictureInPictureController)
         -> CMTimeRange {
