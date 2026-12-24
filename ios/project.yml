@@ -54,6 +54,7 @@ targets:
     sources:
       - path: MaoyueWidgets/MaoyueWidgets.swift
       - path: ../Sources/Coda/Features/Widgets/WidgetSharedStore.swift
+      - path: ../Sources/Coda/Features/Widgets/WidgetPlaybackIntents.swift
     settings:
       base:
         PRODUCT_NAME: MaoyueWidgets

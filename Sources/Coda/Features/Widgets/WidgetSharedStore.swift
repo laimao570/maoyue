@@ -76,6 +76,7 @@ enum WidgetSharedStore {
 
     private static let snapshotFileName = "widget-now-playing.json"
     private static let artworkFileName = "widget-artwork.jpg"
+    private static let styleFileName = "widget-poster-style.txt"
 
     // MARK: - Group discovery
 
@@ -186,6 +187,48 @@ enum WidgetSharedStore {
         } catch {
             return false
         }
+    }
+
+    /// Writes only the artwork file, leaving the snapshot untouched.
+    /// Used when a cover finishes downloading: the snapshot captured
+    /// at track change is already stale (lyric/progress), and writing
+    /// it back would rewind the widget.
+    @discardableResult
+    static func writeArtwork(_ data: Data) -> Bool {
+        guard let container = containerURL(forWriting: true) else { return false }
+        do {
+            try data.write(
+                to: container.appendingPathComponent(artworkFileName),
+                options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Poster style flag
+
+    /// Big-poster widget style (artwork fills the widget, title and
+    /// lyric overlaid), toggled by tapping the widget's cover area.
+    /// Stored in the shared container so the extension's intent and
+    /// timeline provider agree; defaults to the normal style.
+    static var posterStyle: Bool {
+        guard let container = containerURL(forWriting: false),
+              let text = try? String(
+                  contentsOf: container.appendingPathComponent(styleFileName),
+                  encoding: .utf8)
+        else { return false }
+        return text == "1"
+    }
+
+    @discardableResult
+    static func togglePosterStyle() -> Bool {
+        let next = !posterStyle
+        guard let container = containerURL(forWriting: true) else { return next }
+        try? (next ? "1" : "0").write(
+            to: container.appendingPathComponent(styleFileName),
+            atomically: true, encoding: .utf8)
+        return next
     }
 
     /// Snapshot + artwork for the widget. Nil when the shared container is

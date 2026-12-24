@@ -17,16 +17,37 @@ enum WidgetPublisher {
     private static var artworkTask: Task<Void, Never>?
     private static var lastPublishedSignature: String?
     private static var lastPublishedProgress: (progress: TimeInterval, isPlaying: Bool, updatedAt: Date)?
+    private static var lastIsPlaying: Bool?
+    /// Trailing coalesced reload for non-critical publishes (lyrics /
+    /// artwork arrival). WidgetKit reloads are budgeted by the system;
+    /// reloading on every publish (track change + lyrics-nil + lyrics
+    /// arrival + scrobble + artwork = 5+ per song) burns the budget and
+    /// the system then drops the one reload that matters — the track
+    /// change — leaving the widget stuck on the previous song.
+    private static var pendingReloadTask: Task<Void, Never>?
 
     /// Whether app and widget can exchange data under the current
     /// signing. Surfaced in Settings so a placeholder widget is
     /// explainable instead of mysterious.
     static var isAvailable: Bool { WidgetSharedStore.isSharedContainerAvailable }
 
-    static func publish(player: PlayerService) {
+    /// `isTrackChange` is set from `currentTrack`'s didSet, the one
+    /// moment the widget must follow immediately. At that point
+    /// `player.lyrics` still holds the previous song's lines and the
+    /// playback position is still the old song's, so both are
+    /// suppressed: the snapshot carries the new title/artist with no
+    /// lyric and no upcoming lines, and the lyrics-arrival publish a
+    /// moment later fills them in. Without this call, a track change
+    /// only reached the widget incidentally (lyrics arrival, scrobble
+    /// start, play-state toggle) — when lyrics failed to load, the
+    /// widget stayed on the previous song indefinitely.
+    static func publish(player: PlayerService, isTrackChange: Bool = false) {
         guard let track = player.currentTrack else {
             lastPublishedSignature = nil
             lastPublishedProgress = nil
+            lastIsPlaying = nil
+            pendingReloadTask?.cancel()
+            pendingReloadTask = nil
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
             }
@@ -34,8 +55,10 @@ enum WidgetPublisher {
             return
         }
         let now = Date()
-        let position = player.livePlaybackTime + player.lyricsTimeOffset
-        let lines = player.lyrics?.lines ?? []
+        let position = isTrackChange
+            ? 0
+            : player.livePlaybackTime + player.lyricsTimeOffset
+        let lines = isTrackChange ? [] : (player.lyrics?.lines ?? [])
         let active = lines.lastIndex { $0.time <= position }
         let currentLine = active.flatMap { lines.indices.contains($0) ? lines[$0].text : nil }
         let nextLine = active.flatMap { lines.indices.contains($0 + 1) ? lines[$0 + 1].text : nil }
@@ -54,15 +77,34 @@ enum WidgetPublisher {
                 ))
             }
         }
-        let trackChanged = lastTrackID != track.id
+        let trackChanged = isTrackChange || lastTrackID != track.id
         lastTrackID = track.id
+        // Critical publishes reload immediately; everything else
+        // (lyrics arrival, artwork arrival, duplicate state reports)
+        // only writes the snapshot and coalesces into one trailing
+        // reload, so a song costs ~2 budgeted reloads instead of 5+.
+        // Lyric-line advance within a song never publishes at all —
+        // the pre-scheduled timeline entries walk the lines.
+        var seekDeviation = false
+        if let last = lastPublishedProgress, !trackChanged {
+            var expected = last.progress
+            if last.isPlaying {
+                expected += now.timeIntervalSince(last.updatedAt)
+            }
+            seekDeviation = abs(position - expected) > 2.5
+        }
+        let critical = trackChanged
+            || lastIsPlaying != player.isPlaying
+            || seekDeviation
         // Duplicate publish (play-state didSet + scrobble start):
         // same track/state/lyric/upcoming lines and progress where
         // extrapolation expects it — skip the App Group write and
-        // the WidgetKit timeline reload.
+        // the WidgetKit timeline reload. The first upcoming date is
+        // rounded to whole seconds: the raw Double differs on every
+        // publish, which made this dedupe almost never hit.
         let signature = "\(track.id)|\(player.isPlaying)|\(currentLine ?? "")|"
-            + "\(upcoming.count)|\(upcoming.first?.date.timeIntervalSince1970 ?? 0)"
-        if !trackChanged, signature == lastPublishedSignature,
+            + "\(upcoming.count)|\(Int(upcoming.first?.date.timeIntervalSince1970 ?? 0))"
+        if !critical, signature == lastPublishedSignature,
            let last = lastPublishedProgress {
             var expected = last.progress
             if last.isPlaying {
@@ -72,6 +114,7 @@ enum WidgetPublisher {
                 return
             }
         }
+        lastIsPlaying = player.isPlaying
         lastPublishedSignature = signature
         lastPublishedProgress = (position, player.isPlaying, now)
         let snapshot = WidgetNowPlayingSnapshot(
@@ -83,9 +126,26 @@ enum WidgetPublisher {
             updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming
         )
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+        reloadTimelines(critical: critical)
         if trackChanged {
             fetchArtwork(for: track, snapshot: snapshot)
+        }
+    }
+
+    private static func reloadTimelines(critical: Bool) {
+        if critical {
+            pendingReloadTask?.cancel()
+            pendingReloadTask = nil
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+            return
+        }
+        // Coalesce bursts (lyrics + artwork landing seconds apart)
+        // into a single trailing reload.
+        pendingReloadTask?.cancel()
+        pendingReloadTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
         }
     }
 
@@ -118,12 +178,11 @@ enum WidgetPublisher {
                   let image = Self.thumbnail(data, maxSide: 512),
                   let jpeg = image.jpegData(compressionQuality: 0.85)
             else { return }
-            // Never write the stale snapshot back: its lyric/progress
-            // are seconds old and would rewind the widget. Store the
-            // artwork, then publish a fresh snapshot.
-            var marker = snapshot
-            marker.hasArtwork = true
-            guard WidgetSharedStore.write(marker, artworkData: jpeg) else { return }
+            // Store the artwork file only — writing the captured
+            // snapshot back would rewind lyric/progress to seconds
+            // ago if the widget reloaded in between. The fresh
+            // publish below flips hasArtwork on the current snapshot.
+            guard WidgetSharedStore.writeArtwork(jpeg) else { return }
             lastPublishedSignature = nil
             publish(player: PlayerService.shared)
         }

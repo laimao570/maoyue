@@ -95,6 +95,12 @@ final class PlayerService: ObservableObject {
             lyricsTimingSteps = currentTrack.map {
                 UserDefaults.standard.integer(forKey: "lyrics.timing.\($0.id)")
             } ?? 0
+            // The widget must follow the track change itself, not
+            // whenever lyrics/scrobble/play-state happen to publish
+            // next — if lyrics fail to load it otherwise stays on
+            // the previous song. Lyrics/position are still the old
+            // song's at this point; publish suppresses both.
+            WidgetPublisher.publish(player: self, isTrackChange: true)
         }
     }
     /// Positive values display lyrics earlier; integer tenths avoid rounding drift.

@@ -10,6 +10,7 @@ struct MaoyueWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetNowPlayingSnapshot
     let artworkData: Data?
+    var posterStyle: Bool = false
 }
 
 struct MaoyueWidgetProvider: TimelineProvider {
@@ -37,7 +38,7 @@ struct MaoyueWidgetProvider: TimelineProvider {
                 snapshot.updatedAt = upcoming.date
                 entries.append(MaoyueWidgetEntry(
                     date: upcoming.date, snapshot: snapshot,
-                    artworkData: base.artworkData))
+                    artworkData: base.artworkData, posterStyle: base.posterStyle))
             }
         }
         let refresh = entries.last.map { $0.date.addingTimeInterval(60) }
@@ -65,7 +66,9 @@ struct MaoyueWidgetProvider: TimelineProvider {
             snapshot.updatedAt = due.date
             snapshot.upcomingLyrics.removeAll { $0.date <= date }
         }
-        return MaoyueWidgetEntry(date: date, snapshot: snapshot, artworkData: read.artworkData)
+        return MaoyueWidgetEntry(date: date, snapshot: snapshot,
+                                 artworkData: read.artworkData,
+                                 posterStyle: WidgetSharedStore.posterStyle)
     }
 }
 
@@ -78,6 +81,12 @@ struct MaoyueWidgetView: View {
         entry.artworkData.flatMap(UIImage.init(data:))
     }
 
+    private var isPoster: Bool {
+        entry.posterStyle
+            && (family == .systemSmall || family == .systemMedium)
+            && artwork != nil
+    }
+
     var body: some View {
         Group {
             switch family {
@@ -88,12 +97,73 @@ struct MaoyueWidgetView: View {
             case .accessoryInline:
                 Text(inlineText)
             case .systemMedium:
-                homeMedium
+                if isPoster { poster } else { homeMedium }
             default:
-                homeSmall
+                if isPoster { poster } else { homeSmall }
             }
         }
         .modifier(WidgetBackground(family: family, artwork: artwork))
+        .overlay { coverTapZone }
+    }
+
+    /// Big-poster style: artwork fills the whole widget, title and
+    /// lyric overlaid on a bottom scrim.
+    private var poster: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            }
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.72)],
+                startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(snapshot.hasTrack
+                     ? (snapshot.lyricLine ?? snapshot.artist ?? "")
+                     : "播放歌曲后这里同步歌词")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(2)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    /// Tapping the cover area toggles normal/poster style in the
+    /// background (iOS 17+ interactive widgets); taps elsewhere
+    /// keep opening the app. Normal style: the cover thumbnail's
+    /// corner. Poster style: the artwork area above the text scrim.
+    /// Lock-screen accessory families stay tap-to-open only.
+    @ViewBuilder
+    private var coverTapZone: some View {
+        if family == .systemSmall || family == .systemMedium,
+           #available(iOSApplicationExtension 17.0, *) {
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        Button(intent: MaoyueToggleWidgetStyleIntent()) {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(
+                            width: isPoster ? geo.size.width
+                                : (family == .systemMedium ? 140 : 96),
+                            height: isPoster ? geo.size.height * 0.68
+                                : (family == .systemMedium ? geo.size.height : 96))
+                        Spacer(minLength: 0)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
     }
 
     private func nextLyricText(_ next: String) -> String {
