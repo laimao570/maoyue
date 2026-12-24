@@ -17,6 +17,7 @@ struct ScenePreservingScrollView<Content: View>: View {
     @Environment(\.sceneScrollPage) private var scrollPage
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.mainColumnGeometry) private var mainColumnGeometry
+    @Environment(\.bottomBarShrinkTracker) private var bottomBarShrinkTracker
 
     private var allowsChromeOverflow: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && !compactWindowLayout && iPadChrome == .legacy && mainColumnGeometry != nil
@@ -54,7 +55,8 @@ struct ScenePreservingScrollView<Content: View>: View {
                 .background(SceneScrollProbe(position: position,
                     store: axes.contains(.vertical) ? scrollStore : nil, page: scrollPage,
                     isPrimaryContent: isPrimaryContent && axes == .vertical,
-                    allowsChromeOverflow: allowsChromeOverflow))
+                    allowsChromeOverflow: allowsChromeOverflow,
+                    bottomBarShrinkTracker: axes == .vertical ? bottomBarShrinkTracker : nil))
                 .padding(.vertical, fingerTouchClearance)
                 #endif
         }
@@ -101,13 +103,23 @@ private struct IPadScrollOverflow: ViewModifier {
 
 /// Register Form/List pages with the same native bottom-bar behavior as scroll pages.
 extension View {
-    @ViewBuilder
     func nativeTabBarScrolling() -> some View {
+        modifier(NativeTabBarScrollingModifier())
+    }
+}
+
+private struct NativeTabBarScrollingModifier: ViewModifier {
+    #if os(iOS)
+    @Environment(\.bottomBarShrinkTracker) private var bottomBarShrinkTracker
+    #endif
+    @ViewBuilder
+    func body(content: Content) -> some View {
         #if os(iOS)
-        background(SceneScrollProbe(position: nil, store: nil, page: nil,
-                                    isPrimaryContent: true, searchesDescendants: true))
+        content.background(SceneScrollProbe(position: nil, store: nil, page: nil,
+                                    isPrimaryContent: true, searchesDescendants: true,
+                                    bottomBarShrinkTracker: bottomBarShrinkTracker))
         #else
-        self
+        content
         #endif
     }
 }
@@ -156,6 +168,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     let isPrimaryContent: Bool
     var searchesDescendants = false
     var allowsChromeOverflow = false
+    var bottomBarShrinkTracker: BottomBarShrinkTracker?
 
     func makeUIView(context: Context) -> Probe {
         position?.configure(store: store, page: page)
@@ -165,6 +178,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         probe.isPrimaryContent = isPrimaryContent
         probe.searchesDescendants = searchesDescendants
         probe.allowsChromeOverflow = allowsChromeOverflow
+        probe.bottomBarShrinkTracker = bottomBarShrinkTracker
         return probe
     }
 
@@ -173,6 +187,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         view.isPrimaryContent = isPrimaryContent
         view.searchesDescendants = searchesDescendants
         view.allowsChromeOverflow = allowsChromeOverflow
+        view.bottomBarShrinkTracker = bottomBarShrinkTracker
         view.connect()
         view.scheduleRegistration()
     }
@@ -180,6 +195,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     static func dismantleUIView(_ view: Probe, coordinator: Void) {
         view.unregisterPrimaryScrollView()
         view.restoreClipping()
+        view.detachShrinkObservation()
     }
 
     final class Probe: UIView {
@@ -187,6 +203,10 @@ private struct SceneScrollProbe: UIViewRepresentable {
         var isPrimaryContent = false
         var searchesDescendants = false
         var allowsChromeOverflow = false
+        var bottomBarShrinkTracker: BottomBarShrinkTracker?
+        private weak var shrinkScrollView: UIScrollView?
+        private var shrinkObservation: NSKeyValueObservation?
+        private var lastShrinkOffsetY: CGFloat?
         private weak var overflowScrollView: UIScrollView?
         private var originalClipping = true
 
@@ -250,11 +270,13 @@ private struct SceneScrollProbe: UIViewRepresentable {
                 if let scroll = view as? UIScrollView {
                     position?.attach(scroll)
                     registerPrimaryScrollView(scroll)
+                    attachShrinkObservation(scroll)
                     return
                 }
                 if searchesDescendants {
                     if let scroll = verticalScrollView(in: view) {
                         registerPrimaryScrollView(scroll)
+                        attachShrinkObservation(scroll)
                         return
                     }
                     // Stay inside this page's hosting controller; never attach
@@ -292,6 +314,46 @@ private struct SceneScrollProbe: UIViewRepresentable {
         @objc private func scrollGestureChanged(_ gesture: UIPanGestureRecognizer) {
             // Reconnect before UIKit processes a new scrolling interaction.
             if gesture.state == .began { connect() }
+        }
+
+        /// Legacy (pre-iOS 26) bottom-bar shrink: feed user-driven offset
+        /// changes of the primary scroll view to the tracker. iOS 26 uses
+        /// the system tab-bar minimize behaviour instead, so nothing is
+        /// observed there. Programmatic offsets are reported as such and
+        /// the policy ignores them.
+        private func attachShrinkObservation(_ scroll: UIScrollView) {
+            guard isPrimaryContent, bottomBarShrinkTracker != nil,
+                  UIDevice.current.userInterfaceIdiom == .phone else { return }
+            if #available(iOS 26.0, *) { return }
+            guard shrinkScrollView !== scroll else { return }
+            detachShrinkObservation()
+            shrinkScrollView = scroll
+            lastShrinkOffsetY = scroll.contentOffset.y
+            shrinkObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                guard let self, let tracker = self.bottomBarShrinkTracker else { return }
+                let offsetY = scroll.contentOffset.y
+                let deltaY = offsetY - (self.lastShrinkOffsetY ?? offsetY)
+                self.lastShrinkOffsetY = offsetY
+                let insets = scroll.adjustedContentInset
+                let scrollableRange = scroll.contentSize.height + insets.top + insets.bottom
+                    - scroll.bounds.height
+                // Dragging or momentum after a finger flick is user-driven;
+                // setContentOffset / restore / scroll-to-top is neither.
+                let userDriven = scroll.isDragging || scroll.isDecelerating
+                    || scroll.panGestureRecognizer.state == .began
+                    || scroll.panGestureRecognizer.state == .changed
+                tracker.consume(deltaY: deltaY, offsetY: offsetY,
+                                minimumOffsetY: -insets.top,
+                                scrollableRange: scrollableRange,
+                                isUserDriven: userDriven)
+            }
+        }
+
+        func detachShrinkObservation() {
+            shrinkObservation?.invalidate()
+            shrinkObservation = nil
+            shrinkScrollView = nil
+            lastShrinkOffsetY = nil
         }
 
         private func registerPrimaryScrollView(_ scroll: UIScrollView) {

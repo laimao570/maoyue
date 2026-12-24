@@ -19,7 +19,8 @@ enum TimedLyricTextBuilder {
                 characterIndex: character.characterIndex, characterCount: character.characterCount,
                 wordStartTime: word.startTime, wordEndTime: word.endTime,
                 wordCharacterIndex: word.characterIndex, wordCharacterCount: word.characterCount,
-                usesWordTimingForLongTone: word.usesWordTimingForLongTone, isWhitespace: character.isWhitespace)
+                usesWordTimingForLongTone: word.usesWordTimingForLongTone, isWhitespace: character.isWhitespace,
+                isCJK: character.isCJK)
         }
         if cache.count >= 256, let first = cache.keys.first { cache.removeValue(forKey: first) }
         cache[syllables] = result
@@ -62,11 +63,16 @@ enum TimedLyricTextBuilder {
                     ($0.element, $0.offset)
                 }
             )
+            // Long-tone judgement: a multi-character block qualifies
+            // on the whole block's duration when it is one sung word.
+            // That was Latin-only, so a held Chinese word never
+            // lifted/glowed character by character — each character's
+            // own slice is too short. CJK blocks (Han/kana/hangul)
+            // now qualify the same way; mixed blocks do not.
             let usesWordTimingForLongTone =
                 timedIndices.count > 1
-                    && timedIndices.allSatisfy {
-                        characters[$0].isLatinLetter
-                    }
+                    && (timedIndices.allSatisfy { characters[$0].isLatinLetter }
+                        || timedIndices.allSatisfy { characters[$0].isCJK })
             for index in range {
                 result[index] = WordTiming(
                     startTime: startTime,
@@ -139,6 +145,17 @@ enum TimedLyricTextBuilder {
 
         var isWhitespace: Bool {
             text.allSatisfy(\.isWhitespace)
+        }
+
+        var isCJK: Bool {
+            !text.isEmpty
+                && text.unicodeScalars.allSatisfy { scalar in
+                    (0x3400...0x4DBF).contains(scalar.value)
+                        || (0x4E00...0x9FFF).contains(scalar.value)
+                        || (0xF900...0xFAFF).contains(scalar.value)
+                        || (0x3040...0x30FF).contains(scalar.value)
+                        || (0xAC00...0xD7AF).contains(scalar.value)
+                }
         }
 
         var isLatinLetter: Bool {

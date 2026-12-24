@@ -60,6 +60,9 @@ struct GlassTabBar: View {
     let items: [Item]
     @Binding var selection: IOSTab
     var onReselect: (IOSTab) -> Void = { _ in }
+    /// 0 = expanded, 1 = scroll-shrunk (see BottomBarShrinkPolicy); the
+    /// 5% hint arrives as a small fraction while the user accumulates.
+    var collapseFraction: CGFloat = 0
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -69,7 +72,7 @@ struct GlassTabBar: View {
     @State private var isDragging = false
 
     private let innerInset: CGFloat = 4
-    private let contentHeight: CGFloat = 56
+    private var contentHeight: CGFloat { 56 - 14 * collapseFraction }
     private var settle: Animation {
         reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.82)
     }
@@ -115,10 +118,11 @@ struct GlassTabBar: View {
         let isSelected = selection == item.tab
         return VStack(spacing: 3) {
             Image(systemName: item.icon)
-                .font(.system(size: 23, weight: .semibold))
+                .font(.system(size: 23 - 3 * collapseFraction, weight: .semibold))
                 .symbolVariant(.fill)
             Text(item.title)
                 .font(.system(size: 10, weight: .semibold))
+                .opacity(1 - collapseFraction)
         }
         .foregroundStyle(isSelected
                          ? AnyShapeStyle(Theme.accent)
@@ -188,6 +192,8 @@ struct IOSMiniPlayerBar: View {
     @Environment(\.imusicNowPlayingSource) private var nowPlayingSource
     #endif
     let presentation: Presentation
+    /// Scroll-shrink fraction for the legacy overlay (0 expanded, 1 shrunk).
+    var collapseFraction: CGFloat = 0
 
     /// Horizontal swipe-to-skip (1.1.7): follows the finger, a
     /// short swipe springs back, past the threshold it skips.
@@ -207,11 +213,23 @@ struct IOSMiniPlayerBar: View {
     @ViewBuilder
     private var playerBarSurface: some View {
         if presentation.drawsBackground {
+            // No fused whole-bar glass: the track capsule and every transport
+            // button sample the backdrop independently and keep their own
+            // outline (IndependentGlassControl). The clear capsule only
+            // blocks touches falling through the gaps.
             content
                 .blocksTouchPassThrough(in: Capsule())
-                .modifier(FloatingGlassSurface(shape: Capsule()))
         } else {
             content
+        }
+    }
+
+    @ViewBuilder
+    private func independentControl<Control: View>(_ control: Control) -> some View {
+        if presentation.drawsBackground {
+            control.independentGlass(in: Circle())
+        } else {
+            control
         }
     }
 
@@ -220,30 +238,39 @@ struct IOSMiniPlayerBar: View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             Button(action: showNowPlaying) {
                 trackSummary
+                    .padding(.horizontal, presentation.drawsBackground ? 10 : 0)
+                    .padding(.vertical, presentation.drawsBackground ? 6 - 2 * collapseFraction : 0)
+                    .modifier(TrackCapsuleGlass(enabled: presentation.drawsBackground))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
             if !presentation.isInline {
-                PlayerTransportButton(icon: "backward.fill", label: "上一首", size: controlIconSize,
-                                      width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, disabled: player.isFMMode,
-                                      action: { if !tapSuppressed { player.previous() } })
+                independentControl(
+                    PlayerTransportButton(icon: "backward.fill", label: "上一首", size: controlIconSize,
+                                          width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, disabled: player.isFMMode,
+                                          action: { if !tapSuppressed { player.previous() } })
+                )
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
 
-            PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
-                                  size: controlIconSize, width: controlSize, tint: PlayerControlAppearance.barTint,
-                                  height: controlSize, action: { if !tapSuppressed { player.togglePlayPause() } })
+            independentControl(
+                PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
+                                      size: controlIconSize, width: controlSize, tint: PlayerControlAppearance.barTint,
+                                      height: controlSize, action: { if !tapSuppressed { player.togglePlayPause() } })
+            )
 
             if !presentation.isInline {
-                PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
-                                      width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, action: { if !tapSuppressed { player.next() } })
+                independentControl(
+                    PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
+                                          width: controlSize, tint: PlayerControlAppearance.barTint, height: controlSize, action: { if !tapSuppressed { player.next() } })
+                )
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
-        .padding(.horizontal, presentation.isInline ? 8 : 12)
-        .padding(.vertical, presentation.isInline ? 3 : 6)
+        .padding(.horizontal, presentation.drawsBackground ? 6 : (presentation.isInline ? 8 : 12))
+        .padding(.vertical, presentation.drawsBackground ? 0 : (presentation.isInline ? 3 : 6))
         .frame(maxWidth: .infinity)
     }
 
@@ -287,7 +314,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var artworkSize: CGFloat {
-        presentation.isInline ? 30 : 40
+        (presentation.isInline ? 30 : 40) - (presentation.drawsBackground ? 8 * collapseFraction : 0)
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol.
@@ -360,5 +387,20 @@ struct IOSMiniPlayerBar: View {
         #else
         withAnimation(AppAnimation.smooth) { player.showNowPlaying = true }
         #endif
+    }
+}
+
+
+/// The mini player's track capsule is its own glass surface, separate from
+/// the transport buttons' circles; system accessories draw no background.
+private struct TrackCapsuleGlass: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.independentGlass(in: Capsule())
+        } else {
+            content
+        }
     }
 }

@@ -131,16 +131,34 @@ enum LyricCoverTiming {
 /// Second lock-screen layer: the original cover, a lyric column on top.
 ///
 /// Lock-screen animated artwork is a local video file the system
-/// loops on its own clock — there is no API to seek it or sync it
-/// to playback. A fixed loop therefore drifts away from the song
-/// within seconds. Instead this renders short segments aligned to
-/// the real playback timeline (720x960 tall 3:4, 24 fps, H.264): each
-/// segment starts at an exact song position, the caller pre-renders
-/// the next segment while the current one plays and mounts it at
-/// the boundary, and a seek/pause/resume renders a fresh segment
-/// from the new position. If a refresh is ever missed the system
-/// loops the last segment until the next mount lands — that is the
-/// platform limit, stated plainly rather than hidden.
+/// loops on its own clock — Apple documents no API to seek it or
+/// sync it to playback elapsed (it prefers a short, under-30 s,
+/// seamlessly looping clip; there is no technical file-size limit
+/// and any AVPlayerLayer-playable local asset is accepted). The
+/// observed behaviour is that a mounted video plays from frame
+/// zero on the system's clock and loops at its end, so alignment
+/// can only be chosen at mount time, by what frame zero shows.
+///
+/// Root-cause architecture (replacing the 8 s segment pipeline,
+/// whose renders on a locked, throttled phone could not reliably
+/// finish inside one segment, so mounts landed late, the column
+/// fell behind the artist-row lyric, and the old segment looped):
+/// render the WHOLE song once (720x960 tall 3:4, 12 fps timeline,
+/// H.264, sparse frames at visual-change times), cache it per
+/// track + lyrics version + translation/ambience/duet settings,
+/// and mount it once. When mounting mid-song (render finished
+/// late, cache hit after a seek, resume), a passthrough trim of
+/// the cached whole file starting at the current position is
+/// mounted instead, so frame zero is the current lyric and the
+/// video then runs on the song timeline with no further mounts
+/// to miss. Seek/resume re-trims and re-mounts; the trim is a
+/// sample copy, not a re-render. The segment pipeline remains
+/// only as a fallback for very long songs and whole-render
+/// failure. Trade-off, stated plainly: first play of a song
+/// waits for the whole render behind the static cover (cache
+/// hits mount at once), and a whole-song file is longer than
+/// Apple's preferred loop length, so a system-side refusal
+/// would show in the settings diagnostic as mounted-but-static.
 ///
 /// The original cover fills the 720x960 canvas moderately blurred
 /// and darkened — its shapes and colours still read as atmosphere,
@@ -163,9 +181,19 @@ enum LyricCoverRenderer {
     /// shorter segment bounds how far a missed/late mount can
     /// drift from the song before the next exact boundary.
     static let segmentSeconds: TimeInterval = 8
-    private static let framesPerSecond: Int32 = 24
-    /// Cache growth guard: segments are per-position files.
-    private static let maximumCachedFiles = 24
+    /// 12 fps, not 24: the render must finish inside one 8 s
+    /// segment on a locked, throttled phone or the pipeline can
+    /// never mount on boundary and the column falls behind the
+    /// song. Karaoke lighting and the 0.5 s column scroll stay
+    /// smooth enough at 12 fps on a lock screen.
+    private static let framesPerSecond: Int32 = 12
+    /// Cache growth guards: whole-song files are megabytes each,
+    /// trims and fallback segments share the directory.
+    private static let maximumCachedFiles = 16
+    private static let maximumCachedBytes: Int64 = 180_000_000
+    /// Songs longer than this use the segment fallback: a whole
+    /// render would take minutes and tens of megabytes.
+    static let maximumWholeSeconds: TimeInterval = 600
 
     // MARK: - Cache
 
@@ -190,6 +218,90 @@ enum LyricCoverRenderer {
         return usable(url) ? url : nil
     }
 
+    /// Cache-only lookup for the whole-song render, no render.
+    static func cachedWhole(for track: Track,
+                            lyrics: [TimedLyricLine],
+                            duration: TimeInterval,
+                            showTranslation: Bool,
+                            ambience: LyricAmbience? = nil,
+                            duetSides: [String: LyricDuetSide] = [:]) -> URL? {
+        cachedSegment(for: track, lyrics: lyrics, start: 0,
+                      duration: duration, showTranslation: showTranslation,
+                      ambience: ambience, duetSides: duetSides)
+    }
+
+    /// Renders (or reuses) the whole song from position zero.
+    /// `duration` should run a few seconds past the song end so
+    /// the system loop restart does not flash the first line
+    /// before the next track's metadata replaces this one.
+    static func renderWhole(for track: Track,
+                            cover: UIImage?,
+                            lyrics: [TimedLyricLine],
+                            token: CoverWorkToken,
+                            duration: TimeInterval,
+                            showTranslation: Bool,
+                            ambience: LyricAmbience? = nil,
+                            duetSides: [String: LyricDuetSide] = [:]) async -> URL? {
+        await renderSegment(for: track, cover: cover, lyrics: lyrics,
+                            token: token, start: 0, duration: duration,
+                            showTranslation: showTranslation,
+                            ambience: ambience, duetSides: duetSides)
+    }
+
+    /// Passthrough trim of a cached whole-song file from `start`
+    /// to its end: mounting the result mid-song puts frame zero
+    /// on the current lyric. Sample copy only (no re-encode), so
+    /// it lands in well under a second; cached per start position.
+    /// Accuracy rests on the export's edit list presenting from
+    /// the requested time (the artwork player is AVPlayerLayer
+    /// based); keyframes every second bound any residual offset.
+    static func trimmedRemaining(of whole: URL,
+                                 from start: TimeInterval,
+                                 token: CoverWorkToken) async -> URL? {
+        if start < 0.35 { return whole }
+        guard !token.isCancelled else { return nil }
+        let startMS = Int((start * 1000).rounded())
+        let output = directory.appendingPathComponent(
+            "lyric-trim-\(stableHash(whole.lastPathComponent))-\(startMS).mp4")
+        if usable(output) { return output }
+        let asset = AVURLAsset(url: whole)
+        guard let duration = try? await asset.load(.duration),
+              duration.seconds - start > 1 else { return nil }
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(
+            ".\(output.lastPathComponent).tmp.mp4")
+        try? FileManager.default.removeItem(at: temporary)
+        guard let session = AVAssetExportSession(
+            asset: asset, presetName: AVAssetExportPresetPassthrough)
+        else { return nil }
+        session.outputURL = temporary
+        session.outputFileType = .mp4
+        session.timeRange = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 600),
+            duration: CMTime(seconds: duration.seconds - start,
+                             preferredTimescale: 600))
+        token.onCancel { session.cancelExport() }
+        let completed: Bool = await withCheckedContinuation { continuation in
+            session.exportAsynchronously {
+                continuation.resume(returning: session.status == .completed)
+            }
+        }
+        guard completed, !token.isCancelled, usable(temporary) else {
+            try? FileManager.default.removeItem(at: temporary)
+            return nil
+        }
+        try? FileManager.default.removeItem(at: output)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: output)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            return nil
+        }
+        pruneCache(keeping: output)
+        return output
+    }
+
     private static func segmentURL(for track: Track,
                                    lyrics: [TimedLyricLine],
                                    start: TimeInterval,
@@ -201,8 +313,10 @@ enum LyricCoverRenderer {
         let startMS = Int((max(start, 0) * 1000).rounded())
         let durationMS = Int((max(duration, 0) * 1000).rounded())
         // Translation, ambience and duet layout are part of the
-        // identity: toggling any of them must never reuse a segment
-        // rendered the other way. v8: ambience glow + duet columns.
+        // identity: toggling any of them must never reuse a file
+        // rendered the other way. v10: whole-song render, sparse
+        // frames, lower bitrate (v9 segment files are not reused
+        // as whole-song cache).
         let ambienceTag: String
         if let ambience {
             let mood = switch ambience.mood {
@@ -216,7 +330,7 @@ enum LyricCoverRenderer {
         }
         let duetTag = duetSides.values.contains { $0 != .center } ? "d1" : "d0"
         return directory.appendingPathComponent(
-            "lyric-v8-\(stableHash(key))-\(startMS)-\(durationMS)-3x4-t\(showTranslation ? 1 : 0)-\(ambienceTag)-\(duetTag).mp4")
+            "lyric-v10-\(stableHash(key))-\(startMS)-\(durationMS)-3x4-t\(showTranslation ? 1 : 0)-\(ambienceTag)-\(duetTag).mp4")
     }
 
     private static func usable(_ url: URL) -> Bool {
@@ -357,18 +471,26 @@ enum LyricCoverRenderer {
     }
 
     private static func pruneCache(keeping current: URL) {
-        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: keys),
-              files.count > maximumCachedFiles else { return }
+            at: directory, includingPropertiesForKeys: keys) else { return }
         let dated = files
-            .filter { $0 != current }
-            .map { url in
-                (url, (try? url.resourceValues(forKeys: Set(keys)))?
-                    .contentModificationDate ?? .distantPast)
+            .map { url -> (URL, Date, Int64) in
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                return (url,
+                        values?.contentModificationDate ?? .distantPast,
+                        Int64(values?.fileSize ?? 0))
             }.sorted { $0.1 > $1.1 }
-        for (url, _) in dated.dropFirst(maximumCachedFiles - 1) {
-            try? FileManager.default.removeItem(at: url)
+        var kept = 0
+        var keptBytes: Int64 = 0
+        for (url, _, size) in dated {
+            if url == current || (kept < maximumCachedFiles
+                && keptBytes + size <= maximumCachedBytes) {
+                kept += 1
+                keptBytes += size
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 
@@ -696,8 +818,14 @@ enum LyricCoverRenderer {
 
     private enum RenderError: Error { case writerSetup }
 
-    /// One segment at 24 fps, H.264 high profile at 3.5 Mbps on a
-    /// 720x960 canvas (8 s = 192 frames for a full segment).
+    /// One render at a 12 fps timeline, H.264 high profile at
+    /// 0.9 Mbps on a 720x960 canvas. The picture is mostly static
+    /// (blurred cover, text steps), so 0.9 Mbps keeps type sharp
+    /// while a whole song stays in the low tens of megabytes;
+    /// keyframes every second bound trim offset. Renders longer
+    /// than 30 s use sparse frames (see frameTimes), which is
+    /// what makes a whole-song render finish in tens of seconds
+    /// instead of minutes on a throttled phone.
     /// Frames are drawn with CoreGraphics into the writer's pixel
     /// buffers; the token is checked every frame because this loop
     /// runs on a dispatch queue where `Task.isCancelled` is false.
@@ -707,7 +835,8 @@ enum LyricCoverRenderer {
                                to url: URL,
                                token: CoverWorkToken) async throws {
         if token.isCancelled { throw CancellationError() }
-        let total = max(1, Int((segment.duration * Double(framesPerSecond)).rounded()))
+        let schedule = frameTimes(segment: segment)
+        let total = schedule.count
         let temporary = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).tmp.mp4")
         try? FileManager.default.removeItem(at: temporary)
@@ -717,7 +846,7 @@ enum LyricCoverRenderer {
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 3_500_000,
+                AVVideoAverageBitRateKey: 900_000,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoExpectedSourceFrameRateKey: framesPerSecond,
                 AVVideoMaxKeyFrameIntervalKey: framesPerSecond,
@@ -779,12 +908,12 @@ enum LyricCoverRenderer {
                         appendFailed = true
                         break
                     }
-                    let time = segment.start
-                        + Double(index) / Double(framesPerSecond)
+                    let time = schedule[index]
                     drawFrame(into: buffer, size: size, background: background,
                               laidOut: laidOut, segment: segment, at: time)
-                    let presentation = CMTime(value: CMTimeValue(index),
-                                              timescale: framesPerSecond)
+                    let presentation = CMTime(
+                        seconds: time - segment.start,
+                        preferredTimescale: 600)
                     guard adaptor.append(buffer, withPresentationTime: presentation) else {
                         appendFailed = true
                         break
@@ -808,6 +937,73 @@ enum LyricCoverRenderer {
         }
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.moveItem(at: temporary, to: url)
+    }
+
+    /// Frame timestamps on the song timeline. Short renders keep
+    /// the uniform 12 fps grid. Long (whole-song) renders emit a
+    /// frame only when the picture actually changes: a line
+    /// change and its 0.5 s column scroll, each character's
+    /// lighting start/midpoint/end, the ambience pulse in 0.5 s
+    /// steps, plus a 2 s heartbeat so long instrumental gaps
+    /// still hold a fresh frame. The player holds each frame
+    /// until the next timestamp, so the visual result matches
+    /// the uniform grid at a fraction of the frames — the
+    /// difference between a whole-song render finishing and
+    /// never catching up. Effective rate is capped near 6 fps by
+    /// thinning, which lock-screen karaoke steps tolerate.
+    private static func frameTimes(segment: Segment) -> [TimeInterval] {
+        let start = segment.start
+        let end = start + segment.duration
+        let step = 1.0 / Double(framesPerSecond)
+        guard segment.duration > 30 else {
+            let count = max(1, Int((segment.duration / step).rounded()))
+            return (0..<count).map { start + Double($0) * step }
+        }
+        var millis = Set<Int>()
+        func add(_ time: TimeInterval) {
+            guard time >= start, time < end else { return }
+            millis.insert(Int((time * 1000).rounded()))
+        }
+        add(start)
+        add(end - step)
+        var heartbeat = start
+        while heartbeat < end {
+            add(heartbeat)
+            heartbeat += 2
+        }
+        for entry in segment.lines {
+            add(entry.line.time)
+            var scroll = 0.0
+            while scroll <= 0.5 {
+                add(entry.line.time + scroll)
+                scroll += step
+            }
+            for character in LyricCoverTiming.characters(
+                for: entry.line, next: entry.next) {
+                add(character.start)
+                add((character.start + character.end) / 2)
+                add(character.end)
+            }
+        }
+        if segment.ambience != nil {
+            var pulse = start
+            while pulse < end {
+                add(pulse)
+                pulse += 0.5
+            }
+        }
+        let sorted = millis.sorted().map { Double($0) / 1000 }
+        let cap = Int(segment.duration * 6) + 60
+        guard sorted.count > cap else { return sorted }
+        var thinned: [TimeInterval] = []
+        for time in sorted
+        where thinned.last.map({ time - $0 >= 1.0 / 6 }) ?? true {
+            thinned.append(time)
+        }
+        if let last = sorted.last, thinned.last != last {
+            thinned.append(last)
+        }
+        return thinned
     }
 
     private static func drawFrame(into buffer: CVPixelBuffer,

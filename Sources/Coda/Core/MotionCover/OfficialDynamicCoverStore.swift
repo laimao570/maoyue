@@ -80,7 +80,7 @@ final class OfficialDynamicCoverStore {
     /// differs by a second or two between catalogs; a live take or an
     /// edit differs by more, and must not match.
     private static let durationTolerance: TimeInterval = 3
-    static let matcherVersion = 3
+    static let matcherVersion = 4
 
     private static let neteaseUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
     private static let neteaseWebUserAgent =
@@ -985,8 +985,8 @@ final class OfficialDynamicCoverStore {
     /// different picture from the playing track's cover is a
     /// different release (original vs re-recording share title and
     /// duration; the cover does not lie) and is dropped whatever
-    /// the text match said. Covers that cannot be fetched or
-    /// compared keep the strict text result as fallback.
+    /// the text match said. A cover that cannot be fetched or
+    /// compared after one retry is unverifiable and also rejects.
     private func coverGate(_ candidates: [Candidate], info: TrackInfo,
                            deadline: Date) async -> [Candidate] {
         guard !candidates.isEmpty else { return candidates }
@@ -1004,12 +1004,23 @@ final class OfficialDynamicCoverStore {
                              deadline: Date) async -> Bool {
         guard let candidateCover, let ownCover = info.coverURL else { return true }
         if CoverFingerprint.sameImageAddress(candidateCover, ownCover) { return true }
-        guard let ownData = await coverImageData(ownCover, deadline: deadline),
-              let own = CoverFingerprint.hash(imageData: ownData),
-              let candidateData = await coverImageData(candidateCover, deadline: deadline),
-              let candidate = CoverFingerprint.hash(imageData: candidateData)
-        else { return true }
-        return CoverFingerprint.isSameCover(own, candidate)
+        // Text matched; the hash must now agree. Each fetch retries
+        // once, then unverifiable rejects instead of trusting text.
+        func fingerprint(of url: URL) async -> UInt64? {
+            for _ in 0..<2 {
+                if let data = await coverImageData(url, deadline: deadline),
+                   let hash = CoverFingerprint.hash(imageData: data) {
+                    return hash
+                }
+            }
+            return nil
+        }
+        return CoverFingerprint.recheckAgrees(
+            ownCoverPresent: true,
+            candidateCoverPresent: true,
+            ownHash: await fingerprint(of: ownCover),
+            candidateHash: await fingerprint(of: candidateCover)
+        )
     }
 
     private func coverImageData(_ url: URL, deadline: Date) async -> Data? {

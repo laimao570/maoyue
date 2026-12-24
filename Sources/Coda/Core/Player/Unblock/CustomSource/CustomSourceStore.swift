@@ -16,6 +16,11 @@ struct CustomSource: Codable, Identifiable, Hashable, Sendable {
     var importedAt: Date
     /// Platforms and tiers from the last successful load, shown before loading again.
     var capabilities: [String: [String]]?
+    /// Fastest node latency from the last speed test; nil with a
+    /// `speedTestedAt` means every node was unreachable. Persisted so
+    /// playback can try scripts fastest-first without re-testing.
+    var speedMilliseconds: Int? = nil
+    var speedTestedAt: Date? = nil
 
     var info: [String: String] {
         ["name": name, "description": summary, "version": version, "author": author,
@@ -82,6 +87,32 @@ final class CustomSourceStore: ObservableObject {
 
     var enabledSources: [CustomSource] { sources.filter(\.isEnabled) }
     var hasEnabledSources: Bool { sources.contains(where: \.isEnabled) }
+
+    /// Enabled sources in playback trial order: speed-tested reachable
+    /// first (fastest node first), then untested in list order (import
+    /// order, or the user's manual / speed-sorted list order), then
+    /// tested-but-unreachable last.
+    var rankedEnabledSources: [CustomSource] { Self.ranked(enabledSources) }
+
+    nonisolated static func ranked(_ sources: [CustomSource]) -> [CustomSource] {
+        func rank(_ source: CustomSource) -> (Int, Int) {
+            if let ms = source.speedMilliseconds { return (0, ms) }
+            return source.speedTestedAt == nil ? (1, 0) : (2, 0)
+        }
+        return sources.enumerated().sorted { lhs, rhs in
+            let left = rank(lhs.element), right = rank(rhs.element)
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }.map(\.element)
+    }
+
+    /// Persists a speed-test outcome (fastest reachable node, or nil
+    /// when every node was unreachable) for playback ordering.
+    func recordSpeed(id: String, milliseconds: Int?) {
+        guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
+        sources[index].speedMilliseconds = milliseconds
+        sources[index].speedTestedAt = Date()
+        save()
+    }
 
     // MARK: - Import
 

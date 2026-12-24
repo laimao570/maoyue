@@ -264,23 +264,22 @@ enum AlternativeLyricsAPI {
 
     /// AMLL TTML DB (amll-dev/amll-ttml-db, CC0): community
     /// word-timed lyrics, addressed by platform id — NetEase id
-    /// under ncm-lyrics/, QQ mid under qq-lyrics/. The repo
-    /// publishes .yrc/.lrc renditions next to the TTML for most
-    /// songs; a minority exist only as .ttml, so the TTML is
-    /// fetched too and converted when the renditions are missing
-    /// (and its translation/romanization, which the renditions
-    /// drop, are attached when present). Only id-addressed
-    /// lookups: no fuzzy search against the index, so a hit is
-    /// the same recording by construction (matchedByID). 404
-    /// simply means the community has not timed this song yet.
+    /// under ncm-lyrics/, QQ mid under qq-lyrics/. Only the TTML
+    /// is fetched: it is the authoritative rendition (translation,
+    /// romanization and x-bg background vocals live there; the
+    /// .yrc/.lrc renditions drop them). Mirrors race, first valid
+    /// TTML wins. An id hit is the same recording by construction
+    /// (matchedByID). When no id address hits — or the track has
+    /// no platform id at all — AMLL Hub search by title/artist/
+    /// album is the fallback, metadata-validated like every other
+    /// search provider.
     private static func amll(_ track: Track) async throws -> [LyricsCandidate] {
         var paths: [String] = []
         if let song = track.platformSong {
             // A platform track's own id is a negative local handle
             // (PlatformMusicAPI.identifier), never the catalog id:
             // the NetEase id lives on the ProviderSong, the QQ id
-            // is the mid. Local/imported tracks (negative id, no
-            // platform song) have no AMLL address at all.
+            // is the mid.
             if song.source == .netease, song.id > 0 {
                 paths.append("ncm-lyrics/\(song.id)")
             }
@@ -292,31 +291,136 @@ enum AlternativeLyricsAPI {
         } else if track.id > 0 {
             paths.append("ncm-lyrics/\(track.id)")
         }
-        guard !paths.isEmpty else { return [] }
         for path in paths {
             try Task.checkCancellation()
-            async let yrc = fetchText(
-                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).yrc")
-            async let lrc = fetchText(
-                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).lrc")
-            async let ttml = fetchText(
-                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).ttml")
-            let (yrcText, lrcText, ttmlText) = await (yrc, lrc, ttml)
-            let converted = ttmlText.flatMap { AMLLTTML.convert($0) }
-            guard yrcText != nil || lrcText != nil || converted != nil else { continue }
-            let response = LyricResponse(
-                lrc: (lrcText ?? converted?.lrc).map { .init(lyric: $0) },
-                tlyric: converted?.translation.map { .init(lyric: $0) },
-                romalrc: converted?.romanization.map { .init(lyric: $0) },
-                yrc: (yrcText ?? converted?.yrc).map { .init(lyric: $0) },
-                ytlrc: nil, yromalrc: nil,
-                lyricUser: nil, transUser: nil,
-                nolyric: nil, uncollected: nil)
+            guard let converted = await fetchAMLLTTML(path: path) else { continue }
             return [LyricsCandidate(
                 source: .amll, id: path, title: track.name,
                 artists: track.artists.map(\.name),
                 album: track.album.name, duration: track.duration,
-                response: response, matchedByID: true)]
+                response: amllResponse(converted), matchedByID: true)]
+        }
+        return try await amllHubSearch(track)
+    }
+
+    private static func amllResponse(_ converted: AMLLTTML.Converted) -> LyricResponse {
+        var response = LyricResponse(
+            lrc: .init(lyric: converted.lrc),
+            tlyric: converted.translation.map { .init(lyric: $0) },
+            romalrc: converted.romanization.map { .init(lyric: $0) },
+            yrc: .init(lyric: converted.yrc),
+            ytlrc: nil, yromalrc: nil,
+            lyricUser: nil, transUser: nil,
+            nolyric: nil, uncollected: nil)
+        response.backgroundVocalKeys = converted.backgroundKeys.isEmpty
+            ? nil : converted.backgroundKeys
+        return response
+    }
+
+    /// Mirror addresses for one TTML file in amll-ttml-db. Raw
+    /// GitHub is often slow or unreachable for the user base; the
+    /// jsDelivr family and Statically serve the same repo.
+    static func amllMirrorURLs(path: String) -> [String] {
+        [
+            "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/\(path).ttml",
+            "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/\(path).ttml",
+            "https://fastly.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/\(path).ttml",
+            "https://gcore.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/\(path).ttml",
+            "https://cdn.statically.io/gh/amll-dev/amll-ttml-db/main/\(path).ttml",
+        ]
+    }
+
+    /// Race every mirror; the first response that actually parses
+    /// as TTML wins and the rest are cancelled. A fast 404 or an
+    /// error page from one mirror never beats a slower real file.
+    private static func fetchAMLLTTML(path: String) async -> AMLLTTML.Converted? {
+        await withTaskGroup(of: AMLLTTML.Converted?.self) { group in
+            for address in amllMirrorURLs(path: path) {
+                group.addTask {
+                    guard let text = await fetchText(address) else { return nil }
+                    return AMLLTTML.convert(text)
+                }
+            }
+            for await converted in group {
+                if let converted {
+                    group.cancelAll()
+                    return converted
+                }
+            }
+            return nil
+        }
+    }
+
+    // MARK: - AMLL Hub search fallback
+
+    struct AMLLHubItem {
+        let filename: String
+        let title: String
+        let artists: [String]
+        let album: String?
+    }
+
+    /// Parse a Hub `/v1/lyrics/search` payload into ranked items.
+    /// Pure, so the shape can be checked without the network.
+    static func amllHubItems(from json: [String: Any]) -> [AMLLHubItem] {
+        let data = json["data"] as? [String: Any]
+        let items = data?["items"] as? [[String: Any]] ?? []
+        return items.compactMap { item in
+            guard let filename = item["filename"] as? String,
+                  filename.hasSuffix(".ttml"),
+                  !filename.contains("/"),
+                  let title = (item["musicNames"] as? [String])?.first,
+                  !title.isEmpty else { return nil }
+            return AMLLHubItem(
+                filename: filename, title: title,
+                artists: item["artistNames"] as? [String] ?? [],
+                album: (item["albumNames"] as? [String])?.first)
+        }
+    }
+
+    /// Hub search tiers: title+artist+album first (AND semantics),
+    /// then title+artist when the album wording differs. Every
+    /// request goes through the rate limiter; a 429 puts the Hub
+    /// in cooldown and the fallback simply yields nothing.
+    private static func amllHubSearch(_ track: Track) async throws -> [LyricsCandidate] {
+        let artist = track.artists.first?.name ?? ""
+        guard !track.name.isEmpty, !artist.isEmpty else { return [] }
+        var tiers: [[String: String]] = []
+        if !track.album.name.isEmpty {
+            tiers.append(["musicName": track.name, "artistName": artist,
+                          "albumName": track.album.name])
+        }
+        tiers.append(["musicName": track.name, "artistName": artist])
+        for tier in tiers {
+            try Task.checkCancellation()
+            var query = tier
+            query["page"] = "1"
+            query["pageSize"] = "10"
+            guard let json = await AMLLHubRateLimiter.shared.get(
+                path: "/v1/lyrics/search", query: query) else { continue }
+            let ranked = amllHubItems(from: json).compactMap { item in
+                LyricsMatching.metadataScore(
+                    title: item.title, artists: item.artists,
+                    album: item.album, duration: nil, track: track
+                ).map { (item, $0) }
+            }.sorted { $0.1 > $1.1 }
+            var results: [LyricsCandidate] = []
+            for (item, _) in ranked.prefix(2) {
+                try Task.checkCancellation()
+                guard let detail = await AMLLHubRateLimiter.shared.get(
+                        path: "/v1/lyrics/get",
+                        query: ["filename": item.filename, "format": "ttml"]),
+                      let data = detail["data"] as? [String: Any],
+                      let ttml = data["lyrics"] as? String,
+                      let converted = AMLLTTML.convert(ttml),
+                      let candidate = makeCandidate(
+                        source: .amll, id: item.filename, title: item.title,
+                        artists: item.artists, album: item.album,
+                        duration: nil, response: amllResponse(converted),
+                        track: track) else { continue }
+                results.append(candidate)
+            }
+            if !results.isEmpty { return results }
         }
         return []
     }
@@ -583,19 +687,167 @@ enum AlternativeLyricsAPI {
     }
 }
 
+/// AMLL Hub client gate. The Hub limits `/v1/` to 30 requests a
+/// minute per IP and answers 429 with `Retry-After`; this actor
+/// serialises Hub requests at a respectful pace, honours the
+/// cooldown instead of retrying into it, and remembers empty
+/// searches briefly so skipping around an album does not re-ask.
+/// During cooldown the fallback yields nil — other lyric sources
+/// are unaffected.
+actor AMLLHubRateLimiter {
+    static let shared = AMLLHubRateLimiter()
+
+    private var lastRequestAt: Date?
+    private var cooldownUntil: Date?
+    private var emptySearches: [String: Date] = [:]
+    /// 30/minute ceiling, paced with headroom.
+    private let minimumInterval: TimeInterval = 2.1
+    private let emptySearchTTL: TimeInterval = 600
+
+    func get(path: String, query: [String: String]) async -> [String: Any]? {
+        let key = path + "?" + query.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+        let now = Date()
+        if let cooldownUntil, now < cooldownUntil { return nil }
+        if path.hasSuffix("/search"),
+           let emptyAt = emptySearches[key],
+           now.timeIntervalSince(emptyAt) < emptySearchTTL {
+            return nil
+        }
+        if let lastRequestAt {
+            let wait = minimumInterval - now.timeIntervalSince(lastRequestAt)
+            if wait > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                if Task.isCancelled { return nil }
+            }
+        }
+        lastRequestAt = Date()
+        var components = URLComponents(
+            string: "https://api.amllhub.bikonoo.com" + path)!
+        components.queryItems = query.sorted { $0.key < $1.key }
+            .map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.httpShouldHandleCookies = false
+        request.setValue("Heartbeat/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return nil }
+        if http.statusCode == 429 {
+            let retryAfter = (http.value(forHTTPHeaderField: "Retry-After"))
+                .flatMap(TimeInterval.init) ?? 60
+            cooldownUntil = Date().addingTimeInterval(min(max(retryAfter, 1), 300))
+            return nil
+        }
+        guard (200..<300).contains(http.statusCode),
+              data.count <= 2 * 1024 * 1024,
+              let json = try? JSONSerialization.jsonObject(with: data),
+              let object = json as? [String: Any] else {
+            if path.hasSuffix("/search") { emptySearches[key] = Date() }
+            return nil
+        }
+        if path.hasSuffix("/search"),
+           ((object["data"] as? [String: Any])?["items"] as? [Any])?.isEmpty != false {
+            emptySearches[key] = Date()
+        }
+        return object
+    }
+}
+
+/// Per-source lyric timing offsets, in tenths of a second.
+/// Positive shows lyrics earlier. NetEase lyrics are shown
+/// 1000 ms early and QQ Music 500 ms early by default (the
+/// platforms' own timelines sit late against the audio; behaviour
+/// studied from NeriPlayer, independently implemented). A user's
+/// adjustment is cached per song×source and as a per-source delta,
+/// so correcting one NetEase song carries to the next NetEase
+/// lyric while the song itself keeps its exact value.
+enum LyricsTimingStore {
+    static func defaultSteps(for source: LyricsSource?) -> Int {
+        switch source {
+        case .netease: return 10
+        case .qqMusic: return 5
+        default: return 0
+        }
+    }
+
+    private static func songKey(trackID: Int, source: LyricsSource) -> String {
+        "lyrics.timing.\(trackID).\(source.rawValue)"
+    }
+
+    private static func sourceKey(_ source: LyricsSource) -> String {
+        "lyrics.timing.source.\(source.rawValue)"
+    }
+
+    static func steps(trackID: Int, source: LyricsSource?,
+                      defaults: UserDefaults = .standard) -> Int {
+        guard let source, source != .automatic else {
+            // No resolved source yet: a legacy per-song value, else 0.
+            return defaults.object(forKey: "lyrics.timing.\(trackID)") as? Int ?? 0
+        }
+        if let saved = defaults.object(
+            forKey: songKey(trackID: trackID, source: source)) as? Int {
+            return saved
+        }
+        if let legacy = defaults.object(
+            forKey: "lyrics.timing.\(trackID)") as? Int {
+            // A pre-existing per-song adjustment was the total the
+            // user settled on; never stack the default on top.
+            return legacy
+        }
+        let delta = defaults.object(forKey: sourceKey(source)) as? Int ?? 0
+        return defaultSteps(for: source) + delta
+    }
+
+    static func save(steps: Int, trackID: Int, source: LyricsSource?,
+                     defaults: UserDefaults = .standard) {
+        guard let source, source != .automatic else {
+            if steps == 0 {
+                defaults.removeObject(forKey: "lyrics.timing.\(trackID)")
+            } else {
+                defaults.set(steps, forKey: "lyrics.timing.\(trackID)")
+            }
+            return
+        }
+        defaults.set(steps, forKey: songKey(trackID: trackID, source: source))
+        let delta = steps - defaultSteps(for: source)
+        if delta == 0 {
+            defaults.removeObject(forKey: sourceKey(source))
+        } else {
+            defaults.set(delta, forKey: sourceKey(source))
+        }
+        // The legacy key has been absorbed into the per-source value.
+        defaults.removeObject(forKey: "lyrics.timing.\(trackID)")
+    }
+
+    /// Back to the source default: clears the song value and the
+    /// per-source delta.
+    static func reset(trackID: Int, source: LyricsSource?,
+                      defaults: UserDefaults = .standard) -> Int {
+        if let source, source != .automatic {
+            defaults.removeObject(forKey: songKey(trackID: trackID, source: source))
+            defaults.removeObject(forKey: sourceKey(source))
+        }
+        defaults.removeObject(forKey: "lyrics.timing.\(trackID)")
+        return defaultSteps(for: source)
+    }
+}
+
 /// Minimal AMLL TTML reader: converts word-timed `<p>`/`<span>`
 /// lines to the YRC/LRC shapes the shared lyric parser already
 /// reads, carrying `x-translation` / `x-romanization` spans into
-/// the translation/romanization LRCs. Duet agents and background
-/// vocals are flattened into the line (the YRC shape has no
-/// agent channel); nothing is invented — a line with no timed
-/// spans keeps its plain text at line level.
+/// the translation/romanization LRCs. Background vocals (`x-bg`)
+/// become their own lines, keyed in `backgroundKeys` so the
+/// parser can mark them 伴唱 instead of flattening them into the
+/// lead line. Nothing is invented — a line with no timed spans
+/// keeps its plain text at line level.
 enum AMLLTTML {
     struct Converted {
         var yrc: String
         var lrc: String
         var translation: String?
         var romanization: String?
+        /// "<startMilliseconds>|<text>" for each x-bg line.
+        var backgroundKeys: [String] = []
     }
 
     private struct Word {
@@ -608,6 +860,8 @@ enum AMLLTTML {
         var begin: TimeInterval
         var end: TimeInterval
         var words: [Word] = []
+        var backgroundWords: [Word] = []
+        var isBackground = false
         var plainText = ""
         var translation: String?
         var romanization: String?
@@ -627,7 +881,10 @@ enum AMLLTTML {
         guard parser.parse() else { return nil }
         let lines = delegate.lines
             .filter { !$0.text.isEmpty }
-            .sorted { $0.begin < $1.begin }
+            .sorted {
+                $0.begin != $1.begin ? $0.begin < $1.begin
+                    : (!$0.isBackground && $1.isBackground)
+            }
         guard !lines.isEmpty else { return nil }
 
         func stamp(_ seconds: TimeInterval) -> String {
@@ -673,7 +930,10 @@ enum AMLLTTML {
             translation: translation.isEmpty
                 ? nil : translation.joined(separator: "\n"),
             romanization: romanization.isEmpty
-                ? nil : romanization.joined(separator: "\n"))
+                ? nil : romanization.joined(separator: "\n"),
+            backgroundKeys: lines.filter(\.isBackground).map {
+                "\(max(Int(($0.begin * 1000).rounded()), 0))|\(clean($0.text))"
+            })
     }
 
     /// TTML clock: "12.476", "1:02.278", "00:01:02.278" (an
@@ -735,9 +995,20 @@ enum AMLLTTML {
                 let insideSecondary = spans.contains {
                     $0.role == "x-translation" || $0.role == "x-romanization"
                 }
+                let insideBackground = spans.contains { $0.role == "x-bg" }
                 let trimmed = span.text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 switch span.role {
+                case "x-bg":
+                    // Timed children already landed in
+                    // backgroundWords; an untimed container keeps
+                    // its whole text at the container's timing.
+                    if current?.backgroundWords.isEmpty == true,
+                       let begin = span.begin, let end = span.end,
+                       end > begin, !trimmed.isEmpty {
+                        current?.backgroundWords.append(
+                            Word(begin: begin, end: end, text: trimmed))
+                    }
                 case "x-translation":
                     if !trimmed.isEmpty { current?.translation = trimmed }
                 case "x-romanization":
@@ -745,8 +1016,13 @@ enum AMLLTTML {
                 default:
                     if !insideSecondary, let begin = span.begin,
                        let end = span.end, end > begin, !span.text.isEmpty {
-                        current?.words.append(
-                            Word(begin: begin, end: end, text: span.text))
+                        if insideBackground {
+                            current?.backgroundWords.append(
+                                Word(begin: begin, end: end, text: span.text))
+                        } else {
+                            current?.words.append(
+                                Word(begin: begin, end: end, text: span.text))
+                        }
                     }
                 }
                 // Containers (x-bg, translation wrappers) collect
@@ -762,6 +1038,14 @@ enum AMLLTTML {
                     }
                     line.words.sort { $0.begin < $1.begin }
                     lines.append(line)
+                    if !line.backgroundWords.isEmpty {
+                        let words = line.backgroundWords
+                            .sorted { $0.begin < $1.begin }
+                        lines.append(Line(
+                            begin: words.map(\.begin).min() ?? line.begin,
+                            end: words.map(\.end).max() ?? line.end,
+                            words: words, isBackground: true))
+                    }
                 }
                 current = nil
                 spans = []

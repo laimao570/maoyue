@@ -139,7 +139,12 @@
 | [mihua17/Coda](https://github.com/mihua17/Coda) | 锁屏系统卡歌手行显示当前歌词句的思路（未复制源码） | 借鉴 |
 | [zhay1/Coda-Public](https://github.com/zhay1/Coda-Public) | 切换音质用快捷浮层的操作体验（未复制源码） | 借鉴 |
 | Musify | 睡眠定时渐弱停播的思路（未复制源码） | 借鉴 |
-| [amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) | AMLL 社区逐词歌词数据（CC0，按歌曲 ID 匹配） | 借鉴 |
+| [amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) | AMLL 社区逐词歌词数据（CC0，只取 TTML，按歌曲 ID 匹配，AMLL Hub 搜索兜底） | 借鉴 |
+| [6xingyv/accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) | 歌词扫光渐变、伴唱显形、间奏呼吸点等视觉行为（Apache-2.0，未复制源码） | 借鉴 |
+| [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) | 歌词来源默认偏移与按平台缓存偏移的行为（GPL，只学行为、独立实现，未复制源码） | 借鉴 |
 | Spotube | 交叉淡化与响度均衡的思路（未复制源码） | 借鉴 |
+| MeiloX | 底栏滚动收缩的阈值参数（可滚动范围、累计位移、预收缩提示；GPL，只学参数，未复制源码） | 借鉴 |
+| Zoomable | 封面捏合偷看松手弹回、双击缩放的交互（Apache-2.0，独立实现，未复制源码） | 借鉴 |
+| Reorderable | 队列长按拖动排序、过中心线换位与边缘自动滚动的交互（Apache-2.0，独立实现，未复制源码） | 借鉴 |
 
 猫乐 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。

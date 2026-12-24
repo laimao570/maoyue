@@ -41,6 +41,60 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
     var isImported: Bool { platform == nil }
 }
 
+/// One tier of the playback source chain.
+enum AudioSourceTier: String, CaseIterable, Sendable {
+    /// The track's own platform official endpoint.
+    case official
+    /// The user's imported custom sources.
+    case custom
+    /// Other platforms (cross-platform matching).
+    case crossPlatform
+
+    var displayName: String {
+        switch self {
+        case .official: return "官方"
+        case .custom: return "自定义"
+        case .crossPlatform: return "跨平台"
+        }
+    }
+}
+
+/// User-adjustable order of the three source tiers. Architecture
+/// borrowed from Android players' source-chain settings (see
+/// ThirdPartyNotices); independent implementation. The official
+/// on/off switch still gates platform APIs as before — this only
+/// decides which tier is tried first. Qishui stays last inside the
+/// cross-platform tier because it downloads the whole file up front.
+enum AudioSourceChainOrder: String, CaseIterable, Identifiable, Sendable {
+    case officialCustomCross = "official,custom,crossPlatform"
+    case officialCrossCustom = "official,crossPlatform,custom"
+    case customOfficialCross = "custom,official,crossPlatform"
+    case customCrossOfficial = "custom,crossPlatform,official"
+    case crossOfficialCustom = "crossPlatform,official,custom"
+    case crossCustomOfficial = "crossPlatform,custom,official"
+
+    var id: String { rawValue }
+
+    var tiers: [AudioSourceTier] {
+        rawValue.split(separator: ",").compactMap { AudioSourceTier(rawValue: String($0)) }
+    }
+
+    var title: String {
+        tiers.map(\.displayName).joined(separator: " → ")
+    }
+
+    /// Whether the official tier is attempted before the unblock
+    /// tiers (custom + cross-platform, ordered between themselves
+    /// by `customBeforeCross`).
+    var officialFirst: Bool { tiers.first == .official }
+
+    var customBeforeCross: Bool {
+        (tiers.firstIndex(of: .custom) ?? 0) < (tiers.firstIndex(of: .crossPlatform) ?? 0)
+    }
+
+    static let `default`: AudioSourceChainOrder = .officialCustomCross
+}
+
 /// A playable stream and the tier it actually serves, when known.
 struct UnblockStream: Sendable, Equatable {
     let url: URL

@@ -156,11 +156,10 @@ struct QQUnblockSource: UnblockSource {
 
     func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
         let api = await UnblockSessionPool.shared.qqAPI()
-        guard let song = try await Self.match(query, api: api),
-              let mid = song.qqMid,
-              let result = try await api.songURLResult(songmid: mid, mediaMid: song.qqMediaMid,
+        guard let song = try await Self.match(query, api: api), let mid = song.qqMid else { return nil }
+        guard let result = try await api.songURLResult(songmid: mid, mediaMid: song.qqMediaMid,
                                                        quality: providerQuality(quality))
-        else { return nil }
+        else { throw AudioSourceProviderError.missingStreamURL }
         guard !result.url.isEmpty else { throw AudioSourceProviderError.missingStreamURL }
         guard let url = URL(string: result.url.replacingOccurrences(of: "http://", with: "https://")) else { throw AudioSourceProviderError.invalidURL }
         // QQ reports file sizes, not bitrates; estimate like its own quality menu.
@@ -203,9 +202,9 @@ struct KugouUnblockSource: UnblockSource {
 
     func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
         let api = await UnblockSessionPool.shared.kugouAPI()
-        guard let song = try await Self.match(query, api: api),
-              let result = try await api.songURLResult(song: song, quality: providerQuality(quality))
-        else { return nil }
+        guard let song = try await Self.match(query, api: api) else { return nil }
+        guard let result = try await api.songURLResult(song: song, quality: providerQuality(quality))
+        else { throw AudioSourceProviderError.missingStreamURL }
         // KuGou signs some CDN URLs over HTTP; keep the scheme it gave.
         guard !result.url.isEmpty else { throw AudioSourceProviderError.missingStreamURL }
         guard let url = URL(string: result.url) else { throw AudioSourceProviderError.invalidURL }

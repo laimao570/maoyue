@@ -32,6 +32,51 @@ final class NowPlayingManager {
         log.info("\(text, privacy: .public)")
     }
 
+    /// Last Now Playing ownership claim outcome, persisted for the
+    /// settings diagnostic: the media Dynamic Island belongs to
+    /// whichever app the system considers primary, and on device
+    /// there is no other way to see whether our claim even ran,
+    /// whether the session is mixable (mixable apps are not
+    /// eligible to become the Now Playing app), or whether
+    /// another app's audio is still active.
+    nonisolated static var lastOwnershipDiagnostic: String {
+        get { UserDefaults.standard.string(forKey: "nowPlaying.ownershipDiagnostic") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "nowPlaying.ownershipDiagnostic") }
+    }
+
+    /// Live session snapshot for the diagnostic row, read at
+    /// display time so it reflects the session as it is now,
+    /// not as it was at the last claim.
+    nonisolated static func ownershipSnapshot() -> String {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        let mixable = session.categoryOptions.contains(.mixWithOthers)
+        let state: String
+        switch MPNowPlayingInfoCenter.default().playbackState {
+        case .playing: state = "playing"
+        case .paused: state = "paused"
+        case .stopped: state = "stopped"
+        case .interrupted: state = "interrupted"
+        case .unknown: state = "unknown"
+        @unknown default: state = "?"
+        }
+        return "类别 \(session.category.rawValue)"
+            + "，混音 \(mixable ? "开（岛归属会被别的软件拿走）" : "关")"
+            + "，其他音频 \(session.isOtherAudioPlaying ? "在播" : "无")"
+            + "，playbackState \(state)"
+        #else
+        return ""
+        #endif
+    }
+
+    nonisolated static func recordOwnershipDiagnostic(_ text: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        lastOwnershipDiagnostic =
+            "\(formatter.string(from: Date())) \(text)；\(ownershipSnapshot())"
+        log.info("ownership: \(text, privacy: .public)")
+    }
+
     private weak var player: PlayerService?
     private var artworkTask: Task<Void, Never>?
     private var dynamicArtworkGeneration = 0
@@ -59,14 +104,18 @@ final class NowPlayingManager {
     /// the system re-read the animated artwork again.
     private var mountedArtworkIDs: [String: String] = [:]
     #if os(iOS)
-    /// Lyric-cover segment scheduling (lock screen): the running
-    /// scheduler, its current render token, and the context a
-    /// seek/pause restart needs.
-    private var lyricSegmentTask: Task<Void, Never>?
-    private var lyricSegmentToken: CoverWorkToken?
+    /// Lyric-cover scheduling (lock screen): the running task,
+    /// its current render token, and the context a seek/resume
+    /// realign needs. Whole-song render is the primary path;
+    /// `lyricWholeURL` is set once it lands (or on cache hit),
+    /// `lyricUsingSegments` marks the segment fallback.
+    private var lyricCoverTask: Task<Void, Never>?
+    private var lyricCoverToken: CoverWorkToken?
     private var lyricRestartTask: Task<Void, Never>?
     private var lyricContext: (track: Track, cover: UIImage,
                                generation: Int, token: CoverWorkToken)?
+    private var lyricWholeURL: URL?
+    private var lyricUsingSegments = false
     /// Token-cancellation recovery (see scheduleTokenRecovery):
     /// the pending recovery and when the last one ran, so a stale
     /// surface repeatedly reporting an old track cannot spin it.
@@ -80,12 +129,28 @@ final class NowPlayingManager {
     /// the secondary variant, and parallel re-encodes of stale
     /// segments would starve the next segment's render.
     private var squareVariantInFlight = false
+    /// Measured wall time of recent lyric-segment renders (EMA).
+    /// Segment boundaries are chosen at least this far ahead so a
+    /// render finishes BEFORE its boundary and mounts on the song
+    /// timeline; mounting a segment late plays it from frame zero
+    /// while the song is already past its start, which is exactly
+    /// the cover column lagging the artist-row lyric (and looping
+    /// the old segment) the user saw. Default covers a cold first
+    /// render on a locked, throttled phone.
+    private var lyricRenderEstimate: TimeInterval = 5
     #endif
 
     private init() {}
 
     func attach(to player: PlayerService) {
         self.player = player
+        #if os(iOS)
+        // Declare remote-control reception explicitly: mature
+        // players (and Apple's sample) do this alongside the
+        // command center; without it the system has one less
+        // signal that this app is the actionable Now Playing app.
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        #endif
         playbackStateCancellables.removeAll()
         let center = MPRemoteCommandCenter.shared()
         // Explicitly enabled: a disabled command set can make iOS
@@ -221,7 +286,7 @@ final class NowPlayingManager {
 
     private func reapplyDynamicArtwork() {
 #if os(iOS)
-        cancelLyricSegments()
+        cancelLyricCover()
         lyricContext = nil
 #endif
         guard let track = currentTrack, let cover = currentCover else { return }
@@ -305,7 +370,8 @@ final class NowPlayingManager {
                                    (MPMediaItemPropertyAlbumTitle, track.album.name)] {
                 if info[field] as? String != value { info[field] = value; changed = true }
             }
-            if info[MPMediaItemPropertyPlaybackDuration] as? TimeInterval != duration {
+            if duration > 0,
+               info[MPMediaItemPropertyPlaybackDuration] as? TimeInterval != duration {
                 info[MPMediaItemPropertyPlaybackDuration] = duration; changed = true
             }
             if changed { publishInfo() }
@@ -314,7 +380,7 @@ final class NowPlayingManager {
             return
         }
 #if os(iOS)
-        cancelLyricSegments()
+        cancelLyricCover()
         lyricContext = nil
 #endif
         currentKey = key
@@ -336,6 +402,8 @@ final class NowPlayingManager {
             // Declare the session as audio so system surfaces treat it as a
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyIsLiveStream: false,
         ]
         // New track: info has no artwork keys, so writing it now clears
         // the previous track's static + animated artwork immediately.
@@ -476,16 +544,17 @@ final class NowPlayingManager {
         /// mounted. The lyric layer is cancelled only then: an
         /// official file whose conversion/mount fails must not
         /// take the working lyric layer down with it and leave
-        /// the static cover for the rest of the song.
+        /// the static cover for the rest of the song. Cancelling
+        /// also stops an in-flight whole-song lyric render.
         func mount(_ url: URL, _ source: String) async -> Bool {
             let mounted = await setAnimatedArtwork(
                 video: url, source: source, key: key, cover: cover,
                 generation: generation)
             if mounted, source == "official" || source == "motion" {
-                cancelLyricSegments()
+                cancelLyricCover()
                 // The official layer owns the lock screen now: a
-                // later seek/pause restart must not resurrect the
-                // lyric segments over it.
+                // later seek/resume realign must not resurrect
+                // the lyric layer over it.
                 lyricContext = nil
                 Self.recordLockDiagnostic("官方动态已挂载")
             }
@@ -509,20 +578,20 @@ final class NowPlayingManager {
             guard current() else { return }
         }
         // Lyric layer first (1.1.7): with no cached official motion,
-        // start cover-lyric segments immediately instead of after
-        // the official lookups. Previously a song with no official
-        // dynamic waited out settle + Apple 15 s + NetEase/QQ 30 s
-        // before the lyric cover even began rendering — nearly
-        // 50 s of plain static cover, indistinguishable from the
-        // feature being absent. The official lookup below runs in
-        // parallel and upgrades in place when it lands (mount
-        // cancels the lyric segments); its failure leaves the
-        // mounted lyric layer untouched. runLyricSegments polls
-        // for lyrics, so late-arriving lyrics still mount.
+        // start the whole-song lyric render immediately instead of
+        // after the official lookups. Previously a song with no
+        // official dynamic waited out settle + Apple 15 s +
+        // NetEase/QQ 30 s before the lyric cover even began —
+        // nearly 50 s of plain static cover, indistinguishable
+        // from the feature being absent. The official lookup below
+        // runs in parallel and upgrades in place when it lands
+        // (mount cancels the lyric render); its failure leaves the
+        // lyric layer untouched. The render polls for lyrics, so
+        // late-arriving lyrics still mount.
         var mountedLowerLayer = false
         if settings.lyricCoverEnabled,
            PlayerService.shared.currentTrack?.id == track.id {
-            startLyricSegments(track: track, cover: cover,
+            startLyricCover(track: track, cover: cover,
                                generation: generation, token: token)
             mountedLowerLayer = true
         }
@@ -554,67 +623,234 @@ final class NowPlayingManager {
             clearAnimatedArtwork()
             return
         }
-        // 2. Cover + lyrics: segments rendered aligned to
-        // the playback timeline and mounted at their boundaries
-        // (the system loops animated artwork on its own clock, so
-        // a fixed loop would drift off the song).
+        // 2. Cover + lyrics: whole song rendered once and mounted
+        // aligned to the current position (the system loops
+        // animated artwork on its own clock from frame zero, so
+        // alignment is chosen at mount time by trimming).
         if settings.lyricCoverEnabled,
            PlayerService.shared.currentTrack?.id == track.id {
-            startLyricSegments(track: track, cover: cover,
+            startLyricCover(track: track, cover: cover,
                                generation: generation, token: token)
         }
     }
 
 
-    // MARK: - Lyric-cover segment scheduling
+    // MARK: - Lyric-cover scheduling (whole-song render)
 
-    /// Lock-screen animated artwork loops on the system's clock and
-    /// cannot be seeked, so lyric segments are rendered aligned to
-    /// the song timeline, pre-rendered one ahead, and mounted at
-    /// their exact boundary. Seek/pause/resume restarts scheduling
-    /// from the new position. One render at a time through the
-    /// shared heavy gate. Starts immediately on an official-cache
-    /// miss (1.1.7); token cancellation stops it on track change.
-    private func startLyricSegments(track: Track, cover: UIImage,
-                                    generation: Int, token: CoverWorkToken) {
-        cancelLyricSegments()
+    /// Lock-screen animated artwork plays from frame zero on the
+    /// system's clock and cannot be seeked, so alignment is
+    /// chosen at mount time. Primary path: render the whole song
+    /// once (cached), mount it once — trimmed to the current
+    /// position when mounting mid-song — and re-trim/re-mount on
+    /// seek or resume. No per-segment boundaries remain to miss,
+    /// which is what made the column lag and loop. The 8 s
+    /// segment pipeline below is only a fallback for very long
+    /// songs and whole-render/trim failure. Starts immediately
+    /// on an official-cache miss (1.1.7); token cancellation
+    /// stops it on track change or official upgrade.
+    private func startLyricCover(track: Track, cover: UIImage,
+                                 generation: Int, token: CoverWorkToken) {
+        cancelLyricCover()
         lyricContext = (track, cover, generation, token)
         if startedLyricGeneration != generation {
             startedLyricGeneration = generation
-            Self.recordLockDiagnostic("封面歌词渲染中（等待歌词/分段挂载）")
+            Self.recordLockDiagnostic("封面歌词整首渲染中（静态封面等待）")
         }
-        lyricSegmentTask = Task { [weak self] in
-            await self?.runLyricSegments(track: track, cover: cover,
-                                         generation: generation, token: token)
+        lyricCoverTask = Task { [weak self] in
+            await self?.runLyricCover(track: track, cover: cover,
+                                      generation: generation, token: token)
         }
     }
 
-    private func cancelLyricSegments() {
-        lyricSegmentTask?.cancel()
-        lyricSegmentTask = nil
-        lyricSegmentToken?.cancel()
-        lyricSegmentToken = nil
+    private func cancelLyricCover() {
+        lyricCoverTask?.cancel()
+        lyricCoverTask = nil
+        lyricCoverToken?.cancel()
+        lyricCoverToken = nil
         lyricRestartTask?.cancel()
         lyricRestartTask = nil
+        lyricWholeURL = nil
+        lyricUsingSegments = false
     }
 
-    /// Seek / pause / resume: restart segment scheduling from the
-    /// new position, debounced so a seek's pause+resume pair (and
-    /// scrubbing) renders once, not per event.
-    private func scheduleLyricSegmentRestart() {
+    /// Seek / resume: re-align the mounted lyric video to the
+    /// new position, debounced so scrubbing trims once. With the
+    /// whole file ready this is a passthrough trim + remount.
+    /// While the whole render is still running there is nothing
+    /// to restart — it aligns to the then-current position when
+    /// it lands, so seeks during rendering are free. In segment
+    /// fallback mode, restart segment scheduling as before.
+    private func scheduleLyricCoverRealign() {
         guard let context = lyricContext else { return }
-        lyricSegmentTask?.cancel()
-        lyricSegmentToken?.cancel()
+        if lyricUsingSegments {
+            lyricCoverTask?.cancel()
+            lyricCoverToken?.cancel()
+            lyricRestartTask?.cancel()
+            lyricRestartTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, let self,
+                      self.lyricContext?.generation == context.generation,
+                      SettingsManager.shared.lyricCoverEnabled else { return }
+                self.lyricCoverTask = Task { [weak self] in
+                    await self?.runLyricSegments(
+                        track: context.track, cover: context.cover,
+                        generation: context.generation, token: context.token)
+                }
+            }
+            return
+        }
+        guard lyricWholeURL != nil else { return }
         lyricRestartTask?.cancel()
         lyricRestartTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self,
                   self.lyricContext?.generation == context.generation,
-                  SettingsManager.shared.lyricCoverEnabled else { return }
-            self.startLyricSegments(track: context.track, cover: context.cover,
-                                    generation: context.generation,
-                                    token: context.token)
+                  SettingsManager.shared.lyricCoverEnabled,
+                  let whole = self.lyricWholeURL else { return }
+            let mounted = await self.mountLyricWhole(
+                whole, track: context.track, cover: context.cover,
+                generation: context.generation, token: context.token)
+            if !mounted, self.lyricContext?.generation == context.generation {
+                // Trim failed mid-song: segment fallback keeps
+                // lyrics on the lock screen instead of a
+                // misaligned whole file.
+                self.lyricUsingSegments = true
+                await self.runLyricSegments(
+                    track: context.track, cover: context.cover,
+                    generation: context.generation, token: context.token)
+            }
         }
+    }
+
+    private func runLyricCover(track: Track, cover: UIImage,
+                               generation: Int,
+                               token: CoverWorkToken) async {
+        func current() -> Bool {
+            generation == dynamicArtworkGeneration && !Task.isCancelled
+                && !token.isCancelled
+                && SettingsManager.shared.lyricCoverEnabled
+                && currentTrack?.id == track.id
+        }
+        var lyrics: [TimedLyricLine] = []
+        while current() {
+            if let lines = PlayerService.shared.lyrics?.synchronizedLines,
+               !lines.isEmpty {
+                lyrics = lines
+                break
+            }
+            // Lyrics may land after the cover layer is chosen.
+            try? await Task.sleep(for: .seconds(1))
+        }
+        guard current(), !lyrics.isEmpty else { return }
+        let lastEnd = lyrics.map {
+            LyricCoverTiming.lineEnd($0, next: nil)
+        }.max() ?? 0
+        // Render a few seconds past the end so the system loop
+        // restart does not flash the first line before the next
+        // track replaces this one.
+        let duration = track.duration > 0
+            ? max(track.duration, lastEnd) + 3
+            : lastEnd + 5
+        let settings = SettingsManager.shared
+        let ambience = settings.lyricAmbienceEnabled
+            ? LyricAmbience.derive(track: track, lyrics: lyrics) : nil
+        let duetSides = settings.duetLyricsEnabled
+            ? LyricDuetLayout.sides(for: lyrics,
+                                    artists: track.artists.map(\.name))
+            : [:]
+        if duration - 3 > LyricCoverRenderer.maximumWholeSeconds {
+            Self.recordLockDiagnostic("歌曲过长，封面歌词用分段模式")
+            lyricUsingSegments = true
+            await runLyricSegments(track: track, cover: cover,
+                                   generation: generation, token: token)
+            return
+        }
+        let cached = LyricCoverRenderer.cachedWhole(
+            for: track, lyrics: lyrics, duration: duration,
+            showTranslation: settings.showLyricsTranslation,
+            ambience: ambience, duetSides: duetSides)
+        let whole: URL?
+        if let cached {
+            whole = cached
+        } else {
+            let renderToken = CoverWorkToken()
+            lyricCoverToken = renderToken
+            token.onCancel { renderToken.cancel() }
+            let began = Date()
+            whole = await LyricCoverRenderer.renderWhole(
+                for: track, cover: cover, lyrics: lyrics,
+                token: renderToken, duration: duration,
+                showTranslation: settings.showLyricsTranslation,
+                ambience: ambience, duetSides: duetSides)
+            if whole != nil {
+                Self.recordLockDiagnostic(
+                    "封面歌词整首渲染完成（\(Int(Date().timeIntervalSince(began)))s），挂载中")
+            }
+        }
+        guard current() else { return }
+        guard let whole else {
+            Self.recordLockDiagnostic("封面歌词整首渲染失败，切分段模式")
+            lyricUsingSegments = true
+            await runLyricSegments(track: track, cover: cover,
+                                   generation: generation, token: token)
+            return
+        }
+        lyricWholeURL = whole
+        let mounted = await mountLyricWhole(
+            whole, track: track, cover: cover,
+            generation: generation, token: token)
+        if !mounted, current() {
+            lyricUsingSegments = true
+            await runLyricSegments(track: track, cover: cover,
+                                   generation: generation, token: token)
+        }
+    }
+
+    /// Mounts the whole-song lyric video aligned to the current
+    /// position: trimmed remaining when mid-song, the file itself
+    /// near the start. False means trim/mount failed and the
+    /// caller should fall back to segments.
+    private func mountLyricWhole(_ whole: URL, track: Track,
+                                 cover: UIImage, generation: Int,
+                                 token: CoverWorkToken) async -> Bool {
+        // Trim for a target slightly ahead, then mount when the
+        // song reaches it: sampling the position and mounting a
+        // trim/preview later would lag by that latency. Paused
+        // mounts at once (resume re-aligns).
+        let playing = player?.isPlaying == true
+        let position = max(0, lyricPosition()) + (playing ? 0.6 : 0)
+        let trimToken = CoverWorkToken()
+        token.onCancel { trimToken.cancel() }
+        guard let url = await LyricCoverRenderer.trimmedRemaining(
+            of: whole, from: position, token: trimToken),
+              generation == dynamicArtworkGeneration,
+              !token.isCancelled,
+              SettingsManager.shared.lyricCoverEnabled,
+              currentTrack?.id == track.id
+        else { return false }
+        _ = await Self.previewImage(for: url, fallback: cover)
+        if playing {
+            let deadline = Date().addingTimeInterval(2)
+            while lyricPosition() < position - 0.02, Date() < deadline,
+                  generation == dynamicArtworkGeneration,
+                  !token.isCancelled, player?.isPlaying == true {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard generation == dynamicArtworkGeneration,
+                  !token.isCancelled,
+                  lyricPosition() >= position - 1 else { return false }
+        }
+        let mounted = await setAnimatedArtwork(
+            video: url,
+            source: "lyric-whole-\(Int((position * 1000).rounded()))",
+            key: MotionCoverStore.artworkKey(track), cover: cover,
+            generation: generation)
+        if mounted {
+            diagnosedLyricGeneration = generation
+            Self.recordLockDiagnostic(
+                "封面歌词整首已挂载（对齐 \(Int(position))s 处）")
+        }
+        return mounted
     }
 
     private func lyricPosition() -> TimeInterval {
@@ -643,7 +879,7 @@ final class NowPlayingManager {
             }
             // Paused: leave the last mounted segment alone (the
             // system pauses animated artwork with playback) and
-            // restart exact on resume via updateElapsed.
+            // restart exact on resume via the realign hook.
             guard player?.isPlaying == true else {
                 try? await Task.sleep(for: .milliseconds(500))
                 continue
@@ -653,18 +889,21 @@ final class NowPlayingManager {
             if let segmentStart {
                 start = segmentStart
             } else {
-                // Next aligned boundary, at least ~3 s out so the
-                // render can finish before it; otherwise the one
-                // after.
+                // Next aligned boundary far enough out that the
+                // render (measured, not guessed) finishes before
+                // it; a boundary inside the render window mounts
+                // late and plays from frame zero behind the song.
+                let lead = max(3, lyricRenderEstimate + 0.75)
                 var boundary = (position / segmentLength).rounded(.up) * segmentLength
-                if boundary - position < 3 { boundary += segmentLength }
+                while boundary - position < lead { boundary += segmentLength }
                 start = boundary
             }
             let duration = segmentLength
             let segmentToken = CoverWorkToken()
-            lyricSegmentToken = segmentToken
+            lyricCoverToken = segmentToken
             token.onCancel { segmentToken.cancel() }
             let settings = SettingsManager.shared
+            let renderBegan = Date()
             let url = await LyricCoverRenderer.renderSegment(
                 for: track, cover: cover, lyrics: lyrics.synchronizedLines,
                 token: segmentToken, start: start, duration: duration,
@@ -679,6 +918,10 @@ final class NowPlayingManager {
                         artists: track.artists.map(\.name))
                     : [:])
             guard current(), !segmentToken.isCancelled else { return }
+            if url != nil {
+                let took = Date().timeIntervalSince(renderBegan)
+                lyricRenderEstimate = lyricRenderEstimate * 0.6 + took * 0.4
+            }
             guard let url else {
                 // Render failed/cancelled: brief backoff, retry from
                 // a fresh boundary instead of spinning.
@@ -721,18 +964,23 @@ final class NowPlayingManager {
                 segmentStart = nil
                 continue
             }
-            // A late segment mounts anyway. Discarding segments
-            // that missed their boundary by >0.25 s (the old rule)
-            // livelocked whenever one render took longer than the
-            // wait window — locked-screen background rendering at
-            // utility QoS, competing with the square-variant
-            // re-encode and the MV highlight render, routinely
-            // does on older phones: every segment was thrown away
-            // and re-rendered for the next boundary, so the lock
-            // screen stayed on the static cover for the whole
-            // song. A segment mounted seconds late shows the lyric
-            // column offset by that much and the next aligned
-            // segment re-syncs; that beats no lyric cover at all.
+            // A segment that missed its boundary by more than a
+            // frame or two must NOT mount: the system plays it
+            // from frame zero, so the column would show lyrics
+            // from `start` while the song (and the artist row,
+            // which reads the live clock) is already seconds
+            // past it — the misalignment the user reported, and
+            // the old segment looping meanwhile. 1.1.8 mounted
+            // late segments to break the no-cover livelock; with
+            // the render now cheaper and boundaries chosen from
+            // the measured render time, a miss is rare, and the
+            // right recovery is to skip to the next boundary the
+            // render can actually make, keeping every mounted
+            // segment exactly on the song timeline.
+            if mountPosition > start + 0.35 {
+                segmentStart = nil
+                continue
+            }
             let mounted = await setAnimatedArtwork(
                 video: url,
                 source: "lyric-\(Int((start * 1000).rounded()))",
@@ -744,18 +992,11 @@ final class NowPlayingManager {
                 Self.recordLockDiagnostic(
                     "封面歌词已挂载（段起点 \(Int(start))s，迟到 \(String(format: "%.1f", late))s）")
             }
-            // Pre-render the next segment during this one. When
-            // this mount was already past the segment's end, aim
-            // at the next future boundary instead of chasing
-            // start+duration further and further behind.
-            if mountPosition >= start + duration {
-                var boundary = (mountPosition / segmentLength).rounded(.up)
-                    * segmentLength
-                if boundary <= mountPosition { boundary += segmentLength }
-                segmentStart = boundary
-            } else {
-                segmentStart = start + duration
-            }
+            // Pre-render the next segment during this one; it
+            // mounts at its boundary, so the column never loops
+            // or jumps back as long as one render fits inside
+            // one segment (the cheaper 12 fps render ensures it).
+            segmentStart = start + duration
         }
     }
 
@@ -888,34 +1129,17 @@ final class NowPlayingManager {
                 nativeRatio: 0.75)
         }
         guard stillCurrent() else { return tallMounted }
-        if supported.contains(squareKey) {
-            if supported.contains(tallKey) {
-                // Background: the lock screen already has its tall
-                // variant; the square re-encode must not delay the
-                // caller (the next lyric segment's render). Publish
-                // only if this artwork is still the mounted tall
-                // one when the encode lands, so a stale square
-                // never overwrites a newer segment's.
-                let tallArtworkID = mountedArtworkIDs[tallKey]
-                Task { [weak self] in
-                    guard let self, !self.squareVariantInFlight,
-                          generation == self.dynamicArtworkGeneration,
-                          key == self.currentKey,
-                          self.mountedArtworkIDs[tallKey] == tallArtworkID
-                    else { return }
-                    self.squareVariantInFlight = true
-                    _ = await self.mountSquareVariant(
-                        video: video, source: source, key: key,
-                        cover: cover, generation: generation,
-                        ratio: ratio, tallArtworkID: tallArtworkID)
-                    self.squareVariantInFlight = false
-                }
-            } else {
-                let squareMounted = await mountVariant(
-                    squareKey, targetSize: CGSize(width: 720, height: 720),
-                    nativeRatio: 1)
-                return squareMounted
-            }
+        // Tall mounted: do NOT also publish the square variant.
+        // Its background re-encode lands seconds later and the
+        // second now-playing write can restart the tall video
+        // from frame zero, replaying the segment behind the
+        // song. The iPhone lock screen only honours the tall
+        // key anyway; square is only for platforms without it.
+        if !supported.contains(tallKey), supported.contains(squareKey) {
+            let squareMounted = await mountVariant(
+                squareKey, targetSize: CGSize(width: 720, height: 720),
+                nativeRatio: 1)
+            return squareMounted
         }
         return tallMounted
     }
@@ -1124,7 +1348,7 @@ final class NowPlayingManager {
     private func publishInfo() {
         guard currentKey != nil, !info.isEmpty else { return }
         if let player {
-            let elapsed = player.livePlaybackTime
+            let elapsed = clampedElapsed(player.livePlaybackTime)
             let rate = player.isPlaying ? 1.0 : 0.0
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
             info[MPNowPlayingInfoPropertyPlaybackRate] = rate
@@ -1145,10 +1369,29 @@ final class NowPlayingManager {
     /// Playing ownership (throttled). Another app that played while
     /// we were paused/buffering otherwise keeps the system media
     /// island, and tapping it opens that app and stops our playback.
-    func ownershipHeartbeat(elapsed: TimeInterval) {
+    func ownershipHeartbeat(elapsed rawElapsed: TimeInterval) {
         guard currentKey != nil, !info.isEmpty, player?.isPlaying == true else { return }
         if let last = lastOwnershipHeartbeat, Date().timeIntervalSince(last) < 10 { return }
         lastOwnershipHeartbeat = Date()
+        #if os(iOS)
+        // Rewriting the dictionary alone does not reclaim the
+        // island: if our session was deactivated (another app
+        // claimed audio, an interruption, a route change) while
+        // the engine kept rendering, the system keeps the other
+        // app primary no matter how often we rewrite info.
+        // Re-activating is the actual claim; it is a no-op when
+        // the session is already active. Category is left alone
+        // here (the mix switch owns it, and changing category
+        // mid-playback can reroute/glitch).
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            Self.recordOwnershipDiagnostic("心跳已激活会话并重申归属")
+        } catch {
+            Self.recordOwnershipDiagnostic(
+                "心跳激活会话失败：\(error.localizedDescription)")
+        }
+        #endif
+        let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
         lastWrittenElapsed = elapsed
@@ -1277,7 +1520,18 @@ final class NowPlayingManager {
         }
     }
 
-    func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
+    /// Elapsed clamped to the written duration: a stale progress
+    /// from the previous track (or a duration corrected downward
+    /// by the file) otherwise extrapolates past the end and the
+    /// lock screen shows a negative remaining time (-0:20).
+    private func clampedElapsed(_ elapsed: TimeInterval) -> TimeInterval {
+        let duration = info[MPMediaItemPropertyPlaybackDuration] as? TimeInterval ?? 0
+        let value = max(0, elapsed)
+        return duration > 0 ? min(value, duration) : value
+    }
+
+    func updateElapsed(_ rawElapsed: TimeInterval, rate: Double) {
+        let elapsed = clampedElapsed(rawElapsed)
         // No periodic writes: the system extrapolates progress from
         // the last elapsed+rate on its own. Rewriting the whole
         // dictionary every second (the old behaviour) made the
@@ -1299,7 +1553,12 @@ final class NowPlayingManager {
         let seekJump = expectedDelta > 2.5
         guard rateChanged || seekJump else { return }
         #if os(iOS)
-        scheduleLyricSegmentRestart()
+        // Seek or resume re-aligns the lyric video; pause alone
+        // does not (the system pauses animated artwork with
+        // playback, and resume re-aligns either way).
+        if seekJump || (rateChanged && rate > 0) {
+            scheduleLyricCoverRealign()
+        }
         #endif
         lastWrittenElapsed = elapsed
         lastWrittenRate = rate
@@ -1323,8 +1582,9 @@ final class NowPlayingManager {
     /// 猫乐. (1.1.5 removed the Live Activity island; what remains
     /// is the system media island, whose tap target iOS decides
     /// from Now Playing ownership — there is no URL to configure.)
-    func reassertOwnership(elapsed: TimeInterval, rate: Double) {
+    func reassertOwnership(elapsed rawElapsed: TimeInterval, rate: Double) {
         guard currentKey != nil, !info.isEmpty else { return }
+        let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         lastWrittenElapsed = elapsed
@@ -1333,12 +1593,14 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState =
             rate > 0 ? .playing : .paused
+        Self.recordOwnershipDiagnostic(
+            "重申归属 rate=\(rate > 0 ? 1 : 0)")
         refreshSystemCardLyric(force: true)
     }
 
     func clear() {
 #if os(iOS)
-        cancelLyricSegments()
+        cancelLyricCover()
         lyricContext = nil
         tokenRecoveryTask?.cancel()
         tokenRecoveryTask = nil

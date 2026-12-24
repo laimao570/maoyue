@@ -10,8 +10,8 @@ import CoreGraphics
 /// "Speak Now" and "Speak Now (Taylor's Version)" share a song title
 /// and near-identical durations, but their covers are different
 /// pictures. The cover is the release's identity, so candidates are
-/// gated on it first; text matching is only the fallback for when a
-/// cover cannot be fetched or compared.
+/// gated on it first; after a text match the hash must agree, and
+/// an unverifiable cover rejects the candidate (see `recheckAgrees`).
 ///
 /// dHash: shrink to 9x8 grayscale, one bit per horizontal neighbour
 /// comparison. The same cover served by different platforms (different
@@ -69,6 +69,23 @@ enum CoverFingerprint {
 
     static func isSameCover(_ lhs: UInt64, _ rhs: UInt64) -> Bool {
         distance(lhs, rhs) <= sameCoverDistance
+    }
+
+    /// Hash re-check after a text match. Text alone cross-matches
+    /// re-recordings, so when both covers exist the hash must
+    /// actually agree: a cover that cannot be fetched or hashed is
+    /// unverifiable and rejects the candidate (callers retry the
+    /// fetch once first). Only when one side has no cover at all is
+    /// there nothing to re-check, and the strict text result stands.
+    static func recheckAgrees(
+        ownCoverPresent: Bool,
+        candidateCoverPresent: Bool,
+        ownHash: UInt64?,
+        candidateHash: UInt64?
+    ) -> Bool {
+        guard ownCoverPresent, candidateCoverPresent else { return true }
+        guard let ownHash, let candidateHash else { return false }
+        return isSameCover(ownHash, candidateHash)
     }
 
     /// The same image address modulo CDN sizing parameters

@@ -754,6 +754,9 @@ public struct IOSMainWindow: View {
     @StateObject private var toasts = ToastCenter.shared
     @StateObject private var updater = IOSUpdater.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
+    /// Legacy bottom-bar scroll shrink (pre-iOS 26 custom bar only).
+    @StateObject private var bottomBarShrink = BottomBarShrinkTracker()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Mini-player artwork anchor the iMusic player cover zooms from/to (iPhone).
     @StateObject private var nowPlayingSource = IMusicNowPlayingSource()
     @State private var pendingPlayerDestination: (() -> Void)?
@@ -982,6 +985,11 @@ public struct IOSMainWindow: View {
         .modifier(ToastOverlay())
     }
 
+    /// Availability guard for the iOS 26 tab accessory: the system
+    /// `tabViewBottomAccessory` path requires both a compiler that knows
+    /// the API (>= 6.2) and iOS 26 at runtime. Every other combination
+    /// falls back to `customTabInterface`, the existing mini player above
+    /// the custom glass tab bar — exactly one mini bar is ever mounted.
     @ViewBuilder
     private var tabInterface: some View {
         #if compiler(>=6.2)
@@ -1026,6 +1034,8 @@ public struct IOSMainWindow: View {
     }
     #endif
 
+    /// Pre-iOS 26 fallback: the existing custom mini player + glass tab bar.
+    /// `tabViewBottomAccessory` is never referenced on this path.
     private var customTabInterface: some View {
         ZStack(alignment: .bottom) {
             ZStack {
@@ -1037,19 +1047,19 @@ public struct IOSMainWindow: View {
             legacyBottomBar
                 .padding(.bottom, 6)
         }
+        .environment(\.bottomBarShrinkTracker, bottomBarShrink)
+        .onChange(of: selectedTab) { _ in bottomBarShrink.reset() }
     }
 
-    /// The mini player sits above a tab bar that always stays expanded.
+    /// The mini player sits above the tab bar; both shrink together after
+    /// 64pt of accumulated downward scroll on a page scrollable by at
+    /// least 96pt, with a 5% hint while accumulating, and expand after
+    /// 64pt accumulated in reverse (BottomBarShrinkPolicy). Programmatic
+    /// scrolling never triggers it.
     private var legacyBottomBar: some View {
-        VStack(spacing: Theme.Layout.FloatingChrome.barSpacing) {
-            IOSMiniPlayerBar(presentation: .legacyOverlay)
-                .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight)
-                .nowPlayingTransitionSource(in: nowPlayingTransition)
-
-            GlassTabBar(items: IOSTab.barItems, selection: $selectedTab, onReselect: popToRoot)
-                .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
-        }
-        .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
+        LegacyBottomChrome(tracker: bottomBarShrink, selection: $selectedTab,
+                           transitionNamespace: nowPlayingTransition,
+                           reduceMotion: reduceMotion, onReselect: popToRoot)
     }
 
     private func popToRoot(_ tab: IOSTab) {
@@ -1100,6 +1110,34 @@ public struct IOSMainWindow: View {
         case .search: return $searchPath
         case .library: return $libraryPath
         }
+    }
+}
+
+/// Observes the shrink tracker in isolation so hint updates during a
+/// scroll re-render only the bottom chrome, not the whole window.
+private struct LegacyBottomChrome: View {
+    @ObservedObject var tracker: BottomBarShrinkTracker
+    @Binding var selection: IOSTab
+    let transitionNamespace: Namespace.ID
+    let reduceMotion: Bool
+    let onReselect: (IOSTab) -> Void
+
+    var body: some View {
+        let fraction = tracker.collapseFraction
+        VStack(spacing: Theme.Layout.FloatingChrome.barSpacing - 4 * fraction) {
+            IOSMiniPlayerBar(presentation: .legacyOverlay, collapseFraction: fraction)
+                .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight - 12 * fraction)
+                .nowPlayingTransitionSource(in: transitionNamespace)
+
+            GlassTabBar(items: IOSTab.barItems, selection: $selection, onReselect: onReselect,
+                        collapseFraction: fraction)
+                .frame(height: Theme.Layout.FloatingChrome.tabBarHeight - 14 * fraction)
+        }
+        .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin + 18 * fraction)
+        // The 5% hint tracks the finger directly; only the shrink/expand
+        // flip itself springs.
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.82),
+                   value: tracker.isShrunk)
     }
 }
 

@@ -17,6 +17,38 @@ struct AudioCacheMetadata: Codable, Equatable, Sendable {
     /// Bits per second the source reported for this stream; absent in older
     /// entries and when the source reported none.
     var servedBitrate: Int? = nil
+    /// When a downgraded entry was last re-checked for a better tier.
+    /// Absent in older entries (treated as never re-checked).
+    var qualityCheckedAt: Date? = nil
+
+    /// Tier rank for comparing requested vs actually served quality.
+    /// Platform-specific tiers rank above Hi-Res, matching the order
+    /// `AudioQuality.allCases` already declares.
+    static func qualityRank(_ rawValue: String?) -> Int? {
+        guard let rawValue, let quality = AudioQuality(rawValue: rawValue) else { return nil }
+        return AudioQuality.allCases.firstIndex(of: quality)
+    }
+
+    /// The quality actually on disk, when known.
+    var actualQuality: String? { servedQuality }
+
+    /// True when the file on disk is a lower tier than requested —
+    /// e.g. a VIP track cached from a third-party source at 128k
+    /// while lossless was requested. Such entries are kept as a
+    /// low-quality fallback but periodically re-checked.
+    var isDowngraded: Bool {
+        guard let served = Self.qualityRank(servedQuality),
+              let requested = Self.qualityRank(requestedQuality) else { return false }
+        return served < requested
+    }
+
+    /// A downgraded entry is due for re-check once per interval
+    /// (default a week) since it was cached or last re-checked.
+    func qualityRecheckDue(now: Date = .now, interval: TimeInterval = AudioCache.qualityRecheckInterval) -> Bool {
+        guard isDowngraded else { return false }
+        let last = qualityCheckedAt ?? completedAt
+        return now.timeIntervalSince(last) >= interval
+    }
 }
 
 struct AudioCacheEntry: Sendable {
@@ -71,6 +103,9 @@ enum AudioCacheError: LocalizedError {
 actor AudioCache {
     static let shared = AudioCache()
     static let defaultMaximumSizeMB = 500
+    /// How often a downgraded cache entry is re-checked for a
+    /// better tier before the low-quality copy is used again.
+    static let qualityRecheckInterval: TimeInterval = 7 * 86_400
 
     private let fileManager: FileManager
     private let cacheDirectory: URL
@@ -108,6 +143,25 @@ actor AudioCache {
         guard let entry = try loadEntry(trackID: trackID) else { return nil }
         try touch(entry.fileURL)
         return entry
+    }
+
+    /// Downgraded entries due for a better-tier re-check, oldest first.
+    func qualityRecheckCandidates(now: Date = .now) throws -> [AudioCacheEntry] {
+        try completedEntries()
+            .filter { $0.metadata.qualityRecheckDue(now: now) }
+            .sorted { $0.metadata.completedAt < $1.metadata.completedAt }
+    }
+
+    /// Stamp a downgraded entry as re-checked, so the next plays use
+    /// the low-quality copy until the interval passes again. The file
+    /// itself is untouched — it stays the fallback.
+    func markQualityRechecked(trackID: Int, at date: Date = .now) throws {
+        guard let entry = try loadEntry(trackID: trackID) else { return }
+        var metadata = entry.metadata
+        metadata.qualityCheckedAt = date
+        try JSONEncoder().encode(metadata).write(
+            to: metadataURL(for: trackID), options: .atomic
+        )
     }
 
     /// Tracks with a complete cached copy this player may use, for offline
@@ -200,10 +254,20 @@ actor AudioCache {
         let previousEntry = try loadEntry(trackID: session.trackID)
 
         try fileManager.moveItem(at: session.partialFileURL, to: finalFileURL)
+        // Record the quality actually on disk: when the source did
+        // not report a tier, probe the finished file itself.
+        let actualQuality = session.servedQuality
+            ?? AudioQualityCheck.localTier(
+                url: finalFileURL,
+                bitrate: session.servedBitrate.map(Double.init),
+                // Conservative: an unmeasurable lossy file counts as
+                // standard, never as the requested tier.
+                fallback: .standard
+            )?.rawValue
         let metadata = AudioCacheMetadata(
             trackID: session.trackID,
             requestedQuality: session.requestedQuality,
-            servedQuality: session.servedQuality,
+            servedQuality: actualQuality,
             source: session.source,
             contentType: contentType,
             fileName: fileName,

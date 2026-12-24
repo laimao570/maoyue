@@ -108,8 +108,11 @@ final class PlayerService: ObservableObject {
     @Published private(set) var currentTrack: Track? {
         didSet {
             guard currentTrack?.id != oldValue?.id else { return }
+            // Until the lyric source resolves, only a legacy
+            // per-song value applies; the source default and the
+            // per-source cached delta land with the lyrics.
             lyricsTimingSteps = currentTrack.map {
-                UserDefaults.standard.integer(forKey: "lyrics.timing.\($0.id)")
+                LyricsTimingStore.steps(trackID: $0.id, source: nil)
             } ?? 0
         }
     }
@@ -130,9 +133,24 @@ final class PlayerService: ObservableObject {
         guard let track = currentTrack else { return }
         lyricsTimingSteps = steps
         scheduleLyricsResync()
-        let key = "lyrics.timing.\(track.id)"
-        if steps == 0 { UserDefaults.standard.removeObject(forKey: key) }
-        else { UserDefaults.standard.set(steps, forKey: key) }
+        LyricsTimingStore.save(steps: steps, trackID: track.id,
+                               source: resolvedLyricsSource)
+    }
+    /// Back to the resolved source's default offset (网易 +1.0s,
+    /// QQ +0.5s, others 0), clearing cached adjustments.
+    func resetLyricsTiming() {
+        guard let track = currentTrack else { return }
+        lyricsTimingSteps = LyricsTimingStore.reset(
+            trackID: track.id, source: resolvedLyricsSource)
+        scheduleLyricsResync()
+    }
+
+    /// The lyric source is known: apply its default offset plus
+    /// any cached per-song/per-source adjustment.
+    func applyLyricsTiming(for source: LyricsSource) {
+        guard let track = currentTrack else { return }
+        let steps = LyricsTimingStore.steps(trackID: track.id, source: source)
+        if steps != lyricsTimingSteps { lyricsTimingSteps = steps }
     }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
@@ -1638,7 +1656,7 @@ final class PlayerService: ObservableObject {
         currentUnblockSourceID = resolved.unblockSource?.id
         if resolved.isTrial {
             isTrial = true
-            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+            ToastCenter.shared.show(String(localized: "VIP 歌曲，第三方音源无完整版，当前为试听片段"))
         }
 
         if resolved.url.isFileURL {
@@ -3124,14 +3142,16 @@ final class PlayerService: ObservableObject {
                     self.displayLyrics(interim.response)
                     self.lyricsSource = source
                     self.resolvedLyricsSource = interim.source
+                    self.applyLyricsTiming(for: interim.source)
                     self.updateLyricsCursor(at: self.livePlaybackTime)
                 }
             })
             guard lyricsRequestID == requestID, generation == resolveGeneration,
                   currentTrack?.id == track.id else { return }
+            resolvedLyricsSource = selection.source
+            applyLyricsTiming(for: selection.source)
             applyLyrics(selection.response)
             lyricsSource = source
-            resolvedLyricsSource = selection.source
             if let scope { await OfflineMetadataStore.shared.keepPlaybackData(track: track, scope: scope) }
         } catch {
             guard lyricsRequestID == requestID, generation == resolveGeneration,

@@ -352,6 +352,10 @@ struct LyricResponse: Codable {
     let nolyric: Bool?
     let uncollected: Bool?
     var pureMusic: Bool? = nil
+    /// Background-vocal (伴唱) lines from TTML `x-bg` spans, keyed
+    /// "<startMilliseconds>|<text>" so the parser can mark those
+    /// lines without a side channel. Nil for other providers.
+    var backgroundVocalKeys: [String]? = nil
 }
 
 struct LyricContributor: Codable {

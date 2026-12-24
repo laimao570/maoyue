@@ -17,6 +17,11 @@ struct LyricTimingTextAttribute: Hashable, Sendable {
     let wordCharacterCount: Int
     let usesWordTimingForLongTone: Bool
     let isWhitespace: Bool
+    /// CJK glyphs get the long-tone lift/glow on the whole sung
+    /// word's duration (see TimedLyricTextBuilder): a Chinese word
+    /// held over a second lifts character by character even though
+    /// each character's own slice is short.
+    var isCJK: Bool = false
 }
 
 enum LyricsLongSyllableDetectionMode { case word, character }

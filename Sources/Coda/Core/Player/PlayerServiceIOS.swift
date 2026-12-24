@@ -92,8 +92,11 @@ final class PlayerService: ObservableObject {
     @Published private(set) var currentTrack: Track? {
         didSet {
             guard currentTrack?.id != oldValue?.id else { return }
+            // Until the lyric source resolves, only a legacy
+            // per-song value applies; the source default and the
+            // per-source cached delta land with the lyrics.
             lyricsTimingSteps = currentTrack.map {
-                UserDefaults.standard.integer(forKey: "lyrics.timing.\($0.id)")
+                LyricsTimingStore.steps(trackID: $0.id, source: nil)
             } ?? 0
             // The widget must follow the track change itself, not
             // whenever lyrics/scrobble/play-state happen to publish
@@ -164,10 +167,25 @@ final class PlayerService: ObservableObject {
         guard let track = currentTrack else { return }
         lyricsTimingSteps = steps
         scheduleLyricsResync()
-        let key = "lyrics.timing.\(track.id)"
-        if steps == 0 { UserDefaults.standard.removeObject(forKey: key) }
-        else { UserDefaults.standard.set(steps, forKey: key) }
+        LyricsTimingStore.save(steps: steps, trackID: track.id,
+                               source: resolvedLyricsSource)
         WidgetPublisher.publish(player: self, forceCritical: true)
+    }
+    /// Back to the resolved source's default offset (网易 +1.0s,
+    /// QQ +0.5s, others 0), clearing cached adjustments.
+    func resetLyricsTiming() {
+        guard let track = currentTrack else { return }
+        lyricsTimingSteps = LyricsTimingStore.reset(
+            trackID: track.id, source: resolvedLyricsSource)
+        scheduleLyricsResync()
+    }
+
+    /// The lyric source is known: apply its default offset plus
+    /// any cached per-song/per-source adjustment.
+    func applyLyricsTiming(for source: LyricsSource) {
+        guard let track = currentTrack else { return }
+        let steps = LyricsTimingStore.steps(trackID: track.id, source: source)
+        if steps != lyricsTimingSteps { lyricsTimingSteps = steps }
     }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
@@ -689,7 +707,15 @@ final class PlayerService: ObservableObject {
         do {
             try setSessionCategory(mixing: sessionMixesWithOthers)
             try AVAudioSession.sharedInstance().setActive(true)
+            NowPlayingManager.recordOwnershipDiagnostic(
+                "会话已激活（混音开关\(sessionMixesWithOthers ? "开" : "关")）")
         } catch {
+            // Not just a console print: a failed activation is
+            // exactly how the island ends up owned by another
+            // app, and the settings diagnostic is the only place
+            // it can be seen on device.
+            NowPlayingManager.recordOwnershipDiagnostic(
+                "会话激活失败：\(error.localizedDescription)")
             print("Failed to reactivate audio session: \(error)")
         }
     }
@@ -1308,8 +1334,13 @@ final class PlayerService: ObservableObject {
     /// background suspension; a projected clock may span missed engine events.
     func refreshPlaybackPresentation() {
         // Returning to the foreground: re-claim the system media
-        // island so tapping it comes back to 猫乐.
+        // island so tapping it comes back to 猫乐. Foreground is
+        // when a system-primary claim can actually land, and the
+        // claim is the session activation — rewriting the info
+        // dictionary alone (the old behaviour here) does not
+        // take the island back from another app.
         if currentTrack != nil {
+            if isPlaying { reactivatePlaybackSession() }
             NowPlayingManager.shared.reassertOwnership(
                 elapsed: livePlaybackTime, rate: isPlaying ? 1 : 0)
         }
@@ -2100,7 +2131,10 @@ final class PlayerService: ObservableObject {
                     for: track.id,
                     requestedQuality: quality.rawValue,
                     requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
-                ) {
+                ), !cached.metadata.qualityRecheckDue() {
+                    // Downgraded + due: skip the low-quality copy so
+                    // the network resolve below can find a better
+                    // tier; the copy stays as fallback for main load.
                     let lease = await AudioCache.shared.retain(cached)
                     let served = AudioQualityCheck.localLevel(url: cached.fileURL, reported: cached.metadata.servedQuality)
                     var displayName: String?
@@ -2125,10 +2159,11 @@ final class PlayerService: ObservableObject {
                 // Fall through to the network resolve below.
             }
         }
-        // Official sources off: custom sources go first.
-        if !settings.enableOfficialSource {
+        // Official tier not first (or off): unblock tiers go first,
+        // same chain order as the main load.
+        if !settings.enableOfficialSource || !settings.sourceChainOrder.officialFirst {
             let resolution = await UnblockResolver.resolve(track, quality: quality, excluding: [])
-            guard let resolved = resolution.source else { return nil }
+            if let resolved = resolution.source {
             return CrossfadeAsset(
                 url: resolved.url, servedQuality: resolved.quality?.rawValue,
                 durationMS: nil, remoteURL: resolved.url, cacheLease: nil,
@@ -2136,6 +2171,10 @@ final class PlayerService: ObservableObject {
                 externalQualityTitle: nil, bitrate: resolved.bitrate.map { $0 / 1000 },
                 qishuiOption: nil
             )
+            }
+            // No unblock copy: official-off means no crossfade, but a
+            // reordered chain still falls through to the official tier.
+            if !settings.enableOfficialSource { return nil }
         }
         // Official URL, then the custom sources when it comes back empty.
         do {
@@ -2411,6 +2450,13 @@ final class PlayerService: ObservableObject {
             consecutiveFailures = 0
         }
 
+        // Claim the session before publishing metadata: metadata
+        // written while another app owns the active session does
+        // not make us the Now Playing app, and buffering can take
+        // seconds before the engine's own activation runs — the
+        // island stayed on the previous app for that whole window
+        // (and tapping it opened that app and stopped us).
+        reactivatePlaybackSession()
         NowPlayingManager.shared.updateMetadata(for: track, duration: track.duration)
         persistState()
 
@@ -2475,6 +2521,14 @@ final class PlayerService: ObservableObject {
                     requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
                 ) {
                     guard generation == resolveGeneration else { return }
+                    // Quality-aware cache: a downgraded entry due for
+                    // re-check goes back to the network once for a
+                    // better tier. The low-quality copy stays on disk
+                    // and `loadFallbackCache` still serves it if the
+                    // network has nothing better.
+                    if cached.metadata.qualityRecheckDue(), networkState.connected {
+                        try? await AudioCache.shared.markQualityRechecked(trackID: track.id)
+                    } else {
                     let lease = await AudioCache.shared.retain(cached)
                     guard generation == resolveGeneration else {
                         releaseAudioCacheLease(lease)
@@ -2494,6 +2548,7 @@ final class PlayerService: ObservableObject {
                         resumeAt: resumeAt
                     )
                     return
+                    }
                 }
             } catch {
                 print("Audio cache lookup failed: \(error)")
@@ -2508,10 +2563,11 @@ final class PlayerService: ObservableObject {
             return
         }
 
-        // Official sources are off: custom sources go first. When they
-        // have nothing for this track, the official attempt below is the
-        // fallback to the logged-in account's platform.
-        if !settings.enableOfficialSource {
+        // Source chain: when the official tier is not first (or
+        // official sources are off), custom/cross-platform tiers go
+        // first, ordered between themselves by the chain setting;
+        // the official attempt below is then the fallback.
+        if !settings.enableOfficialSource || !settings.sourceChainOrder.officialFirst {
             let unblocked = await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt)
             if unblockFailureReason == nil { unblockFailureReason = unblocked.failureReason }
             if unblocked.loaded { return }
@@ -2586,7 +2642,7 @@ final class PlayerService: ObservableObject {
         reportingBitrate = data.flatMap { $0.br > 0 ? $0.br / 1000 : nil }
         if data?.freeTrialInfo != nil {
             isTrial = true
-            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+            ToastCenter.shared.show(String(localized: "VIP 歌曲，第三方音源无完整版，当前为试听片段"))
         }
         _ = await loadResolvedURL(track, url: url, durationMS: data?.time, generation: generation, resumeAt: resumeAt)
     }
@@ -3014,6 +3070,7 @@ final class PlayerService: ObservableObject {
                     self.displayLyrics(interim.response)
                     self.lyricsSource = source
                     self.resolvedLyricsSource = interim.source
+                    self.applyLyricsTiming(for: interim.source)
                     self.updateLyricsCursor(at: self.livePlaybackTime)
                 }
             })
@@ -3022,6 +3079,7 @@ final class PlayerService: ObservableObject {
             displayLyrics(selection.response)
             lyricsSource = source
             resolvedLyricsSource = selection.source
+            applyLyricsTiming(for: selection.source)
             updateLyricsCursor(at: livePlaybackTime)
             if let scope, SettingsManager.shared.enableAudioCache || DownloadManager.shared.isDownloaded(trackID: track.id) {
                 await OfflineMetadataStore.shared.keepPlaybackData(track: track, scope: scope)

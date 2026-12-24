@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Adapted from MeloX 4934cc9 (GPL-3.0-only). See ThirdPartyNotices/MeloX.md.
-// Copied verbatim: plan kinds, tempo alignment (half/double BPM,
-// 0.92–1.08 clamp), bar-based transition length capped at 32 s, and the
+// Copied verbatim: plan kinds, tempo alignment (half/double BPM),
+// bar-based transition length capped at 32 s, and the
 // fixed/fallback plans. Reads Heartbeat's AutoMixConfiguration (13 fields)
 // instead of MeloX's preferences type; no user-visible strings in this file.
 
 import Foundation
 
 enum AutoMixTransitionKind: String, Sendable {
+    /// BeatNet beat-matched plan (top tier).
     case smart
+    /// Energy-envelope plan (middle tier): no beat grid is claimed,
+    /// only a quiet splice point and a ±6% rate trim.
+    case envelope
     case fixed
     case fallback
 }
@@ -60,16 +64,30 @@ enum AutoMixTransitionPlanner {
             )
         }
 
-        if let analysis,
-           let smartPlan = smartPlan(
-               configuration: configuration,
-               outgoingDuration:
-                   outgoingDuration,
-               incomingDuration:
-                   incomingDuration,
-               analysis: analysis
-           ) {
-            return smartPlan
+        // Three-tier ladder: BeatNet smart plan, then the envelope
+        // plan, then the configured fixed fallback. A tier is only
+        // used when its own confidence clears 0.35.
+        if let analysis {
+            if let smartPlan = smartPlan(
+                configuration: configuration,
+                outgoingDuration:
+                    outgoingDuration,
+                incomingDuration:
+                    incomingDuration,
+                analysis: analysis
+            ) {
+                return smartPlan
+            }
+            if let envelopePlan = envelopePlan(
+                configuration: configuration,
+                outgoingDuration:
+                    outgoingDuration,
+                incomingDuration:
+                    incomingDuration,
+                analysis: analysis
+            ) {
+                return envelopePlan
+            }
         }
 
         switch configuration.fallbackBehavior {
@@ -122,12 +140,18 @@ enum AutoMixTransitionPlanner {
             analysis.incoming.confidence
         )
         guard confidence
-                >= configuration
-                    .minimumAnalysisConfidence,
+                >= max(
+                    configuration
+                        .minimumAnalysisConfidence,
+                    AutoMixEnvelopeAnalyzer
+                        .minimumConfidence
+                ),
               analysis.outgoing.bpm.isFinite,
               analysis.incoming.bpm.isFinite,
               analysis.outgoing.bpm > 0,
               analysis.incoming.bpm > 0,
+              analysis.outgoing.source == .beatNet,
+              analysis.incoming.source == .beatNet,
               !analysis.outgoing.beats.isEmpty,
               !analysis.incoming.beats.isEmpty else {
             return nil
@@ -246,6 +270,61 @@ enum AutoMixTransitionPlanner {
         )
     }
 
+    /// Middle tier: splice at the outgoing tail's quietest second,
+    /// start the incoming deck where its envelope first rises, and
+    /// trim rates only when both envelope tempos are confident and
+    /// within ±6% of each other. No beat positions are claimed.
+    private static func envelopePlan(
+        configuration: AutoMixConfiguration,
+        outgoingDuration: TimeInterval,
+        incomingDuration: TimeInterval,
+        analysis: AutoMixPairAnalysis
+    ) -> AutoMixTransitionPlan? {
+        guard let outgoing = AutoMixEnvelopeAnalyzer.estimate(
+                energy: analysis.outgoing.normalizedEnergy),
+              let incoming = AutoMixEnvelopeAnalyzer.estimate(
+                energy: analysis.incoming.normalizedEnergy),
+              min(outgoing.confidence, incoming.confidence)
+                >= AutoMixEnvelopeAnalyzer.minimumConfidence
+        else { return nil }
+
+        let duration = min(
+            max(configuration.fixedDuration, 3),
+            outgoingDuration - 0.5,
+            incomingDuration - 0.5
+        )
+        guard duration >= 1 else { return nil }
+        let latestStart = outgoingDuration - duration
+        let searchLower = max(latestStart - 8, 0)
+        let outgoingStart = AutoMixEnvelopeAnalyzer.quietestStart(
+            energy: analysis.outgoing.normalizedEnergy,
+            regionStart: analysis.outgoing.regionStart,
+            range: searchLower...latestStart
+        ) ?? latestStart
+        var incomingStart: TimeInterval = 0
+        if configuration.skipsQuietOpening,
+           let audible = AutoMixEnvelopeAnalyzer.firstAudibleTime(
+               energy: analysis.incoming.normalizedEnergy,
+               regionStart: analysis.incoming.regionStart) {
+            incomingStart = min(max(audible - 0.5, 0), max(incomingDuration - duration - 0.5, 0))
+        }
+        let rates = tempoRates(
+            outgoingBPM: outgoing.bpm,
+            incomingBPM: incoming.bpm,
+            configuration: configuration
+        )
+        return AutoMixTransitionPlan(
+            kind: .envelope,
+            outgoingStartTime: outgoingStart,
+            duration: duration,
+            incomingStartTime: incomingStart,
+            outgoingEndPlaybackRate: rates.outgoingEnd,
+            incomingStartPlaybackRate: rates.incomingStart,
+            fadeCurve: configuration.fadeCurve,
+            confidence: min(outgoing.confidence, incoming.confidence)
+        )
+    }
+
     private static func tempoRates(
         outgoingBPM: Double,
         incomingBPM: Double,
@@ -272,9 +351,16 @@ enum AutoMixTransitionPlanner {
             outgoingBPM / alignedIncomingBPM
         let adjustmentPercent =
             abs(incomingStartRate - 1) * 100
+        // Hard ±6% gate, whatever the setting says: beyond that the
+        // rate trim is audible as a pitch/tempo artefact, so the
+        // decks simply play at rate 1.
         guard adjustmentPercent
-                <= configuration
-                    .maximumTempoAdjustmentPercent else {
+                <= min(
+                    configuration
+                        .maximumTempoAdjustmentPercent,
+                    AutoMixEnvelopeAnalyzer
+                        .maximumRateAdjustment * 100
+                ) else {
             return TempoRates(
                 alignedIncomingBPM:
                     alignedIncomingBPM,
@@ -291,17 +377,21 @@ enum AutoMixTransitionPlanner {
                     max(
                         alignedIncomingBPM
                             / outgoingBPM,
-                        0.92
+                        1 - AutoMixEnvelopeAnalyzer
+                            .maximumRateAdjustment
                     ),
-                    1.08
+                    1 + AutoMixEnvelopeAnalyzer
+                        .maximumRateAdjustment
                 ),
             incomingStart:
                 min(
                     max(
                         incomingStartRate,
-                        0.92
+                        1 - AutoMixEnvelopeAnalyzer
+                            .maximumRateAdjustment
                     ),
-                    1.08
+                    1 + AutoMixEnvelopeAnalyzer
+                        .maximumRateAdjustment
                 )
         )
     }

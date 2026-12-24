@@ -21,8 +21,8 @@ enum UnblockResolver {
         let failureReason: Error?
     }
 
-    static let sourceTimeout: TimeInterval = 8
-    static let totalTimeout: TimeInterval = 15
+    static let sourceTimeout: TimeInterval = 12
+    static let totalTimeout: TimeInterval = 20
     /// Qishui runs after the others and needs time to fetch and decrypt.
     static let qishuiTimeout: TimeInterval = 20
 
@@ -43,8 +43,14 @@ enum UnblockResolver {
         // The official-source switch: off means no platform API is tried
         // at all — only the user's imported custom sources.
         let allowOfficial = SettingsManager.officialSourceEnabled
-        let usable = parallelSources.filter { $0.id.isImported || allowOfficial }
-            .filter { $0.id != origin && !excluded.contains($0.id) }
+        var usable: [any UnblockSource] = []
+        for source in parallelSources where (source.id.isImported || allowOfficial)
+            && source.id != origin && !excluded.contains(source.id) {
+            // An unavailable source (e.g. no custom script imported yet)
+            // must not be tried: its clean miss would be remembered for
+            // ten minutes and block the source the user then imports.
+            if await source.isAvailable() { usable.append(source) }
+        }
         let ordered = await order(usable)
 
         var attempted = Set<AudioSourceID>()
@@ -61,12 +67,36 @@ enum UnblockResolver {
 
         guard purpose == .playback, allowOfficial, lastSource.id != origin, !excluded.contains(lastSource.id),
               !Task.isCancelled, await lastSource.isAvailable()
-        else { return Resolution(source: nil, attemptedSources: attempted, failureReason: failureReason) }
+        else {
+            return Resolution(source: nil, attemptedSources: attempted,
+                              failureReason: failureReason ?? Self.noSourceError(attempted: attempted, allowOfficial: allowOfficial))
+        }
         attempted.insert(lastSource.id)
         let (stream, lastError) = await attempt(lastSource, query: query, quality: quality, timeout: qishuiTimeout)
         if failureReason == nil { failureReason = lastError }
         return Resolution(source: stream.map { ResolvedAudioSource(id: lastSource.id, url: $0.url, quality: $0.quality, bitrate: $0.bitrate, title: $0.title) },
-                          attemptedSources: attempted, failureReason: failureReason)
+                          attemptedSources: attempted,
+                          failureReason: stream == nil && failureReason == nil
+                              ? Self.noSourceError(attempted: attempted, allowOfficial: allowOfficial)
+                              : failureReason)
+    }
+
+    struct NoSourceError: LocalizedError {
+        let attempted: Set<AudioSourceID>
+        let allowOfficial: Bool
+        var errorDescription: String? {
+            if attempted.isEmpty {
+                return allowOfficial
+                    ? "第三方音源没有可用的来源"
+                    : "官方源已关闭且未导入自定义音源，请先导入音源脚本或开启官方源"
+            }
+            let names = AudioSourceID.allCases.filter(attempted.contains).map(\.displayName)
+            return "已试第三方音源（\(names.joined(separator: "、"))），均无完整版"
+        }
+    }
+
+    private static func noSourceError(attempted: Set<AudioSourceID>, allowOfficial: Bool) -> Error {
+        NoSourceError(attempted: attempted, allowOfficial: allowOfficial)
     }
 
     /// The tiers the source serving a gray track offers, for the quality menu.
@@ -78,8 +108,9 @@ enum UnblockResolver {
         return AudioQualityOption.unified(options)
     }
 
-    /// Imported sources first; then platforms with a saved account
-    /// before anonymous ones.
+    /// Custom vs cross-platform order follows the user's source
+    /// chain setting; within cross-platform, signed-in accounts
+    /// still go before anonymous ones.
     private static func order(_ sources: [any UnblockSource]) async -> [any UnblockSource] {
         var signedIn: [any UnblockSource] = []
         var anonymous: [any UnblockSource] = []
@@ -87,7 +118,11 @@ enum UnblockResolver {
             if source.id.isImported { continue }
             if await source.isSignedIn() { signedIn.append(source) } else { anonymous.append(source) }
         }
-        return sources.filter { $0.id.isImported } + signedIn + anonymous
+        let custom = sources.filter { $0.id.isImported }
+        let cross = signedIn + anonymous
+        return SettingsManager.currentSourceChainOrder.customBeforeCross
+            ? custom + cross
+            : cross + custom
     }
 
     private enum State { case pending, failed, found(UnblockStream) }
@@ -115,7 +150,18 @@ enum UnblockResolver {
             var failed = Set<AudioSourceID>()
             var errors = [Int: Error]()
             for await event in group {
-                guard case .finished(let index, let stream, let error) = event else { break }
+                guard case .finished(let index, let stream, let error) = event else {
+                    // Deadline: keep the best stream already found instead
+                    // of discarding it because a slower source is pending.
+                    for (position, state) in states.enumerated() {
+                        if case .found(let stream) = state {
+                            return (ResolvedAudioSource(id: sources[position].id, url: stream.url,
+                                                        quality: stream.quality, bitrate: stream.bitrate,
+                                                        title: stream.title), failed, nil)
+                        }
+                    }
+                    break
+                }
                 if let stream { states[index] = .found(stream) } else {
                     states[index] = .failed
                     failed.insert(sources[index].id)

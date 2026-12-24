@@ -21,6 +21,14 @@ nonisolated struct AutoMixSpectralProfile: Sendable {
     let high: Float
 }
 
+/// Which tier produced an analysis. `.envelope` means the BeatNet
+/// weights were unavailable or unusable and only the energy envelope
+/// was measured — beats/downbeats are then empty, never fabricated.
+nonisolated enum AutoMixAnalysisSource: String, Sendable {
+    case beatNet
+    case envelope
+}
+
 nonisolated struct AutoMixTrackAnalysis: Sendable {
     let bpm: Double
     let confidence: Double
@@ -36,6 +44,7 @@ nonisolated struct AutoMixTrackAnalysis: Sendable {
     let featureStatistics: BeatNetFeatureStatistics
     let finalAllZeroSegmentCount: Int
     let analyzedSegmentCount: Int
+    var source: AutoMixAnalysisSource = .beatNet
 
     func energy(at absoluteTime: TimeInterval) -> Float {
         value(
@@ -363,7 +372,33 @@ actor AutoMixAudioAnalyzer {
         )
         try Task.checkCancellation()
         let features = featureExtractor.extract(from: samples)
-        let activations = try predict(features.values)
+        // No weights / unusable model output: fall back to the
+        // envelope tier instead of failing the whole analysis. The
+        // envelope estimate is measured from the same features; no
+        // beat grid is invented.
+        guard let activations = try? predict(features.values) else {
+            let estimate = AutoMixEnvelopeAnalyzer.estimate(
+                energy: features.normalizedEnergy)
+            let analysis = AutoMixTrackAnalysis(
+                bpm: estimate?.bpm ?? 0,
+                confidence: estimate?.confidence ?? 0,
+                beats: [],
+                downbeats: [],
+                regionStart: regionStart,
+                normalizedEnergy: features.normalizedEnergy,
+                loudnessDecibels: features.loudnessDecibels,
+                lowFrequencyRatios: features.lowFrequencyRatios,
+                midFrequencyRatios: features.midFrequencyRatios,
+                highFrequencyRatios: features.highFrequencyRatios,
+                spectralNovelty: features.spectralNovelty,
+                featureStatistics: BeatNetFeatureStatistics(values: features.values),
+                finalAllZeroSegmentCount: 0,
+                analyzedSegmentCount: 1,
+                source: .envelope
+            )
+            cachedAnalyses[cacheKey] = analysis
+            return analysis
+        }
         let analysis = BeatNetTemporalDecoder.decode(
             activations: activations,
             energy: features.normalizedEnergy,
@@ -540,7 +575,9 @@ actor AutoMixAudioAnalyzer {
             analyzedSegmentCount:
                 segments.reduce(0) {
                     $0 + $1.analyzedSegmentCount
-                }
+                },
+            source: segments.allSatisfy { $0.source == .beatNet }
+                ? .beatNet : .envelope
         )
     }
 

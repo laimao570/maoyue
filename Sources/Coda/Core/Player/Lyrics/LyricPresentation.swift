@@ -52,6 +52,7 @@ enum LyricDuetLayout {
         var persons: [LyricAgent] = []
         for line in lines {
             guard let agent = line.agent, agent.kind == .person,
+                  agent.identifier != LyricAgent.backgroundVocalIdentifier,
                   !persons.contains(where: { $0.identifier == agent.identifier })
             else { continue }
             persons.append(agent)

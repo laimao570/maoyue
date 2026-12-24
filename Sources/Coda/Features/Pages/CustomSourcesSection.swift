@@ -266,7 +266,7 @@ struct CustomSourcesSection: View {
             // never after testing just one and sinking the rest untested.
             .disabled(isTestingAll
                       || !store.sources.contains { $0.isEnabled }
-                      || store.sources.contains { $0.isEnabled && speedResults[$0.id] == nil })
+                      || store.sources.contains { $0.isEnabled && speedResults[$0.id] == nil && $0.speedTestedAt == nil })
             ForEach(store.sources) { source in
                 row(source)
                     .background {
@@ -348,6 +348,10 @@ struct CustomSourcesSection: View {
                 }
                 for await (source, results) in group {
                     speedResults[source.id] = results
+                    if !results.isEmpty {
+                        store.recordSpeed(id: source.id,
+                                          milliseconds: results.compactMap { $0.milliseconds }.min())
+                    }
                     speedTesting.remove(source.id)
                     total += results.count
                     reachable += results.filter { $0.milliseconds != nil }.count
@@ -376,9 +380,12 @@ struct CustomSourcesSection: View {
     private func sortBySpeed() {
         // Reachable (fastest first) < untested < tested-but-unreachable.
         func rank(_ source: CustomSource) -> (Int, Int) {
-            guard let results = speedResults[source.id] else { return (1, 0) }
-            guard let best = results.compactMap({ $0.milliseconds }).min() else { return (2, 0) }
-            return (0, best)
+            if let results = speedResults[source.id] {
+                guard let best = results.compactMap({ $0.milliseconds }).min() else { return (2, 0) }
+                return (0, best)
+            }
+            if let ms = source.speedMilliseconds { return (0, ms) }
+            return source.speedTestedAt == nil ? (1, 0) : (2, 0)
         }
         let enabled = store.sources.filter { $0.isEnabled }
         let ranked = enabled.enumerated().sorted { lhs, rhs in
@@ -524,6 +531,10 @@ struct CustomSourcesSection: View {
                 Task {
                     let results = await SourceSpeedTester.test(script: source.script)
                     speedResults[source.id] = results
+                    if !results.isEmpty {
+                        store.recordSpeed(id: source.id,
+                                          milliseconds: results.compactMap { $0.milliseconds }.min())
+                    }
                     speedTesting.remove(source.id)
                 }
             } label: {

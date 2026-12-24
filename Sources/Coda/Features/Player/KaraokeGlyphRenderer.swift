@@ -105,9 +105,11 @@ struct KaraokeGlyphRenderer {
         return dirty.isNull ? nil : dirty.integral
     }
 
-    /// Covers the glyph with its lift, swell and glow.
+    /// Covers the glyph with its lift, swell, glow and the sweep
+    /// band around the highlight front (which also lights glyphs
+    /// whose own phase has not moved).
     private func paintedRect(_ tile: Tile) -> CGRect {
-        tile.rect.insetBy(dx: -(size * 0.3 + tile.rect.width * 0.04 + 2),
+        tile.rect.insetBy(dx: -(size * 2.8 + tile.rect.width * 0.04 + 2),
                           dy: -(size * 0.37 + tile.rect.height * 0.04 + 2))
     }
 
@@ -125,8 +127,49 @@ struct KaraokeGlyphRenderer {
         }
         let reduced = Platform.isReduceMotionEnabled
         let clip = context.boundingBoxOfClipPath
-        for tile in tiles where paintedRect(tile).intersects(clip) {
-            let state = tile.phase(at: time, reduced: reduced)
+        // Whole-line sweep mask: one gradient front per visual row,
+        // shared by every glyph in that row, with a feathered edge.
+        // The front sits inside the first not-yet-sung glyph; glyphs
+        // behind it are fully lit, glyphs ahead stay dim, and a soft
+        // sweep band rides the front itself. (Behaviour studied from
+        // accompanist-lyrics-ui, Apache-2.0; independently drawn.)
+        let states = tiles.map { $0.phase(at: time, reduced: reduced) }
+        var rowFront: [Int: CGFloat] = [:]
+        var rowFeather: [Int: CGFloat] = [:]
+        if !reduced {
+            var rows: [Int: [Int]] = [:]
+            for index in tiles.indices {
+                let key = Int((tiles[index].rect.minY / max(size, 1)).rounded())
+                rows[key, default: []].append(index)
+            }
+            for (_, indices) in rows {
+                let ordered = indices.sorted { tiles[$0].rect.minX < tiles[$1].rect.minX }
+                guard let first = ordered.first, let last = ordered.last else { continue }
+                let rowWidth = tiles[last].rect.maxX - tiles[first].rect.minX
+                let feather = min(max(size * 0.9, rowWidth * 0.06), size * 1.6)
+                var front = tiles[last].rect.maxX + feather * 2
+                for index in ordered where states[index].reveal < 1 {
+                    front = tiles[index].rect.minX
+                        + tiles[index].rect.width * CGFloat(states[index].reveal)
+                    break
+                }
+                if ordered.allSatisfy({ states[$0].reveal <= 0 }) {
+                    front = tiles[first].rect.minX - feather
+                }
+                for index in ordered {
+                    rowFront[index] = front
+                    rowFeather[index] = feather
+                }
+            }
+        }
+        for index in tiles.indices where paintedRect(tiles[index]).intersects(clip) {
+            let tile = tiles[index]
+            let state = states[index]
+            let front = rowFront[index]
+            let feather = rowFeather[index] ?? 0
+            // The feathered front pre-lights the next glyph's edge
+            // even before its own reveal starts.
+            let frontReaches = front.map { tile.rect.minX < $0 + feather } ?? false
             context.saveGState()
             let scale = 1 + CGFloat(state.emphasis) * 0.075
             context.translateBy(x: tile.rect.midX, y: tile.rect.midY + CGFloat(state.lift) * size * 0.065)
@@ -135,24 +178,55 @@ struct KaraokeGlyphRenderer {
                               width: tile.rect.width, height: tile.rect.height)
             context.setAlpha(0.28)
             context.draw(tile.image, in: rect)
-            if state.reveal > 0 {
+            if state.reveal > 0 || frontReaches {
                 context.setAlpha(1)
                 // Shadow is applied to the revealed layer, so unsung ink cannot glow.
                 if state.glow > 0.004 {
                     context.setShadow(offset: .zero, blur: size * 0.24,
                                       color: glowColor.withAlphaComponent(state.glow * 0.65).cgColor)
                 }
-                if state.reveal >= 1 {
-                    context.draw(tile.image, in: rect)
-                } else {
-                    // Bounded: an open-ended layer covers the whole line per glyph.
+                if let front, feather > 0 {
+                    // Mask this glyph by the row's gradient: opaque
+                    // behind the front, feathering to clear ahead of
+                    // it. Bounded layer: an open-ended one covers the
+                    // whole line per glyph.
+                    let localFront = (front - tile.rect.midX) / scale
+                    let localFeather = feather / scale
                     context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
                     context.draw(tile.image, in: rect)
                     context.setBlendMode(.destinationIn)
-                    let feather = min(rect.width * 0.45, size * 0.22)
-                    let front = rect.minX - feather + (rect.width + 2 * feather) * state.reveal
                     context.drawLinearGradient(Self.wipeGradient,
-                        start: CGPoint(x: front - feather, y: 0), end: CGPoint(x: front + feather, y: 0),
+                        start: CGPoint(x: localFront - localFeather, y: 0),
+                        end: CGPoint(x: localFront + localFeather, y: 0),
+                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                    context.endTransparencyLayer()
+                    // Sweep band: a second, brighter pass peaked at
+                    // the front, so the light visibly travels.
+                    let bandDistance = abs(tile.rect.midX - front)
+                    if bandDistance < feather * 1.6 {
+                        context.setShadow(offset: .zero, blur: size * 0.3,
+                                          color: glowColor.withAlphaComponent(0.5).cgColor)
+                        context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
+                        context.draw(tile.image, in: rect)
+                        context.setBlendMode(.destinationIn)
+                        context.drawLinearGradient(Self.sweepGradient,
+                            start: CGPoint(x: localFront - localFeather * 1.6, y: 0),
+                            end: CGPoint(x: localFront + localFeather * 1.6, y: 0),
+                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                        context.endTransparencyLayer()
+                    }
+                } else if state.reveal >= 1 {
+                    context.draw(tile.image, in: rect)
+                } else {
+                    context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
+                    context.draw(tile.image, in: rect)
+                    context.setBlendMode(.destinationIn)
+                    let glyphFeather = min(rect.width * 0.45, size * 0.22)
+                    let glyphFront = rect.minX - glyphFeather
+                        + (rect.width + 2 * glyphFeather) * CGFloat(state.reveal)
+                    context.drawLinearGradient(Self.wipeGradient,
+                        start: CGPoint(x: glyphFront - glyphFeather, y: 0),
+                        end: CGPoint(x: glyphFront + glyphFeather, y: 0),
                         options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
                     context.endTransparencyLayer()
                 }
@@ -163,8 +237,18 @@ struct KaraokeGlyphRenderer {
 
     private static let wipeGradient = CGGradient(
         colorsSpace: CGColorSpaceCreateDeviceGray(),
-        colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
-        locations: [0, 1])!
+        colors: [CGColor(gray: 1, alpha: 1),
+                 CGColor(gray: 1, alpha: 0.85),
+                 CGColor(gray: 1, alpha: 0)] as CFArray,
+        locations: [0, 0.55, 1])!
+
+    /// Alpha peaks at the sweep front and falls away both sides.
+    private static let sweepGradient = CGGradient(
+        colorsSpace: CGColorSpaceCreateDeviceGray(),
+        colors: [CGColor(gray: 1, alpha: 0),
+                 CGColor(gray: 1, alpha: 0.55),
+                 CGColor(gray: 1, alpha: 0)] as CFArray,
+        locations: [0, 0.5, 1])!
 
     private func makeTiles(_ string: NSAttributedString, bounds: CGRect, scale: CGFloat) -> [Tile] {
         let fitted = RubyAttributedString.fittedSize(string, width: bounds.width)
@@ -236,12 +320,19 @@ enum KaraokeGlyphVisualState {
 
     static func state(timing: LyricTimingTextAttribute, at time: TimeInterval) -> State {
         guard !timing.isWhitespace else { return State(reveal: time >= timing.startTime ? 1 : 0, lift: 0, emphasis: 0, glow: 0) }
+        // CJK long tones qualify a little earlier: a held Chinese
+        // word is usually shorter than a held Latin syllable, and
+        // its characters lift/glow in stagger on the word's span.
+        let threshold: TimeInterval = timing.isCJK ? 0.8 : 0.95
         let reveal = LyricHighlightRevealProgress.progress(playbackTime: time, timing: timing,
-            detectionMode: .character, durationThreshold: 0.95)
+            detectionMode: .character, durationThreshold: threshold)
         let progress = min(1, max(0, (time - timing.startTime) / max(0.001, timing.endTime - timing.startTime + 0.32)))
-        let lift = progress * progress * (3 - 2 * progress)
+        let baseLift = progress * progress * (3 - 2 * progress)
         let emphasis = LyricLongToneEmphasis.state(playbackTime: time, timing: timing,
-            detectionMode: .character, durationThreshold: 0.95)
+            detectionMode: .character, durationThreshold: threshold)
+        let lift = timing.isCJK && emphasis.isLongTone
+            ? max(baseLift, emphasis.envelope * 0.9)
+            : baseLift
         let attack = min(1, max(0, (time - timing.startTime) / 0.12))
         let tail = min(1, max(0, 1 - (time - timing.endTime) / 0.55))
         return State(reveal: reveal, lift: lift,

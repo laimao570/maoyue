@@ -52,3 +52,21 @@ import Testing
         #expect(state.lift == 0)
     }
 }
+
+extension KaraokeGlyphVisualStateTests {
+    @Test func chineseLongWordLiftsAndGlowsCharacterByCharacter() {
+        // A held Chinese word: each character's own slice is short,
+        // but the word span qualifies, so characters stagger.
+        let attributes = TimedLyricTextBuilder.attributes(from: [
+            LyricSyllable(text: "心电感应", startTime: 10, endTime: 12)
+        ])
+        #expect(attributes.count == 4)
+        #expect(attributes.allSatisfy(\.isCJK))
+        #expect(attributes.allSatisfy(\.usesWordTimingForLongTone))
+        let first = KaraokeGlyphVisualState.state(timing: attributes[0], at: 10.6)
+        let last = KaraokeGlyphVisualState.state(timing: attributes[3], at: 10.6)
+        #expect(first.emphasis > 0)
+        #expect(first.glow > 0)
+        #expect(first.lift > last.lift)
+    }
+}

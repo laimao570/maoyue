@@ -24,6 +24,9 @@ struct LyricLine: Identifiable, Hashable {
     /// `TimedLyricLine.makePseudoSyllables`), not from real word timings.
     /// The word-jump toggle still gates these; real timings always wipe.
     var wordsArePseudo = false
+    /// TTML background vocal (伴唱): rendered smaller and revealed
+    /// only around its own sung window.
+    var isBackgroundVocal = false
 }
 
 struct ParsedLyrics: Hashable {
@@ -67,7 +70,8 @@ enum LyricsParser {
         }
     }
 
-    private static func adapt(_ line: TimedLyricLine, id: Int, wordTiming: Bool) -> LyricLine {
+    private static func adapt(_ line: TimedLyricLine, id: Int, wordTiming: Bool,
+                              isBackgroundVocal: Bool = false) -> LyricLine {
         // Lines with no per-word timing get evenly-split pseudo timings, so
         // they wipe word by word instead of lighting up whole. The portrait
         // column still gates the wipe on the word-jump toggle; the skyline
@@ -79,7 +83,8 @@ enum LyricsParser {
         } : nil
         return LyricLine(id: id, time: line.time, text: line.text,
             translation: line.translation, romaji: line.romanization,
-            words: words, wordsArePseudo: pseudo && words != nil)
+            words: words, wordsArePseudo: pseudo && words != nil,
+            isBackgroundVocal: isBackgroundVocal)
     }
 
     /// Credit and notice lines ("作词：X", "Producer: Y", "Lyrics by Z",
@@ -203,8 +208,39 @@ enum LyricsParser {
         if let track, let first = native.first, isTitleHeader(first.text, track: track) {
             native.removeFirst()
         }
+        // Background vocals (AMLL TTML x-bg): mark the timeline line
+        // and the display line. The flipped agent keeps scroll focus
+        // on the lead vocal while the accompaniment joins the active
+        // set; duet layout ignores this agent (see LyricDuetLayout).
+        let backgroundKeys = Set(response.backgroundVocalKeys ?? [])
+        func isBackground(_ line: TimedLyricLine) -> Bool {
+            backgroundKeys.contains(
+                "\(Int((line.time * 1000).rounded()))|"
+                    + line.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if !backgroundKeys.isEmpty {
+            native = native.map { line in
+                guard isBackground(line) else { return line }
+                return TimedLyricLine(
+                    id: line.id, time: line.time, duration: line.duration,
+                    timingKind: line.timingKind, text: line.text,
+                    syllables: line.syllables, romanization: line.romanization,
+                    romanizationSyllables: line.romanizationSyllables,
+                    translation: line.translation,
+                    agent: line.agent ?? LyricAgent(
+                        identifier: LyricAgent.backgroundVocalIdentifier,
+                        displayName: "伴唱", kind: .person, alignment: .flipped),
+                    backgroundVocal: LyricBackgroundVocal(
+                        time: line.time, duration: line.duration, text: line.text,
+                        syllables: line.syllables, translation: line.translation,
+                        position: .afterPrimary))
+            }
+        }
         result.timeline = native
-        result.lines = native.enumerated().map { adapt($0.element, id: $0.offset, wordTiming: true) }
+        result.lines = native.enumerated().map {
+            adapt($0.element, id: $0.offset, wordTiming: true,
+                  isBackgroundVocal: isBackground($0.element))
+        }
         let isJapanese = RomajiTranscriber.isJapanese(result.lines.map(\.text))
         // A provider-supplied romalrc is itself proof the song is
         // Japanese, even when the kana-density heuristic misses

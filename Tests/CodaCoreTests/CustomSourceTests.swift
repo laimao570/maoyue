@@ -151,6 +151,23 @@ struct CustomSourceTests {
         await #expect(throws: CustomSourceStore.ImportError.self) { _ = try await target.importData("   ") }
     }
 
+    @Test func rankedBySpeedTest() {
+        func source(_ id: String, ms: Int?, tested: Bool) -> CustomSource {
+            CustomSource(id: id, name: id, summary: "", version: "", author: "", homepage: "",
+                         script: "", sourceURL: nil, isEnabled: true, importedAt: Date(),
+                         capabilities: nil, speedMilliseconds: ms,
+                         speedTestedAt: tested ? Date() : nil)
+        }
+        let ranked = CustomSourceStore.ranked([
+            source("untested-a", ms: nil, tested: false),
+            source("slow", ms: 800, tested: true),
+            source("unreachable", ms: nil, tested: true),
+            source("fast", ms: 120, tested: true),
+            source("untested-b", ms: nil, tested: false),
+        ])
+        #expect(ranked.map(\.id) == ["fast", "slow", "untested-a", "untested-b", "unreachable"])
+    }
+
     @Test func versionKeepsASingleV() {
         func source(_ version: String, _ author: String = "") -> CustomSource {
             CustomSource(id: "x", name: "x", summary: "", version: version, author: author, homepage: "",

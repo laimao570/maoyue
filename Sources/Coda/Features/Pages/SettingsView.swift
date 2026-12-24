@@ -85,6 +85,14 @@ struct SettingsView: View {
                     Text("部分歌曲需官方会员")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
+                    Picker("音源链顺序", selection: $settings.sourceChainOrder) {
+                        ForEach(AudioSourceChainOrder.allCases) { order in
+                            Text(order.title).tag(order)
+                        }
+                    }
+                    Text("官方、自定义与跨平台三档的尝试顺序；官方源关闭时只用自定义音源。")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -141,7 +149,7 @@ struct SettingsView: View {
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
                     Toggle("允许与其他应用同时播放", isOn: $settings.allowMixWithOtherApps)
-                    Text("开启后，打开其他应用的音频不会打断正在播放的歌曲。")
+                    Text("开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
                 }

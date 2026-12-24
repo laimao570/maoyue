@@ -180,6 +180,7 @@ final class SettingsManager: ObservableObject {
         static let highestQuality = "settings.alwaysHighestAudioQuality"
         /// Whether playback may use the platforms' official audio sources.
         static let enableOfficialSource = "settings.enableOfficialSource"
+        static let sourceChainOrder = "settings.sourceChainOrder"
         /// Whether playback keeps playing alongside other apps' audio.
         static let allowMixWithOtherApps = "settings.allowMixWithOtherApps"
         static let appearance = "settings.appearance"
@@ -352,6 +353,16 @@ final class SettingsManager: ObservableObject {
     /// of truth the published property mirrors.
     nonisolated static var officialSourceEnabled: Bool {
         UserDefaults.standard.object(forKey: Keys.enableOfficialSource) as? Bool ?? true
+    }
+
+    /// Order of the official / custom / cross-platform source tiers.
+    @Published var sourceChainOrder: AudioSourceChainOrder {
+        didSet { UserDefaults.standard.set(sourceChainOrder.rawValue, forKey: Keys.sourceChainOrder) }
+    }
+
+    nonisolated static var currentSourceChainOrder: AudioSourceChainOrder {
+        UserDefaults.standard.string(forKey: Keys.sourceChainOrder)
+            .flatMap(AudioSourceChainOrder.init(rawValue:)) ?? .default
     }
 
     /// Play alongside other apps' audio instead of being interrupted by
@@ -563,6 +574,8 @@ final class SettingsManager: ObservableObject {
         volumeControlMode = defaults.string(forKey: Keys.volumeControlMode).flatMap(PlaybackVolumeControlMode.init(rawValue:)) ?? .system
         alwaysHighestAudioQuality = defaults.bool(forKey: Keys.highestQuality)
         enableOfficialSource = defaults.object(forKey: Keys.enableOfficialSource) as? Bool ?? true
+        sourceChainOrder = defaults.string(forKey: Keys.sourceChainOrder)
+            .flatMap(AudioSourceChainOrder.init(rawValue:)) ?? .default
         allowMixWithOtherApps = defaults.object(forKey: Keys.allowMixWithOtherApps) as? Bool ?? false
         lyricsWordJumpEnabled = defaults.object(forKey: Keys.lyricsWordJump) as? Bool ?? true
         enableAudioCache = defaults.object(forKey: Keys.enableAudioCache) as? Bool ?? true

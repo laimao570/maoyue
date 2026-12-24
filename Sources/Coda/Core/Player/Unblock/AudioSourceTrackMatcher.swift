@@ -5,7 +5,7 @@ import Foundation
 enum AudioSourceTrackMatcher {
     static let maximumDurationDifferenceMS = 5_000
     /// Only the top hits are considered; deeper results are rarely the song.
-    static let candidateLimit = 5
+    static let candidateLimit = 10
 
     /// The best acceptable candidate, or nil when none passes.
     static func best<Payload>(_ query: UnblockQuery, in candidates: [UnblockCandidate<Payload>]) -> Payload? {
@@ -29,7 +29,9 @@ enum AudioSourceTrackMatcher {
         let expected = query.artists.map(normalized).filter { !$0.isEmpty }
         guard let primary = expected.first else { return nil }
         let offered = artistNames(in: candidate.artist)
-        guard offered.contains(primary) else { return nil }
+        // Platforms join duet/feat names differently ("A&B", "A feat. B");
+        // containment on the normalized whole string survives those joins.
+        guard offered.contains(primary) || normalized(candidate.artist).contains(primary) else { return nil }
 
         var score = 100 - difference / 100
         if exactTitle { score += 20 }

@@ -34,6 +34,8 @@ enum LyricAgentKind: Hashable, Sendable {
 }
 
 struct LyricAgent: Hashable, Sendable {
+    /// Synthetic agent for TTML background vocals; never a duet voice.
+    static let backgroundVocalIdentifier = "coda:background-vocal"
     let identifier: String
     let displayName: String
     let kind: LyricAgentKind
@@ -49,7 +51,8 @@ enum LyricVocalistsType: Hashable, Sendable {
         let agents = lines.compactMap(\.agent)
         let personIdentifiers = Set(
             agents
-                .filter { $0.kind == .person }
+                .filter { $0.kind == .person
+                    && $0.identifier != LyricAgent.backgroundVocalIdentifier }
                 .map(\.identifier)
         )
         if agents.contains(where: { $0.kind == .group })

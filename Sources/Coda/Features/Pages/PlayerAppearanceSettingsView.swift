@@ -11,6 +11,7 @@ struct PlayerAppearanceSettingsView: View {
 
     @State private var showsCoverNotes = false
     @State private var diagnostic = ""
+    @State private var ownershipDiagnostic = ""
 
     var body: some View {
         Form {
@@ -78,10 +79,18 @@ struct PlayerAppearanceSettingsView: View {
             Section {
                 Toggle(String(localized: "系统卡歌手行显示歌词"),
                        isOn: $settings.lockScreenLyricArtistEnabled)
+                LabeledContent {
+                    Text(ownershipDiagnostic.isEmpty
+                         ? "暂无记录" : ownershipDiagnostic)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                } label: {
+                    Label("灵动岛归属诊断", systemImage: "capsule")
+                }
             } header: {
                 Label("锁屏系统卡", systemImage: "lock.rectangle")
             } footer: {
-                Text("锁屏是系统播放卡片，点按封面展开全屏动态封面。开启后播放时歌手行逐句显示当前歌词，歌名行不变；没歌词或暂停时恢复显示歌手。")
+                Text("锁屏是系统播放卡片，点按封面展开全屏动态封面。开启后播放时歌手行逐句显示当前歌词，歌名行不变；没歌词或暂停时恢复显示歌手。灵动岛点按去哪个软件由系统按正在播放归属决定；若岛跳到别的软件，看这里的诊断：混音开启时系统不会把岛给猫乐。")
             }
             #endif
 
@@ -111,11 +120,11 @@ struct PlayerAppearanceSettingsView: View {
                 } label: {
                     Label("当前歌曲歌词偏移", systemImage: "timer")
                 }
-                Button("重置偏移") { PlayerService.shared.setLyricsTiming(steps: 0) }
+                Button("重置偏移") { PlayerService.shared.resetLyricsTiming() }
             } header: {
                 Label("歌词对齐", systemImage: "text.quote")
             } footer: {
-                Text("歌词慢了点 +、快了点 -，按当前歌曲保存，下次播放自动应用。歌词优先同平台版本并按时长校验选版。")
+                Text("歌词慢了点 +、快了点 -。网易云歌词默认提前 1.0 秒、QQ 音乐提前 0.5 秒显示；调整按歌曲和来源平台缓存，同平台下一首自动沿用，重置回到来源默认。歌词优先同平台版本并按时长校验选版。")
             }
 
             ThemeSettingsSection()
@@ -143,6 +152,11 @@ struct PlayerAppearanceSettingsView: View {
             let lock = NowPlayingManager.lastLockDiagnostic
             diagnostic = [apple, official, lock]
                 .filter { !$0.isEmpty && $0 != "暂无记录" }
+                .joined(separator: "\n")
+            let ownership = NowPlayingManager.lastOwnershipDiagnostic
+            let snapshot = NowPlayingManager.ownershipSnapshot()
+            ownershipDiagnostic = [ownership, snapshot.isEmpty ? "" : "当前：\(snapshot)"]
+                .filter { !$0.isEmpty }
                 .joined(separator: "\n")
         }
 #if os(iOS)

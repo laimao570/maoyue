@@ -42,6 +42,11 @@ struct AudioSourceTrackMatcherTests {
         #expect(AudioSourceTrackMatcher.best(query, in: misses + [late]) == nil)
     }
 
+    @Test func acceptsJoinedArtistNames() {
+        #expect(score(title: "Blue Moon (Live)", artist: "Example Artist feat. Guest") != nil)
+        #expect(score(title: "Blue Moon (Live)", artist: "Guest&Example Artist") != nil)
+    }
+
     @Test func sourcesMapToPlatforms() {
         #expect(AudioSourceID(platform: .kugou) == .kugou)
         #expect(AudioSourceID.custom.platform == nil)

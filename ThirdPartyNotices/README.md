@@ -60,7 +60,15 @@
 | [FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg) | LGPL-2.1+ | `qt-faststart.c` 的 MP4 重排思路（AudioStreaming 上游注释） | `Streaming/.../Mp4Restructure.swift` |
 | Musify | — | 睡眠定时渐弱停播的思路（借鉴，未复制源码） | 睡眠定时渐弱停播 |
 | Spotube | — | 交叉淡化与响度均衡的思路（借鉴，未复制源码） | 交叉淡化与响度均衡 |
-| [amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) | CC0 | AMLL 社区逐词歌词数据，按网易云/QQ 歌曲 ID 精确匹配（借鉴） | 歌词来源「AMLL 社区逐词」 |
+| MeiloX | GPL | 底栏滚动收缩阈值参数（只学参数，独立实现，未复制源码） | `Features/Shared/BorrowedInteractionPolicies.swift` |
+| Zoomable | Apache-2.0 | 封面捏合偷看松手弹回、双击缩放交互（独立实现，未复制源码） | `Features/Shared/BorrowedInteractionPolicies.swift` |
+| Reorderable | Apache-2.0 | 队列拖动排序、过中心线换位、边缘自动滚动交互（独立实现，未复制源码） | `Features/Player/IOSPlaybackQueueView.swift` |
+| [amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) | CC0 | AMLL 社区逐词歌词数据，只取 TTML，按网易云/QQ 歌曲 ID 精确匹配，多镜像竞速，AMLL Hub 按曲名/歌手/专辑搜索兜底（借鉴） | 歌词来源「AMLL 社区逐词」 |
+| [6xingyv/accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) | Apache-2.0 | 歌词扫光渐变遮罩、伴唱 ±600ms 显形、间奏呼吸点、对唱限宽等视觉行为（借鉴，未复制源码） | 播放页歌词列 |
+| [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) | GPL-3.0 | 歌词来源默认偏移（网易云提前 1000ms、QQ 音乐提前 500ms）与按平台缓存偏移的行为（只学行为、独立实现，未复制源码） | 歌词对齐 |
+| 梅 | Apache-2.0 | 安卓播放器架构思路：双播放器预加载下一首、过渡三级降级、音质感知缓存、音源链顺序（只学架构，独立实现，未复制源码） | `Core/Playback/AutoMix`、`Core/Storage/AudioCache.swift`、`Core/Player/Unblock` |
+| [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) | GPL-3.0 | 安卓播放器架构思路：音源链排序降级、降级缓存复查、封面文本+哈希复核（只学架构，独立实现，未复制源码） | `Core/Player/Unblock`、`Core/MotionCover` |
+| [mjhydri/BeatNet](https://github.com/mjhydri/BeatNet) | CC BY 4.0 | BeatNet 节拍模型（作者 Mojtaba Heydari），经 MeloX 转 Core ML；署名与风险标注见模型目录 NOTICE | `Core/Playback/AutoMix/BeatNet/BeatNet-NOTICE.md` |
 
 ## 5. 历史调研资料
 

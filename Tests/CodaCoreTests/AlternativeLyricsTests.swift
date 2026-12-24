@@ -295,3 +295,67 @@ import Testing
         #expect(await cache.value(for: try track(duration: 280000)) == nil)
     }
 }
+
+extension AlternativeLyricsTests {
+    @Test func convertsAMLLBackgroundVocalsToMarkedLines() throws {
+        let ttml = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+        <p begin="10.000" end="13.000"><span begin="10.000" end="11.000">主唱</span><span ttm:role="x-bg"><span begin="11.000" end="12.000">(伴唱</span><span begin="12.000" end="13.000">声)</span></span></p>
+        </div></body></tt>
+        """
+        let converted = try #require(AMLLTTML.convert(ttml))
+        #expect(converted.backgroundKeys == ["11000|(伴唱声)"])
+        var response = LyricResponse(
+            lrc: .init(lyric: converted.lrc), tlyric: nil, romalrc: nil,
+            yrc: .init(lyric: converted.yrc), ytlrc: nil, yromalrc: nil,
+            lyricUser: nil, transUser: nil, nolyric: nil, uncollected: nil)
+        response.backgroundVocalKeys = converted.backgroundKeys
+        let lyrics = LyricsParser.parse(response)
+        #expect(lyrics.lines.map(\.text) == ["主唱", "(伴唱声)"])
+        #expect(lyrics.lines[0].isBackgroundVocal == false)
+        #expect(lyrics.lines[1].isBackgroundVocal == true)
+    }
+
+    @Test func amllMirrorsAreTTMLOnly() {
+        let urls = AlternativeLyricsAPI.amllMirrorURLs(path: "ncm-lyrics/123")
+        #expect(urls.count >= 3)
+        #expect(urls.allSatisfy { $0.hasSuffix("ncm-lyrics/123.ttml") })
+        #expect(urls.allSatisfy { !$0.hasSuffix(".yrc") && !$0.hasSuffix(".lrc") })
+    }
+
+    @Test func parsesAMLLHubSearchItems() {
+        let json: [String: Any] = ["status": 200, "data": ["items": [
+            ["filename": "1-2-abc.ttml", "musicNames": ["晴天"],
+             "artistNames": ["周杰伦"], "albumNames": ["叶惠美"]],
+            ["filename": "bad.txt", "musicNames": ["x"],
+             "artistNames": [String](), "albumNames": [String]()],
+        ]]]
+        let items = AlternativeLyricsAPI.amllHubItems(from: json)
+        #expect(items.count == 1)
+        #expect(items[0].filename == "1-2-abc.ttml")
+        #expect(items[0].artists == ["周杰伦"])
+        #expect(items[0].album == "叶惠美")
+    }
+
+    @Test func sourceDefaultOffsetsAndPerPlatformCache() throws {
+        let defaults = try #require(
+            UserDefaults(suiteName: "lyrics-timing-test-\(UUID().uuidString)"))
+        #expect(LyricsTimingStore.defaultSteps(for: .netease) == 10)
+        #expect(LyricsTimingStore.defaultSteps(for: .qqMusic) == 5)
+        #expect(LyricsTimingStore.steps(trackID: 1, source: .netease,
+                                        defaults: defaults) == 10)
+        // Correcting one NetEase song carries a delta to the next.
+        LyricsTimingStore.save(steps: 13, trackID: 1, source: .netease,
+                               defaults: defaults)
+        #expect(LyricsTimingStore.steps(trackID: 1, source: .netease,
+                                        defaults: defaults) == 13)
+        #expect(LyricsTimingStore.steps(trackID: 2, source: .netease,
+                                        defaults: defaults) == 13)
+        #expect(LyricsTimingStore.steps(trackID: 2, source: .qqMusic,
+                                        defaults: defaults) == 5)
+        #expect(LyricsTimingStore.reset(trackID: 1, source: .netease,
+                                        defaults: defaults) == 10)
+        #expect(LyricsTimingStore.steps(trackID: 2, source: .netease,
+                                        defaults: defaults) == 10)
+    }
+}

@@ -81,7 +81,7 @@ struct DesktopLyricScrollTransition {
             // when it is still mounted in either viewport.
             let lineOrder = originOrder.map { reverse ? $0 - order : order - $0 }
                 ?? (reverse ? participating.count - 1 - order : order)
-            return (index, offset, Double(max(lineOrder - 1, 0)) * delayStep)
+            return (index, offset, LyricRowEffects.staggerDelay(order: lineOrder, step: delayStep))
         }
         guard let lastDelay = plan.map({ $0.2 }).max() else { return }
         let fullDuration = settling + lastDelay

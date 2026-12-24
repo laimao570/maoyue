@@ -28,7 +28,7 @@ final class MotionCoverStore {
     private static let noVideoLifetime: TimeInterval = 7 * 86_400
     private static let unmatchedLifetime: TimeInterval = 86_400
     private static let failureLifetime: TimeInterval = 5 * 60
-    static let matcherVersion = 3
+    static let matcherVersion = 4
 
     /// Last Apple lookup outcome, shown in Settings next to the
     /// NetEase/QQ diagnostic.

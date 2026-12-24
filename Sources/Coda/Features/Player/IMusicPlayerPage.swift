@@ -371,6 +371,9 @@ struct IMusicPlayerPage: View {
     @State private var skipBackTrigger = 0
     @State private var playPauseTrigger = 0
     @State private var showQueueOnMobile = false
+    /// Cover pinch-peek is zoomed: one-finger drag pans the cover instead
+    /// of swiping to the next track.
+    @State private var coverPeekZoomActive = false
 
     init(onOpenDestination: @escaping (Destination) -> Void,
          onAddToPlaylist: (() -> Void)? = nil,
@@ -680,7 +683,7 @@ struct IMusicPlayerPage: View {
     private var trackSwipe: IMusicTrackSwipe {
         IMusicTrackSwipe(
             revision: pageRevision,
-            enabled: !showLyricsOnMobile && !queuePageVisible,
+            enabled: !showLyricsOnMobile && !queuePageVisible && !coverPeekZoomActive,
             canGoBack: !player.isFMMode && (player.currentIndex > 0 || (player.repeatMode == .all && !player.activeQueue.isEmpty)),
             canGoForward: !player.upcomingTracks.isEmpty || player.repeatMode == .all || player.isFMMode,
             movesContent: false,
@@ -743,21 +746,9 @@ struct IMusicPlayerPage: View {
             }
             .buttonStyle(.pressable)
 
-            ScrollView(showsIndicators: false) {
-                LazyVStack(spacing: 2) {
-                    ForEach(Array(player.upcomingTracks.enumerated()), id: \.offset) { index, track in
-                        IMusicMinimalQueueRow(track: track, upcomingIndex: index, isCurrent: false, darkBackground: true)
-                    }
-                    if player.upcomingTracks.isEmpty {
-                        Text("在资料库或搜索中选择歌曲，或使用“下一首播放”添加歌曲。")
-                            .font(.body)
-                            .foregroundStyle(.white.opacity(0.6))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 16)
-                    }
-                }
-            }
-            .accessibilityIdentifier("nowPlayingQueueScrollView")
+            // Long-press drag to reorder: centre-line swap, edge
+            // auto-scroll, haptics, release persists the queue.
+            IMusicReorderableQueueList()
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 32)
@@ -1382,12 +1373,17 @@ struct IMusicPlayerPage: View {
             .frame(width: size, height: size)
             .accessibilityLabel("专辑封面")
             .accessibilityIdentifier(identifier)
+        // Snap-back pinch peek (double-tap 1 <-> 2.5, pinch max 5, release
+        // springs back); inert at header sizes, coexists with swipe-skip.
+        let peekable = artwork.modifier(CoverPeekModifier(
+            size: size, trackID: player.currentTrack?.id,
+            onZoomActiveChange: { coverPeekZoomActive = $0 }))
         if anchorsCollapse {
-            return AnyView(artwork
+            return AnyView(peekable
                 .modifier(IMusicNowPlayingArtwork(image: artworkImage, cornerRadius: cornerRadius))
                 .modifier(IMusicNowPlayingDismissRequest()))
         } else {
-            return AnyView(artwork.modifier(IMusicNowPlayingDismissRequest()))
+            return AnyView(peekable.modifier(IMusicNowPlayingDismissRequest()))
         }
     }
 

@@ -161,9 +161,9 @@ final class AutoMixPreferences: ObservableObject {
     static let defaultFadeCurve: AutoMixFadeCurve = .equalPower
     static let defaultTempoMatchingEnabled = true
     static let defaultMaximumTempoAdjustmentPercent = 5.0
-    static let maximumTempoAdjustmentPercentRange = 1.0...8.0
+    static let maximumTempoAdjustmentPercentRange = 1.0...6.0
     static let defaultSkipsQuietOpening = true
-    static let defaultMinimumAnalysisConfidence = 0.42
+    static let defaultMinimumAnalysisConfidence = 0.35
     static let minimumAnalysisConfidenceRange = 0.2...0.8
     static let defaultAnalyzesStreamingTracks = true
     static let defaultFallbackBehavior: AutoMixFallbackBehavior = .crossfade

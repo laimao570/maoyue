@@ -21,10 +21,10 @@ struct MotionCoverMatcher: Sendable {
     /// the network fails, which must not be remembered as "no such album".
     let searchPage: @Sendable (String) async throws -> String
     let albumPage: @Sendable (String) async throws -> String
-    /// Cover image bytes for fingerprint comparison. Nil (or a failed
-    /// fetch) falls back to strict same-version text matching; a
-    /// fetched cover that differs from the track's own cover rejects
-    /// the candidate outright, whatever the titles say.
+    /// Cover image bytes for fingerprint comparison. After a text
+    /// match the candidate cover's hash must agree with the track's
+    /// own; a differing or unverifiable cover rejects the candidate
+    /// outright, whatever the titles say.
     var coverData: @Sendable (URL) async -> Data? = { _ in nil }
 
     func find(_ track: Track) async throws -> Outcome {
@@ -38,8 +38,12 @@ struct MotionCoverMatcher: Sendable {
         // even when song title and duration agree.
         let ownCoverURL = Self.ownCoverURL(track)
         var ownFingerprint: UInt64?
-        if let ownCoverURL, let data = await coverData(ownCoverURL) {
-            ownFingerprint = CoverFingerprint.hash(imageData: data)
+        if let ownCoverURL {
+            for _ in 0..<2 where ownFingerprint == nil {
+                if let data = await coverData(ownCoverURL) {
+                    ownFingerprint = CoverFingerprint.hash(imageData: data)
+                }
+            }
         }
 
         func coverAgrees(_ album: AppleMusicPage.Album) async -> Bool {
@@ -47,11 +51,21 @@ struct MotionCoverMatcher: Sendable {
             if let ownCoverURL, CoverFingerprint.sameImageAddress(candidate, ownCoverURL) {
                 return true
             }
-            guard let ownFingerprint,
-                  let data = await coverData(candidate),
-                  let candidateFingerprint = CoverFingerprint.hash(imageData: data)
-            else { return true }
-            return CoverFingerprint.isSameCover(ownFingerprint, candidateFingerprint)
+            // Text matched; the hash must now agree. One retry for a
+            // transient fetch failure, then unverifiable rejects —
+            // the wrong edition's cover is worse than none.
+            var candidateFingerprint: UInt64?
+            for _ in 0..<2 where candidateFingerprint == nil {
+                if let data = await coverData(candidate) {
+                    candidateFingerprint = CoverFingerprint.hash(imageData: data)
+                }
+            }
+            return CoverFingerprint.recheckAgrees(
+                ownCoverPresent: ownCoverURL != nil,
+                candidateCoverPresent: true,
+                ownHash: ownFingerprint,
+                candidateHash: candidateFingerprint
+            )
         }
 
         func open(_ ids: [String]) async throws -> Outcome? {

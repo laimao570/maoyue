@@ -1,7 +1,9 @@
 import Foundation
 
-/// The user's imported custom sources, as one unblock source. Each enabled
-/// script is tried in list order; within a script, the track's own platform
+/// The user's imported custom sources, as one unblock source. Enabled
+/// scripts are tried in speed-test order (fastest node first, untested
+/// in list order, unreachable last), capped at the first few; within a
+/// script, the track's own platform
 /// goes first (with its own song ID), then NetEase, QQ Music and KuGou, whose
 /// song IDs Coda can find by search.
 struct CustomUnblockSource: UnblockSource {
@@ -13,6 +15,9 @@ struct CustomUnblockSource: UnblockSource {
     static let tokenOrder = ["128k", "320k", "flac", "flac24bit"]
     /// Streams below this are previews or placeholders, not the track.
     static let minimumBitrate: Double = 96_000
+    /// How many top-ranked scripts one resolve tries before giving
+    /// the remaining platforms their turn.
+    static let maximumScriptsTried = 6
 
     func isAvailable() async -> Bool {
         await CustomSourceStore.shared.hasEnabledSources
@@ -21,35 +26,72 @@ struct CustomUnblockSource: UnblockSource {
     func isSignedIn() async -> Bool { false }
 
     func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
-        let ids = await CustomSourceStore.shared.enabledSources.map(\.id)
+        // Trial order follows the speed test: fastest node first,
+        // untested scripts in list (import / manual / speed-sorted)
+        // order, unreachable last. Only the first few are tried —
+        // dozens of scripts, each with its own network round trips,
+        // never fit the resolver's per-source budget serially, and
+        // racing all of them ignores the ranking the user asked for.
+        // Small batches in ranked order; first full stream wins and
+        // cancels the rest of its batch.
+        let ids = await CustomSourceStore.shared.rankedEnabledSources
+            .prefix(Self.maximumScriptsTried).map(\.id)
+        guard !ids.isEmpty else { return nil }
+        let concurrency = 2
         var lastError: Error?
-        for sourceID in ids {
+        var index = 0
+        while index < ids.count {
             try Task.checkCancellation()
-            let runtime: LXScriptRuntime
-            let capabilities: LXScriptRuntime.Capabilities
-            do {
-                (runtime, capabilities) = try await CustomSourceStore.shared.runtime(for: sourceID)
-            } catch {
-                lastError = error
-                continue
-            }
-            for platform in Self.platforms(for: query.origin, declared: capabilities) {
-                try Task.checkCancellation()
-                do {
-                    guard let info = try await Self.musicInfo(platform: platform, query: query) else { continue }
-                    let token = Self.token(for: quality, declared: capabilities[platform] ?? [])
-                    let address = try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
-                    if let stream = await Self.stream(address, durationMS: query.durationMS) { return stream }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    lastError = error
+            let batch = Array(ids[index..<min(index + concurrency, ids.count)])
+            index += batch.count
+            let results = await withTaskGroup(of: (UnblockStream?, Error?).self) { group in
+                for sourceID in batch {
+                    group.addTask { await Self.resolveOne(sourceID, query: query, quality: quality) }
                 }
+                var collected: [(UnblockStream?, Error?)] = []
+                for await result in group {
+                    collected.append(result)
+                    if result.0 != nil { group.cancelAll() }
+                }
+                return collected
+            }
+            for (stream, error) in results {
+                if let stream { return stream }
+                if let error, !(error is CancellationError) { lastError = error }
             }
         }
         // An error means "try again later"; only a clean miss is remembered.
         if let lastError { throw lastError }
         return nil
+    }
+
+    private static func resolveOne(_ sourceID: String, query: UnblockQuery,
+                                   quality: AudioQuality) async -> (UnblockStream?, Error?) {
+        let runtime: LXScriptRuntime
+        let capabilities: LXScriptRuntime.Capabilities
+        do {
+            (runtime, capabilities) = try await CustomSourceStore.shared.runtime(for: sourceID)
+        } catch {
+            return (nil, error)
+        }
+        var lastError: Error?
+        for platform in platforms(for: query.origin, declared: capabilities) {
+            if Task.isCancelled { return (nil, CancellationError()) }
+            do {
+                guard var info = try await musicInfo(platform: platform, query: query) else { continue }
+                // LX scripts read the declared tiers off musicInfo; an
+                // empty types list makes some refuse the request outright.
+                let declared = capabilities[platform] ?? []
+                info["types"] = declared.map { ["type": $0] }
+                info["_types"] = Dictionary(uniqueKeysWithValues: declared.map { ($0, [String: Any]()) })
+                let token = token(for: quality, declared: declared)
+                let address = try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
+                if let stream = await stream(address, durationMS: query.durationMS) { return (stream, nil) }
+            } catch {
+                lastError = error
+            }
+        }
+        return (nil, lastError)
     }
 
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {

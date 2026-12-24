@@ -135,6 +135,18 @@ struct AppleMusicLyricsColumn: View {
         }
     }
 
+    /// When a line stops being sung: authored duration, else the
+    /// last word's end, else a short estimate from its start.
+    private func lineEnd(at index: Int) -> TimeInterval {
+        let line = lyrics.lines[index]
+        if let timeline = lyrics.timeline, timeline.indices.contains(index),
+           let duration = timeline[index].duration, duration > 0 {
+            return line.time + duration
+        }
+        if let last = line.words?.last { return last.end }
+        return line.time + 2
+    }
+
     private func primaryFontSize(width: CGFloat) -> CGFloat {
         // Whole points: a live resize must not retypeset every row each frame.
         min(48, max(36, 36 + (width - 600) * 0.035)).rounded()
@@ -167,6 +179,17 @@ struct AppleMusicLyricsColumn: View {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 25 * fontSize / 36) {
                         Color.clear.frame(height: viewport.size.height * scrollAnchor.y + overscan)
+                        // Intro interlude: breathing dots before a
+                        // first line that starts late.
+                        if let first = lyrics.lines.first,
+                           LyricRowEffects.isInterlude(gap: first.time) {
+                            LyricInterludeDots(
+                                start: 0, end: first.time,
+                                isBrowsing: isUserScrolling
+                            ) {
+                                player.seek(to: first.time - player.lyricsTimeOffset)
+                            }
+                        }
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             AppleMusicLyricRow(
                                 line: line,
@@ -176,6 +199,9 @@ struct AppleMusicLyricsColumn: View {
                                 isSeekTarget: seekFeedback?.index == index,
                                 fontSize: fontSize,
                                 viewportHeight: viewport.size.height,
+                                columnWidth: viewport.size.width
+                                    - (flushPanelEdges ? 0 : 56),
+                                lineEnd: lineEnd(at: index),
                                 duetSide: duetSides[index] ?? .center,
                                 duetActive: !duetSides.isEmpty
                             ) {
@@ -217,6 +243,25 @@ struct AppleMusicLyricsColumn: View {
                             .onDisappear { scrollGeometry.mounted.remove(index) }
                             .id(line.id)
                             .accessibilityIdentifier("syncedLyricLine-\(index)")
+                            // Interlude breathing dots: a gap over
+                            // 5 s to the next line earns them; tap
+                            // jumps to that line.
+                            if index + 1 < lyrics.lines.count,
+                               LyricRowEffects.isInterlude(
+                                   gap: lyrics.lines[index + 1].time - lineEnd(at: index)) {
+                                LyricInterludeDots(
+                                    start: lineEnd(at: index),
+                                    end: lyrics.lines[index + 1].time,
+                                    isBrowsing: isUserScrolling
+                                ) {
+                                    let next = lyrics.lines[index + 1]
+                                    player.seek(to: next.time - player.lyricsTimeOffset)
+                                    isUserScrolling = false
+                                    follow(index + 1, proxy: proxy,
+                                           height: viewport.size.height,
+                                           animated: true, isManualSeek: true)
+                                }
+                            }
                         }
                         Color.clear.frame(height: viewport.size.height * (1 - scrollAnchor.y))
                     }
@@ -646,10 +691,11 @@ private struct LyricScrollMovement {
         self.origin = origin
         self.destination = destination
         self.rows = Dictionary(uniqueKeysWithValues: rows.enumerated().map { order, index in
-            let delay = Double(max(order - 1, 0)) * delayStep
+            let delay = LyricRowEffects.staggerDelay(order: order, step: delayStep)
             return (index, Row(initialOffset: initialOffset(index), lag: min(delay / spring.duration, 0.8)))
         })
-        let fullDuration = spring.duration + Double(max(rows.count - 2, 0)) * delayStep
+        let fullDuration = spring.duration
+            + LyricRowEffects.staggerDelay(order: rows.count, step: delayStep)
         let duration = min(fullDuration, maximumDuration ?? fullDuration)
         self.duration = duration
         animation = spring.animation(duration: duration)
@@ -888,6 +934,8 @@ private struct AppleMusicLyricRow: View, Equatable {
     let isSeekTarget: Bool
     let fontSize: CGFloat
     let viewportHeight: CGFloat
+    var columnWidth: CGFloat = 0
+    var lineEnd: TimeInterval = 0
     var duetSide: LyricDuetSide = .center
     var duetActive: Bool = false
     let seek: () -> Void
@@ -902,6 +950,7 @@ private struct AppleMusicLyricRow: View, Equatable {
             && lhs.visualDistance == rhs.visualDistance && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget && lhs.fontSize == rhs.fontSize
             && lhs.viewportHeight == rhs.viewportHeight
+            && lhs.columnWidth == rhs.columnWidth && lhs.lineEnd == rhs.lineEnd
             && lhs.duetSide == rhs.duetSide && lhs.duetActive == rhs.duetActive
     }
 
@@ -915,9 +964,12 @@ private struct AppleMusicLyricRow: View, Equatable {
     }
 
     private var blur: CGFloat {
-        guard !isActive, !isSeekTarget, !isBrowsing, contrast != .increased,
-              !blurGate.suppressed else { return 0 }
-        return min(3.5, CGFloat(abs(distance)) * 0.65)
+        // Distance-driven with a cap; manual browsing (and the
+        // seek target) stay sharp.
+        LyricRowEffects.blurRadius(
+            distance: distance, isActive: isActive || isSeekTarget,
+            isBrowsing: isBrowsing, increasedContrast: contrast == .increased,
+            suppressed: blurGate.suppressed)
     }
 
     private var glows: Bool {
@@ -977,13 +1029,30 @@ private struct AppleMusicLyricRow: View, Equatable {
     }
 
     var body: some View {
+        // Background vocals materialise in a ±600 ms window around
+        // their sung span; browsing by hand or Reduce Motion keeps
+        // them fully present like every other line.
+        if line.isBackgroundVocal, !isBrowsing, !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                rowContent(reveal: LyricRowEffects.backgroundReveal(
+                    at: PlayerService.shared.lyricsCursor.playbackTime,
+                    start: line.time, end: max(lineEnd, line.time)))
+            }
+        } else {
+            rowContent(reveal: 1)
+        }
+    }
+
+    private func rowContent(reveal: Double) -> some View {
         Button(action: seek) {
             VStack(alignment: duetAlignment, spacing: 0) {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
-                    line: line, isActive: isActive, size: fontSize, weight: .bold,
+                    line: line, isActive: isActive,
+                    size: line.isBackgroundVocal ? fontSize * 0.62 : fontSize,
+                    weight: .bold,
                     verbatim: settings.verbatimLyrics, inactiveOpacity: 1,
                     alignment: duetActive
                         ? (duetSide == .right ? .right
@@ -1001,9 +1070,17 @@ private struct AppleMusicLyricRow: View, Equatable {
             .foregroundStyle(.white)
             .multilineTextAlignment(duetTextAlignment)
             .fixedSize(horizontal: false, vertical: true)
+            // Duet voices stand at most 85% of the column wide on
+            // their own side; together lines keep the full width.
+            .frame(maxWidth: LyricRowEffects.duetMaxWidth(
+                       columnWidth: columnWidth, side: duetSide,
+                       duetActive: duetActive) ?? .infinity,
+                   alignment: duetFrameAlignment)
             .frame(maxWidth: .infinity, alignment: duetFrameAlignment)
-            .opacity(opacity)
-            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98,
+            .opacity(opacity * (line.isBackgroundVocal ? 0.45 + 0.55 * reveal : 1))
+            .offset(y: line.isBackgroundVocal ? (1 - reveal) * 6 : 0)
+            .scaleEffect((isActive || isBrowsing || isSeekTarget ? 1 : 0.98)
+                             * (line.isBackgroundVocal ? 0.94 + 0.06 * reveal : 1),
                          anchor: duetActive && duetSide == .right ? .trailing
                              : duetActive && duetSide == .center ? .center : .leading)
             // A transparent shadow still costs an offscreen pass per visible row.
@@ -1050,3 +1127,43 @@ private struct LyricPressButtonStyle: ButtonStyle {
 }
 
 
+
+/// Breathing dots for an interlude longer than five seconds: three
+/// dots swell in sequence while the gap plays, dim and still while
+/// browsing or before/after the gap. Tap jumps to the next line.
+/// Height is fixed so the column never reflows around them.
+private struct LyricInterludeDots: View {
+    let start: TimeInterval
+    let end: TimeInterval
+    let isBrowsing: Bool
+    let seek: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: seek) {
+            TimelineView(.animation(
+                minimumInterval: 1.0 / 30.0,
+                paused: reduceMotion || isBrowsing)) { _ in
+                let time = PlayerService.shared.lyricsCursor.playbackTime
+                let playing = !isBrowsing && time >= start && time < end
+                HStack(spacing: 10) {
+                    ForEach(0..<3, id: \.self) { dot in
+                        let phase = playing && !reduceMotion
+                            ? LyricRowEffects.breathingDotPhase(at: time, dotIndex: dot)
+                            : 0.35
+                        Circle()
+                            .fill(.white.opacity(0.25 + 0.55 * phase))
+                            .frame(width: 9, height: 9)
+                            .scaleEffect(0.75 + 0.45 * phase)
+                    }
+                }
+                .frame(height: 30)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("间奏，点按跳到下一句")
+    }
+}
