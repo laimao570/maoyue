@@ -1334,6 +1334,9 @@ final class PlayerService: ObservableObject {
             advanceToNext(userInitiated: false)
             return
         }
+        if isPlaying, engine.state == .playing {
+            NowPlayingManager.shared.ownershipHeartbeat(elapsed: seconds)
+        }
         samplePlaybackReporting(position: seconds, advancing: isPlaying && engine.state == .playing && !isBuffering)
         updateLyricsCursor(at: seconds)
         if let actualDuration = engine.playbackDuration(referenceDuration: currentTrack?.duration ?? duration), abs(actualDuration - duration) > 0.1 {
@@ -2731,7 +2734,16 @@ final class PlayerService: ObservableObject {
             guard let self, generation == self.resolveGeneration, installationID == self.engineInstallationID else { return }
             self.isBuffering = self.engine.state == .loading
             self.updateLyricsCursor(at: self.livePlaybackTime)
-            NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: Double(self.engine.rate))
+            if self.engine.state == .playing {
+                // Audio is really flowing now: claim the session and
+                // Now Playing ownership at this moment, not only when
+                // metadata was written before buffering finished.
+                self.reactivatePlaybackSession()
+                NowPlayingManager.shared.reassertOwnership(
+                    elapsed: self.livePlaybackTime, rate: 1)
+            } else {
+                NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: Double(self.engine.rate))
+            }
         }
         deck.onSeekCompleted = { [weak self] in
             guard let self, installationID == self.engineInstallationID else { return }

@@ -88,6 +88,14 @@ final class NowPlayingManager {
         self.player = player
         playbackStateCancellables.removeAll()
         let center = MPRemoteCommandCenter.shared()
+        // Explicitly enabled: a disabled command set can make iOS
+        // treat another app as the actionable Now Playing owner.
+        for command in [center.playCommand, center.pauseCommand,
+                        center.togglePlayPauseCommand, center.nextTrackCommand,
+                        center.previousTrackCommand,
+                        center.changePlaybackPositionCommand] {
+            command.isEnabled = true
+        }
 
         center.playCommand.addTarget { [weak player] _ in
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
@@ -1125,6 +1133,29 @@ final class NowPlayingManager {
             lastElapsedWriteDate = Date()
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if let player {
+            MPNowPlayingInfoCenter.default().playbackState =
+                player.isPlaying ? .playing : .paused
+        }
+    }
+
+    private var lastOwnershipHeartbeat: Date?
+
+    /// While audio is actually playing, periodically re-claim Now
+    /// Playing ownership (throttled). Another app that played while
+    /// we were paused/buffering otherwise keeps the system media
+    /// island, and tapping it opens that app and stops our playback.
+    func ownershipHeartbeat(elapsed: TimeInterval) {
+        guard currentKey != nil, !info.isEmpty, player?.isPlaying == true else { return }
+        if let last = lastOwnershipHeartbeat, Date().timeIntervalSince(last) < 10 { return }
+        lastOwnershipHeartbeat = Date()
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        info[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
+        lastWrittenElapsed = elapsed
+        lastWrittenRate = 1.0
+        lastElapsedWriteDate = Date()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = .playing
     }
 
     // MARK: - System-card lyric line (artist row)

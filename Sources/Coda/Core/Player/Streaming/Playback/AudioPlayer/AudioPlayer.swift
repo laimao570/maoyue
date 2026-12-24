@@ -658,6 +658,11 @@ open class AudioPlayer {
         }
         #if os(iOS)
         try applySessionCategoryForMixSetting()
+        // Explicitly claim the session: category alone does not make
+        // this app the system Now Playing owner, and a session left
+        // deactivated by another app keeps the media Dynamic Island
+        // pointed at that app (tapping it opens it and interrupts us).
+        try AVAudioSession.sharedInstance().setActive(true)
         #endif
         try startEngine()
     }
