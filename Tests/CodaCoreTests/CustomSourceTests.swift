@@ -55,6 +55,32 @@ struct CustomSourceTests {
         #expect(query["back"] == "音源")
     }
 
+    /// Desktop-LX / MusicFree scripts assume browser-ish globals that
+    /// JavaScriptCore lacks; the preload fills the safe ones in.
+    @Test func providesBrowserishGlobalsAndZlib() async throws {
+        let script = #"""
+        const { EVENT_NAMES, on, send, utils } = globalThis.lx
+        on(EVENT_NAMES.request, async () => {
+          const roundTrip = atob(btoa('hello'))
+          const text = new TextDecoder().decode(new TextEncoder().encode('音源'))
+          const url = new URL('https://example.com:8443/a/b?x=1&y=two+words#frag')
+          const params = new URLSearchParams('?a=1&a=2&b=%E9%9F%B3')
+          const packed = await utils.zlib.deflate(utils.buffer.from('音源音源音源'))
+          const unpacked = utils.buffer.bufToString(await utils.zlib.inflate(packed), 'utf8')
+          return `https://example.com/${roundTrip}/${encodeURIComponent(text)}/${url.hostname}/${url.port}/${url.pathname}/${url.searchParams.get('y')}/${params.getAll('a').join(',')}/${encodeURIComponent(unpacked)}`
+        })
+        send(EVENT_NAMES.inited, {
+          sources: { wy: { name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } },
+        })
+        """#
+        let runtime = LXScriptRuntime(name: "globals")
+        defer { runtime.close() }
+        _ = try await runtime.load(script: script, info: ["name": "globals"])
+        let address = try await runtime.musicURL(platform: "wy", quality: "128k", musicInfo: [:])
+        #expect(address.hasPrefix("https://example.com/hello/"))
+        #expect(address.contains("/example.com/8443/a/b/two words/1,2/"))
+    }
+
     @Test func reportsScriptErrors() async {
         let runtime = LXScriptRuntime(name: "broken")
         defer { runtime.close() }

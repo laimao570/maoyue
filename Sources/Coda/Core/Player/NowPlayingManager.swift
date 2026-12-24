@@ -6,11 +6,31 @@ import UIKit
 #endif
 import Foundation
 import MediaPlayer
+import os
 
 /// System Now Playing integration: media keys, Control Center, lock-screen metadata.
 @MainActor
 final class NowPlayingManager {
     static let shared = NowPlayingManager()
+
+    private nonisolated static let log = Logger(subsystem: "com.maoyue.app",
+                                    category: "now-playing")
+
+    /// Last lock-screen animated-artwork outcome, persisted so the
+    /// settings diagnostic can show it after the fact: on device
+    /// there is no console, and "no lyric cover" alone cannot tell
+    /// a missing mount from a system-side ignore.
+    nonisolated static var lastLockDiagnostic: String {
+        get { UserDefaults.standard.string(forKey: "nowPlaying.lockDiagnostic") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "nowPlaying.lockDiagnostic") }
+    }
+
+    private nonisolated static func recordLockDiagnostic(_ text: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        lastLockDiagnostic = "\(formatter.string(from: Date())) 锁屏：\(text)"
+        log.info("\(text, privacy: .public)")
+    }
 
     private weak var player: PlayerService?
     private var artworkTask: Task<Void, Never>?
@@ -47,6 +67,19 @@ final class NowPlayingManager {
     private var lyricRestartTask: Task<Void, Never>?
     private var lyricContext: (track: Track, cover: UIImage,
                                generation: Int, token: CoverWorkToken)?
+    /// Token-cancellation recovery (see scheduleTokenRecovery):
+    /// the pending recovery and when the last one ran, so a stale
+    /// surface repeatedly reporting an old track cannot spin it.
+    private var tokenRecoveryTask: Task<Void, Never>?
+    private var lastTokenRecovery: Date?
+    /// Generation whose first lyric mount was already recorded in
+    /// the diagnostic (segment mounts repeat every 8 s).
+    private var diagnosedLyricGeneration = -1
+    private var startedLyricGeneration = -1
+    /// One background square-variant conversion at a time: it is
+    /// the secondary variant, and parallel re-encodes of stale
+    /// segments would starve the next segment's render.
+    private var squareVariantInFlight = false
     #endif
 
     private init() {}
@@ -198,6 +231,41 @@ final class NowPlayingManager {
             #endif
         }
     }
+
+#if os(iOS)
+    /// The gate token for the still-current track was cancelled
+    /// (a stale surface reported the previous track through
+    /// `CoverWorkGate.noteTrack`, cancelling this song's token):
+    /// re-apply the lock layer with a fresh token instead of
+    /// leaving the static cover for the rest of the song. The
+    /// delayed re-check makes the ordinary cases no-ops: a real
+    /// track change has bumped the generation by then, and
+    /// `clear()` has dropped the current track. Rate-limited so
+    /// repeated stale reports cannot spin renders.
+    private func scheduleTokenRecovery(generation: Int) {
+        guard generation == dynamicArtworkGeneration,
+              currentTrack != nil, currentCover != nil else { return }
+        if let lastTokenRecovery,
+           Date().timeIntervalSince(lastTokenRecovery) < 3 { return }
+        tokenRecoveryTask?.cancel()
+        tokenRecoveryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self,
+                  generation == self.dynamicArtworkGeneration,
+                  self.currentTrack != nil, self.currentCover != nil,
+                  // Either token may have been replaced by a
+                  // same-song metadata refresh meanwhile; the
+                  // lyric context still holds the cancelled one
+                  // its segments died with.
+                  self.coverToken?.isCancelled == true
+                    || self.lyricContext?.token.isCancelled == true
+            else { return }
+            self.lastTokenRecovery = Date()
+            Self.recordLockDiagnostic("封面任务被旧歌曲报告取消，已重新挂载")
+            self.reapplyDynamicArtwork()
+        }
+    }
+#endif
 
     /// Reflects the current track's hearted state on the like command.
     func refreshLikeState() {
@@ -386,15 +454,34 @@ final class NowPlayingManager {
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled && !token.isCancelled
         }
-        func mount(_ url: URL, _ source: String) async {
-            if source == "official" || source == "motion" {
+        // The shared gate token can be cancelled by a stale
+        // surface reporting the previous track after this one
+        // (player page still showing the old song at a crossfade
+        // handover): that used to kill the lock layer for the
+        // whole song with nothing restarting it. Recover instead.
+        token.onCancel { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleTokenRecovery(generation: generation)
+            }
+        }
+        /// True only when the tall (lock-screen) variant really
+        /// mounted. The lyric layer is cancelled only then: an
+        /// official file whose conversion/mount fails must not
+        /// take the working lyric layer down with it and leave
+        /// the static cover for the rest of the song.
+        func mount(_ url: URL, _ source: String) async -> Bool {
+            let mounted = await setAnimatedArtwork(
+                video: url, source: source, key: key, cover: cover,
+                generation: generation)
+            if mounted, source == "official" || source == "motion" {
                 cancelLyricSegments()
                 // The official layer owns the lock screen now: a
                 // later seek/pause restart must not resurrect the
                 // lyric segments over it.
                 lyricContext = nil
+                Self.recordLockDiagnostic("官方动态已挂载")
             }
-            await setAnimatedArtwork(video: url, source: source, key: key, cover: cover, generation: generation)
+            return mounted
         }
 
         // Both layers off: drop any animated artwork a previous
@@ -404,9 +491,14 @@ final class NowPlayingManager {
             return
         }
         // Cache phase in priority order, one mount, no settle wait.
+        // A cached official file that fails to mount falls through
+        // to the lyric layer instead of returning to a static cover.
         if settings.motionCoverEnabled {
-            if let url = MotionCoverStore.shared.cached(for: track) { await mount(url, "motion"); return }
-            if let url = OfficialDynamicCoverStore.shared.cached(for: track) { await mount(url, "official"); return }
+            if let url = MotionCoverStore.shared.cached(for: track),
+               await mount(url, "motion") { return }
+            if let url = OfficialDynamicCoverStore.shared.cached(for: track),
+               await mount(url, "official") { return }
+            guard current() else { return }
         }
         // Lyric layer first (1.1.7): with no cached official motion,
         // start cover-lyric segments immediately instead of after
@@ -429,14 +521,19 @@ final class NowPlayingManager {
 
         guard await CoverWorkGate.waitUntilSettled(token), current() else { return }
 
-        // 1. Official motion: Apple -> NetEase -> QQ.
+        // 1. Official motion: Apple -> NetEase -> QQ. A found file
+        // that fails to mount does not end the chain: the lyric
+        // layer below (already running, or started at the end)
+        // stays the lock screen instead of the static cover.
         if settings.motionCoverEnabled {
             if let url = await withTimeout(15, { await MotionCoverStore.shared.video(for: track, token: token) }) {
-                guard current() else { return }; await mount(url, "motion"); return
+                guard current() else { return }
+                if await mount(url, "motion") { return }
             }
             guard current() else { return }
             if let url = await withTimeout(30, { await OfficialDynamicCoverStore.shared.video(for: track, token: token) }) {
-                guard current() else { return }; await mount(url, "official"); return
+                guard current() else { return }
+                if await mount(url, "official") { return }
             }
             guard current() else { return }
         }
@@ -474,6 +571,10 @@ final class NowPlayingManager {
                                     generation: Int, token: CoverWorkToken) {
         cancelLyricSegments()
         lyricContext = (track, cover, generation, token)
+        if startedLyricGeneration != generation {
+            startedLyricGeneration = generation
+            Self.recordLockDiagnostic("封面歌词渲染中（等待歌词/分段挂载）")
+        }
         lyricSegmentTask = Task { [weak self] in
             await self?.runLyricSegments(track: track, cover: cover,
                                          generation: generation, token: token)
@@ -525,7 +626,6 @@ final class NowPlayingManager {
         // First segment starts at a future boundary so rendering
         // time does not put it behind the song on mount.
         var segmentStart: TimeInterval?
-        var mountedEnd: TimeInterval?
         while current() {
             guard let lyrics = PlayerService.shared.lyrics,
                   !lyrics.synchronizedLines.isEmpty else {
@@ -574,6 +674,9 @@ final class NowPlayingManager {
             guard let url else {
                 // Render failed/cancelled: brief backoff, retry from
                 // a fresh boundary instead of spinning.
+                if diagnosedLyricGeneration != generation {
+                    Self.recordLockDiagnostic("封面歌词分段渲染失败，重试中")
+                }
                 segmentStart = nil
                 try? await Task.sleep(for: .seconds(2))
                 continue
@@ -583,46 +686,68 @@ final class NowPlayingManager {
             // segment late by the decode time, so the lyric cover
             // ran behind the song and jumped at each boundary.
             _ = await Self.previewImage(for: url, fallback: cover)
-            // Wait for the boundary, watching for seek drift. The
-            // previous segment (if any) keeps playing meanwhile.
-            // Poll tightens near the boundary so the mount lands
-            // within a frame or two of it, not up to 200 ms late.
-            var drifted = false
+            // Wait for the boundary. The previous segment (if any)
+            // keeps playing meanwhile. Poll tightens near the
+            // boundary so the mount lands within a frame or two
+            // of it, not up to 200 ms late. A backward seek out of
+            // the segment's window breaks the wait early; the
+            // seek restart normally cancels this task anyway.
             while current(), player?.isPlaying == true {
                 let now = lyricPosition()
                 if now >= start - 0.02 { break }
-                if let mountedEnd, now > mountedEnd + 2 {
-                    drifted = true
-                    break
-                }
-                if now < start - segmentLength - 2 {
-                    drifted = true
-                    break
-                }
+                if now < start - segmentLength - 2 { break }
                 let remaining = start - now
                 try? await Task.sleep(for: .milliseconds(remaining > 1 ? 200 : 20))
             }
             guard current() else { return }
             let mountPosition = lyricPosition()
-            if drifted || mountPosition > start + 0.25 {
-                // Missed the boundary (seek, stall, slow render):
-                // discard and schedule a fresh exact segment.
+            if mountPosition < start - 1 {
+                // Seeked back before this segment begins: mounting
+                // it would show future lyrics. Reschedule from the
+                // new position (the restart debounce usually beats
+                // us here; this is the safety net).
                 segmentStart = nil
-                mountedEnd = nil
                 continue
             }
             if player?.isPlaying != true {
                 segmentStart = nil
                 continue
             }
-            await setAnimatedArtwork(
+            // A late segment mounts anyway. Discarding segments
+            // that missed their boundary by >0.25 s (the old rule)
+            // livelocked whenever one render took longer than the
+            // wait window — locked-screen background rendering at
+            // utility QoS, competing with the square-variant
+            // re-encode and the MV highlight render, routinely
+            // does on older phones: every segment was thrown away
+            // and re-rendered for the next boundary, so the lock
+            // screen stayed on the static cover for the whole
+            // song. A segment mounted seconds late shows the lyric
+            // column offset by that much and the next aligned
+            // segment re-syncs; that beats no lyric cover at all.
+            let mounted = await setAnimatedArtwork(
                 video: url,
                 source: "lyric-\(Int((start * 1000).rounded()))",
                 key: MotionCoverStore.artworkKey(track), cover: cover,
                 generation: generation)
-            mountedEnd = start + duration
-            // Pre-render the next segment during this one.
-            segmentStart = start + duration
+            if mounted, diagnosedLyricGeneration != generation {
+                diagnosedLyricGeneration = generation
+                let late = max(0, mountPosition - start)
+                Self.recordLockDiagnostic(
+                    "封面歌词已挂载（段起点 \(Int(start))s，迟到 \(String(format: "%.1f", late))s）")
+            }
+            // Pre-render the next segment during this one. When
+            // this mount was already past the segment's end, aim
+            // at the next future boundary instead of chasing
+            // start+duration further and further behind.
+            if mountPosition >= start + duration {
+                var boundary = (mountPosition / segmentLength).rounded(.up)
+                    * segmentLength
+                if boundary <= mountPosition { boundary += segmentLength }
+                segmentStart = boundary
+            } else {
+                segmentStart = start + duration
+            }
         }
     }
 
@@ -684,57 +809,149 @@ final class NowPlayingManager {
     /// cached 720x960 file — complete frame centred over a blurred
     /// fill of itself, never cropped, never stretched. Same for
     /// the square variant at 720x720.
-    private func setAnimatedArtwork(video: URL, source: String, key: String, cover: UIImage, generation: Int) async {
-        guard #available(iOS 26, *) else { return }
+    ///
+    /// The tall variant publishes FIRST and the square variant
+    /// follows in the background: converting a lyric segment to
+    /// square is a full re-encode of every 8 s segment, and
+    /// waiting for it before publishing (the old order) delayed
+    /// every lock-screen mount by that encode and starved the
+    /// next segment's render of CPU. Returns whether the tall
+    /// variant mounted (or the square one, on a platform without
+    /// the tall key), so callers can fall back to the lyric layer
+    /// when an official file fails to mount.
+    @discardableResult
+    private func setAnimatedArtwork(video: URL, source: String, key: String, cover: UIImage, generation: Int) async -> Bool {
+        guard #available(iOS 26, *) else { return false }
         func stillCurrent() -> Bool {
             generation == dynamicArtworkGeneration && key == currentKey
                 && !Task.isCancelled
         }
-        guard stillCurrent() else { return }
+        guard stillCurrent() else { return false }
         let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
         let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
         let squareKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
         guard supported.contains(tallKey) || supported.contains(squareKey)
-        else { return }
+        else {
+            Self.recordLockDiagnostic("系统不支持动态封面键（supported 为空）")
+            return false
+        }
+        if !supported.contains(tallKey) {
+            Self.recordLockDiagnostic("系统只支持方形动态封面键，锁屏可能不显示")
+        }
         let ratio = await Self.aspectRatio(of: video)
-        var variants: [(key: String, url: URL, size: CGSize)] = []
-        if supported.contains(tallKey) {
-            let size = CGSize(width: 720, height: 960)
-            if abs(ratio - 0.75) <= 0.06 {
-                variants.append((tallKey, video, size))
-            } else if let tall = await Self.convertedVersion(of: video, targetSize: size) {
-                variants.append((tallKey, tall, size))
+        guard stillCurrent() else { return false }
+
+        // One variant: convert if needed, extract the preview,
+        // mount and publish. True when this key now holds exactly
+        // this artwork (including "already mounted").
+        func mountVariant(_ variantKey: String, targetSize: CGSize,
+                          nativeRatio: Double) async -> Bool {
+            let url: URL
+            if abs(ratio - nativeRatio) <= 0.06 {
+                url = video
+            } else if let converted = await Self.convertedVersion(
+                of: video, targetSize: targetSize) {
+                url = converted
+            } else {
+                return false
             }
-        }
-        guard stillCurrent() else { return }
-        if supported.contains(squareKey) {
-            let size = CGSize(width: 720, height: 720)
-            if abs(ratio - 1) <= 0.06 {
-                variants.append((squareKey, video, size))
-            } else if let square = await Self.convertedVersion(of: video, targetSize: size) {
-                variants.append((squareKey, square, size))
-            }
-        }
-        guard stillCurrent(), !variants.isEmpty else { return }
-        var changed = false
-        for variant in variants {
-            let artworkID = "\(key)-\(source)-\(variant.url.lastPathComponent)"
+            guard stillCurrent() else { return false }
+            let artworkID = "\(key)-\(source)-\(url.lastPathComponent)"
             // Already mounted exactly this: no preview extraction,
             // no now-playing rewrite, no system artwork re-read.
-            if mountedArtworkIDs[variant.key] == artworkID { continue }
+            if mountedArtworkIDs[variantKey] == artworkID { return true }
             let preview = await Self.previewImage(
-                for: variant.url, fallback: cover, targetSize: variant.size)
-            guard stillCurrent() else { return }
-            let url = variant.url
-            info[variant.key] = MPMediaItemAnimatedArtwork(
+                for: url, fallback: cover, targetSize: targetSize)
+            guard stillCurrent() else { return false }
+            info[variantKey] = MPMediaItemAnimatedArtwork(
                 artworkID: artworkID,
                 previewImageRequestHandler: { _ in preview },
                 videoAssetFileURLRequestHandler: { _ in url }
             )
-            mountedArtworkIDs[variant.key] = artworkID
-            changed = true
+            mountedArtworkIDs[variantKey] = artworkID
+            publishInfo()
+            return true
         }
-        if changed { publishInfo() }
+
+        var tallMounted = false
+        if supported.contains(tallKey) {
+            tallMounted = await mountVariant(
+                tallKey, targetSize: CGSize(width: 720, height: 960),
+                nativeRatio: 0.75)
+        }
+        guard stillCurrent() else { return tallMounted }
+        if supported.contains(squareKey) {
+            if supported.contains(tallKey) {
+                // Background: the lock screen already has its tall
+                // variant; the square re-encode must not delay the
+                // caller (the next lyric segment's render). Publish
+                // only if this artwork is still the mounted tall
+                // one when the encode lands, so a stale square
+                // never overwrites a newer segment's.
+                let tallArtworkID = mountedArtworkIDs[tallKey]
+                Task { [weak self] in
+                    guard let self, !self.squareVariantInFlight,
+                          generation == self.dynamicArtworkGeneration,
+                          key == self.currentKey,
+                          self.mountedArtworkIDs[tallKey] == tallArtworkID
+                    else { return }
+                    self.squareVariantInFlight = true
+                    _ = await self.mountSquareVariant(
+                        video: video, source: source, key: key,
+                        cover: cover, generation: generation,
+                        ratio: ratio, tallArtworkID: tallArtworkID)
+                    self.squareVariantInFlight = false
+                }
+            } else {
+                let squareMounted = await mountVariant(
+                    squareKey, targetSize: CGSize(width: 720, height: 720),
+                    nativeRatio: 1)
+                return squareMounted
+            }
+        }
+        return tallMounted
+    }
+
+    /// Square variant mount for the background task above; split
+    /// out because the nested `mountVariant` closure cannot be
+    /// captured by the unstructured task. Re-checks that the tall
+    /// artwork it belongs to is still mounted before publishing.
+    private func mountSquareVariant(video: URL, source: String, key: String,
+                                    cover: UIImage, generation: Int,
+                                    ratio: Double,
+                                    tallArtworkID: String?) async -> Bool {
+        guard #available(iOS 26, *) else { return false }
+        let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
+        let squareKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
+        func stillCurrent() -> Bool {
+            generation == dynamicArtworkGeneration && key == currentKey
+                && mountedArtworkIDs[tallKey] == tallArtworkID
+        }
+        guard stillCurrent() else { return false }
+        let size = CGSize(width: 720, height: 720)
+        let url: URL
+        if abs(ratio - 1) <= 0.06 {
+            url = video
+        } else if let converted = await Self.convertedVersion(
+            of: video, targetSize: size) {
+            url = converted
+        } else {
+            return false
+        }
+        guard stillCurrent() else { return false }
+        let artworkID = "\(key)-\(source)-\(url.lastPathComponent)"
+        if mountedArtworkIDs[squareKey] == artworkID { return true }
+        let preview = await Self.previewImage(
+            for: url, fallback: cover, targetSize: size)
+        guard stillCurrent() else { return false }
+        info[squareKey] = MPMediaItemAnimatedArtwork(
+            artworkID: artworkID,
+            previewImageRequestHandler: { _ in preview },
+            videoAssetFileURLRequestHandler: { _ in url }
+        )
+        mountedArtworkIDs[squareKey] = artworkID
+        publishInfo()
+        return true
     }
 
     /// Cached copy of `url` reframed to `targetSize`: the complete
@@ -1092,6 +1309,8 @@ final class NowPlayingManager {
 #if os(iOS)
         cancelLyricSegments()
         lyricContext = nil
+        tokenRecoveryTask?.cancel()
+        tokenRecoveryTask = nil
 #endif
         CoverWorkGate.cancelCurrent()
         coverToken = nil

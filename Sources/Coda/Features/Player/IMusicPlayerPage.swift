@@ -1623,6 +1623,161 @@ struct IMusicPlayerPage: View {
     }
 }
 
+// MARK: - Dancing waveform bars
+
+/// Dancing waveform progress bars, shared by both player-page
+/// scrubbers. Always a waveform from the first frame: measured
+/// peaks when the cached file has been profiled, seeded
+/// placeholder bars until then (morphing over when they land),
+/// heights bouncing with the live spectrum while playing. No
+/// plain-bar phase. Seek gestures stay with the owning scrubber;
+/// this view only draws.
+struct DancingWaveformBars: View {
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let width: CGFloat
+    let progress: Double
+    let position: TimeInterval
+    var isDragging = false
+    var tint: Color = .white
+    /// Placeholder→measured morph. `nil` until measured peaks
+    /// arrive after the placeholder was already on screen; see
+    /// `waveformBlend`.
+    @State private var morphBlend: Double?
+    /// True when this appearance/track started without measured
+    /// peaks, so their later arrival morphs in instead of snapping.
+    @State private var startedWithoutPeaks = false
+
+    /// Whether measured peaks for the current track are in hand.
+    private var hasMeasuredPeaks: Bool {
+        !(player.audioProfile?.peaks.isEmpty ?? true)
+    }
+
+    /// 0 = placeholder bars, 1 = measured peaks. Entering the page
+    /// with peaks already loaded shows them on the first frame;
+    /// peaks arriving later morph over from the placeholder so the
+    /// scrubber is a dancing waveform from the first frame either
+    /// way — never a plain bar that later turns into a waveform.
+    private var waveformBlend: Double {
+        if let morphBlend { return morphBlend }
+        return startedWithoutPeaks ? 0 : (hasMeasuredPeaks ? 1 : 0)
+    }
+
+    /// Deterministic placeholder envelope for one track, used only
+    /// until measured peaks land (or when no cached file ever
+    /// yields them): seeded by track id so it is stable across
+    /// re-renders and page entries, shaped like a song — quieter
+    /// ends, louder middle — purely as a dancing stand-in, never
+    /// presented as measured data.
+    private func placeholderPeak(trackID: Int, index: Int,
+                                 count: Int) -> Double {
+        let seed = Double(abs(trackID % 997)) * 0.618_034
+        let x = count > 1 ? Double(index) / Double(count - 1) : 0
+        let wave = 0.52
+            + 0.26 * sin(x * 21 + seed * 7)
+            + 0.18 * sin(x * 47 + seed * 13)
+            + 0.12 * sin(x * 89 + seed * 29)
+        let envelope = 0.45 + 0.55 * sin(.pi * min(max(x, 0), 1))
+        return min(max(wave * envelope + 0.18, 0.16), 1)
+    }
+
+    /// How hard the bars dance right now, 0...1. Real band levels
+    /// from `AudioSpectrum` when its tap is live (bass bands weigh
+    /// most — that is where the beat reads); before the tap is
+    /// live, or for an untappable source, a pseudo-beat locked to
+    /// the playback clock so it still starts/stops/seeks with the
+    /// song. Paused or Reduce Motion: 0, bars rest at base height.
+    private func bounceEnergy(position: TimeInterval) -> Double {
+        guard player.isPlaying, !reduceMotion else { return 0 }
+        let spectrum = AudioSpectrum.shared
+        if spectrum.tapState == .tapped, spectrum.isLive {
+            let bass = max(Double(spectrum.backgroundLevel(at: 0)),
+                           Double(spectrum.backgroundLevel(at: 1)))
+            let rest = (2..<AudioSpectrum.backgroundBandCount)
+                .map { Double(spectrum.backgroundLevel(at: $0)) }
+                .max() ?? 0
+            return min(max(bass * 0.75 + rest * 0.45, 0), 1)
+        }
+        let beat = 0.5 + 0.5 * sin(position * 2 * .pi * 2.1)
+        return 0.3 + 0.7 * beat * beat
+    }
+
+    /// Waveform bars across the scrubber width, always: measured
+    /// peaks when available, the seeded placeholder until then,
+    /// morphed between the two. Played bars bright, upcoming dim,
+    /// the playhead bar full white. While playing, bar heights
+    /// bounce with `bounceEnergy`, phase-shifted per bar so a
+    /// ripple runs along the waveform instead of every bar pumping
+    /// in unison. Bar count is width-only (~3 pt bars, 2 pt gaps)
+    /// so placeholder and measured bars are the same views and the
+    /// morph cannot flicker.
+    var body: some View {
+        let barCount = max(Int(width / 5), 1)
+        let peaks = player.audioProfile?.peaks
+        let blend = waveformBlend
+        let energy = bounceEnergy(position: position)
+        let trackID = player.currentTrack?.id ?? 0
+        let playhead = Int(progress * Double(barCount))
+        return HStack(alignment: .center, spacing: 2) {
+            ForEach(0..<barCount, id: \.self) { index in
+                // Max over the bucket, not its first sample: point
+                // sampling aliases loud transients out of the bars.
+                let measured: Double = {
+                    guard let peaks, !peaks.isEmpty else { return 0 }
+                    let start = index * peaks.count / barCount
+                    let end = max(start + 1,
+                                  (index + 1) * peaks.count / barCount)
+                    return Double(peaks[start..<min(end, peaks.count)]
+                        .max() ?? 0)
+                }()
+                let placeholder = placeholderPeak(
+                    trackID: trackID, index: index, count: barCount)
+                let base = placeholder + (measured - placeholder) * blend
+                // Ripple phase runs off the playback clock, so it
+                // freezes on pause and jumps with seeks, in step
+                // with the pseudo-beat fallback above.
+                let ripple = 0.5 + 0.5 * sin(
+                    position * 2 * .pi * 2.1 - Double(index) * 0.55)
+                let bounce = 1 + energy * 0.38 * ripple
+                let played = Double(index) / Double(barCount) <= progress
+                Capsule()
+                    .fill(tint.opacity(
+                        index == playhead && player.isPlaying
+                            ? 1 : (played ? 0.92 : 0.28)))
+                    .frame(width: 3,
+                           height: min(24, max(3, CGFloat(base)
+                                               * (isDragging ? 20 : 17)
+                                               * CGFloat(bounce))))
+            }
+        }
+        .frame(width: width, height: 24)
+        // Settle to resting heights on pause instead of freezing
+        // mid-bounce (the TimelineView stops ticking when paused).
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
+                   value: player.isPlaying)
+        .onAppear {
+            morphBlend = nil
+            startedWithoutPeaks = !hasMeasuredPeaks
+        }
+        .onChange(of: player.currentTrack?.id) { _ in
+            // New track: placeholder bars immediately (still a
+            // waveform), measured peaks morph in when profiled.
+            morphBlend = nil
+            startedWithoutPeaks = !hasMeasuredPeaks
+        }
+        .onChange(of: hasMeasuredPeaks) { hasPeaks in
+            guard hasPeaks, startedWithoutPeaks, morphBlend == nil
+            else { return }
+            morphBlend = 0
+            withAnimation(reduceMotion ? nil
+                          : .easeInOut(duration: 0.6)) {
+                morphBlend = 1
+            }
+        }
+    }
+
+}
+
 // MARK: - Scrubber (iMusic NowPlayingScrubber, white-on-dark variant)
 
 struct IMusicScrubber: View {
@@ -1732,30 +1887,6 @@ struct IMusicScrubber: View {
     }
 
 
-    /// Measured-peak bars across the scrubber width; played bars
-    /// bright, upcoming dim. Bar count adapts to width so bars
-    /// stay ~3 pt with 2 pt gaps.
-    private func waveformBars(peaks: [Float], width: CGFloat,
-                              progress: Double) -> some View {
-        let barCount = max(min(Int(width / 5), peaks.count), 1)
-        return HStack(alignment: .center, spacing: 2) {
-            ForEach(0..<barCount, id: \.self) { index in
-                // Max over the bucket, not its first sample: point
-                // sampling aliases loud transients out of the bars.
-                let start = index * peaks.count / barCount
-                let end = max(start + 1, (index + 1) * peaks.count / barCount)
-                let peak = peaks[start..<min(end, peaks.count)].max() ?? 0
-                Capsule()
-                    .fill(.white.opacity(
-                        Double(index) / Double(barCount) <= progress
-                            ? 0.92 : 0.28))
-                    .frame(width: 3,
-                           height: max(3, CGFloat(peak) * 22))
-            }
-        }
-        .frame(width: width, height: 24)
-    }
-
     private func fraction(at playbackPosition: TimeInterval) -> Double {
         guard player.duration > 0 else { return 0 }
         let value = isDragging ? dragProgress : playbackPosition
@@ -1800,23 +1931,16 @@ struct IMusicScrubber: View {
             GeometryReader { geo in
                 let width = geo.size.width
                 let progress = fraction(at: position)
-                let trackHeight: CGFloat = isDragging ? 11 : 7
                 ZStack(alignment: .leading) {
-                    if let peaks = player.audioProfile?.peaks, !peaks.isEmpty {
-                        // Waveform scrubber (1.1.7): measured peaks
-                        // from the cached audio file. No cached
-                        // file, no profile, plain bar below — the
-                        // waveform is never fabricated.
-                        waveformBars(peaks: peaks, width: width,
-                                     progress: progress)
-                    } else {
-                        Capsule()
-                            .fill(.white.opacity(0.22))
-                            .frame(height: trackHeight)
-                        Capsule()
-                            .fill(.white.opacity(isDragging ? 1 : 0.72))
-                            .frame(width: max(trackHeight, width * progress), height: trackHeight)
-                    }
+                    // Dancing waveform scrubber, from the first
+                    // frame: measured peaks when the cached file
+                    // has been profiled, seeded placeholder bars
+                    // until then (morphing over when they land),
+                    // heights bouncing with the live spectrum.
+                    // No plain-bar phase.
+                    DancingWaveformBars(width: width, progress: progress,
+                                        position: position,
+                                        isDragging: isDragging)
                     // Chorus marker (1.1.7): tap to jump to the
                     // chorus. Shown only when the lyric-repetition
                     // heuristic actually finds one.

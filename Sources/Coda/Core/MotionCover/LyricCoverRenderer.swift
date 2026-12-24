@@ -750,7 +750,13 @@ enum LyricCoverRenderer {
             throw token.isCancelled ? CancellationError() : RenderError.writerSetup
         }
         let laidOut = layout(segment: segment, size: size)
-        let queue = DispatchQueue(label: "com.maoyue.lyric-cover-render", qos: .utility)
+        // userInitiated, not utility: this render is on the lock
+        // screen's critical path, and at utility QoS a locked
+        // phone throttled it past the segment boundary again and
+        // again. It is one short render at a time through the
+        // heavy gate, so the higher QoS cannot flood the CPU.
+        let queue = DispatchQueue(label: "com.maoyue.lyric-cover-render",
+                                  qos: .userInitiated)
         var index = 0
         var appendFailed = false
         var finished = false
@@ -920,44 +926,60 @@ enum LyricCoverRenderer {
             } else {
                 leftX = size.width * 0.09
             }
+            // Per-line drawing state hoisted out of the glyph
+            // loop: rebuilding the attributes dictionary and
+            // resetting the shadow for every glyph of every one
+            // of the 192 frames was a large share of the render
+            // time that pushed segments past their boundary.
+            // The active line's glow shadow is quantised to
+            // quarter steps and only reset when the step changes;
+            // visually indistinguishable at 24 fps.
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .strokeColor: UIColor.black
+                    .withAlphaComponent(0.4 * placement.alpha),
+                .strokeWidth: -2.2,
+            ]
+            if !isActive {
+                context.setShadow(
+                    offset: CGSize(width: 0, height: 1), blur: 5,
+                    color: UIColor.black.withAlphaComponent(0.55).cgColor)
+                attributes[.foregroundColor] =
+                    UIColor.white.withAlphaComponent(placement.alpha)
+            }
+            var shadowStep = -1
             for glyph in block.glyphs {
                 let point = CGPoint(
                     x: leftX + glyph.origin.x * placement.scale,
                     y: placement.top + glyph.origin.y * placement.scale)
-                let color: UIColor
                 if isActive {
                     let emphasis = LyricCoverTiming.emphasis(
                         for: glyph.timing, at: time)
-                    color = UIColor(
+                    attributes[.foregroundColor] = UIColor(
                         red: 1,
                         green: 1 - 0.08 * emphasis.glow,
                         blue: 1 - 0.25 * emphasis.glow,
                         alpha: emphasis.alpha * placement.alpha)
-                    if emphasis.glow > 0.25 {
-                        context.setShadow(
-                            offset: .zero, blur: 18 * emphasis.glow,
-                            color: UIColor.white
-                                .withAlphaComponent(0.85 * emphasis.glow).cgColor)
-                    } else {
-                        context.setShadow(
-                            offset: CGSize(width: 0, height: 2), blur: 8,
-                            color: UIColor.black.withAlphaComponent(0.65).cgColor)
+                    let step = emphasis.glow > 0.25
+                        ? Int((emphasis.glow * 4).rounded()) : 0
+                    if step != shadowStep {
+                        shadowStep = step
+                        if step > 0 {
+                            let glow = Double(step) / 4
+                            context.setShadow(
+                                offset: .zero, blur: 18 * glow,
+                                color: UIColor.white
+                                    .withAlphaComponent(0.85 * glow).cgColor)
+                        } else {
+                            context.setShadow(
+                                offset: CGSize(width: 0, height: 2), blur: 8,
+                                color: UIColor.black
+                                    .withAlphaComponent(0.65).cgColor)
+                        }
                     }
-                } else {
-                    color = UIColor.white.withAlphaComponent(placement.alpha)
-                    context.setShadow(
-                        offset: CGSize(width: 0, height: 1), blur: 5,
-                        color: UIColor.black.withAlphaComponent(0.55).cgColor)
                 }
                 (glyph.timing.text as NSString).draw(
-                    at: point,
-                    withAttributes: [
-                        .font: font,
-                        .foregroundColor: color,
-                        .strokeColor: UIColor.black
-                            .withAlphaComponent(0.4 * placement.alpha),
-                        .strokeWidth: -2.2,
-                    ])
+                    at: point, withAttributes: attributes)
             }
             context.setShadow(
                 offset: CGSize(width: 0, height: 1), blur: 5,

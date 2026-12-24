@@ -1,4 +1,5 @@
 import CommonCrypto
+import Compression
 import CryptoKit
 import Foundation
 import JavaScriptCore
@@ -32,7 +33,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             switch self {
             case .unavailable: return String(localized: "无法创建脚本运行环境")
             case .script(let message): return message
-            case .initTimedOut: return String(localized: "脚本未在限定时间内完成初始化")
+            case .initTimedOut: return String(localized: "脚本初始化超时（12 秒内没完成，可能是它要连的服务器没响应），点「重新加载」可重试")
             case .requestTimedOut: return String(localized: "音源请求超时")
             case .notLoaded: return String(localized: "音源脚本未加载")
             }
@@ -74,8 +75,16 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     /// Evaluates the script and waits for its `inited` event.
     func load(script: String, info: [String: String]) async throws -> Capabilities {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capabilities, Error>) in
+        // Cancellation must resume the continuation: without this,
+        // unloading/reloading a script mid-init hung its load task
+        // (and the row) in 加载中 forever.
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capabilities, Error>) in
             queue.async { [self] in
+                guard !isClosed else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 guard let context = JSContext(virtualMachine: JSVirtualMachine()) else {
                     continuation.resume(throwing: RuntimeError.unavailable)
                     return
@@ -104,6 +113,9 @@ final class LXScriptRuntime: @unchecked Sendable {
                     self?.finishInit(.failure(RuntimeError.initTimedOut))
                 }
             }
+            }
+        } onCancel: {
+            close()
         }
     }
 
@@ -212,11 +224,19 @@ final class LXScriptRuntime: @unchecked Sendable {
         let rsa: @convention(block) (String, String) -> String? = { data, key in
             Self.rsaEncrypt(data: data, publicKey: key)
         }
+        let inflate: @convention(block) (String) -> String? = { data in
+            Self.zlib(data: data, compress: false)
+        }
+        let deflate: @convention(block) (String) -> String? = { data in
+            Self.zlib(data: data, compress: true)
+        }
         host?.setObject(call, forKeyedSubscript: "call" as NSString)
         host?.setObject(setTimeout, forKeyedSubscript: "setTimeout" as NSString)
         host?.setObject(md5, forKeyedSubscript: "md5" as NSString)
         host?.setObject(aes, forKeyedSubscript: "aesEncrypt" as NSString)
         host?.setObject(rsa, forKeyedSubscript: "rsaEncrypt" as NSString)
+        host?.setObject(inflate, forKeyedSubscript: "inflate" as NSString)
+        host?.setObject(deflate, forKeyedSubscript: "deflate" as NSString)
         context.setObject(host, forKeyedSubscript: "__coda_host__" as NSString)
     }
 
@@ -328,6 +348,56 @@ final class LXScriptRuntime: @unchecked Sendable {
             let text = String(describing: value).addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
             return "\(name)=\(text)"
         }.joined(separator: "&")
+    }
+
+    // MARK: - zlib for lx.utils (desktop LX has it; mobile never implemented it)
+
+    /// Base64 in, base64 out, zlib (RFC 1950) framing like Node's zlib.
+    /// The Compression framework's COMPRESSION_ZLIB is raw DEFLATE, so
+    /// the two-byte header and Adler-32 trailer are handled here.
+    static func zlib(data: String, compress: Bool) -> String? {
+        guard let input = Data(base64Encoded: data), input.count <= 16 * 1024 * 1024 else { return nil }
+        if compress {
+            guard let raw = rawDeflate(input, compress: true) else { return nil }
+            var out = Data([0x78, 0x9C])
+            out.append(raw)
+            var adler = adler32(input).bigEndian
+            withUnsafeBytes(of: &adler) { out.append(contentsOf: $0) }
+            return out.base64EncodedString()
+        }
+        // Accept zlib-framed and raw DEFLATE alike.
+        if input.count > 6, input[0] & 0x0F == 8,
+           let raw = rawDeflate(Data(input.dropFirst(2).dropLast(4)), compress: false) {
+            return raw.base64EncodedString()
+        }
+        return rawDeflate(input, compress: false)?.base64EncodedString()
+    }
+
+    private static func rawDeflate(_ input: Data, compress: Bool) -> Data? {
+        let capacity = compress ? input.count + 1024 : max(input.count * 4, 65_536)
+        guard capacity <= 64 * 1024 * 1024 else { return nil }
+        var output = Data(count: capacity)
+        let written = output.withUnsafeMutableBytes { out -> Int in
+            input.withUnsafeBytes { bytes -> Int in
+                guard let destination = out.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let source = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                return compress
+                    ? compression_encode_buffer(destination, capacity, source, input.count, nil, COMPRESSION_ZLIB)
+                    : compression_decode_buffer(destination, capacity, source, input.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written > 0 else { return nil }
+        return output.prefix(written)
+    }
+
+    private static func adler32(_ data: Data) -> UInt32 {
+        var a: UInt32 = 1
+        var b: UInt32 = 0
+        for byte in data {
+            a = (a + UInt32(byte)) % 65_521
+            b = (b + a) % 65_521
+        }
+        return (b << 16) | a
     }
 
     // MARK: - Crypto for lx.utils

@@ -185,7 +185,114 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
     }
   }
 
+  // Browser-ish globals desktop LX scripts may assume (its host is a
+  // Chromium page; MusicFree likewise provides URL/fetch). JavaScriptCore
+  // and QuickJS provide none of these, so scripts using them died at
+  // init on mobile hosts. Only safe, network-free ones are filled in:
+  // no window/document/fetch, so feature detection still sees mobile.
+  if (typeof globalThis.atob !== 'function') {
+    globalThis.atob = (text) => Array.from(b64Decode(String(text)), byte => String.fromCharCode(byte)).join('')
+  }
+  if (typeof globalThis.btoa !== 'function') {
+    globalThis.btoa = (text) => b64Encode(Array.from(String(text), ch => ch.charCodeAt(0) & 0xff))
+  }
+  if (typeof globalThis.TextEncoder !== 'function') {
+    globalThis.TextEncoder = class {
+      get encoding() { return 'utf-8' }
+      encode(text = '') { return new Uint8Array(utf8Encode(String(text))) }
+    }
+  }
+  if (typeof globalThis.TextDecoder !== 'function') {
+    globalThis.TextDecoder = class {
+      get encoding() { return 'utf-8' }
+      decode(input) { return input == null ? '' : utf8Decode(toBytes(input)) }
+    }
+  }
+  if (typeof globalThis.URLSearchParams !== 'function') {
+    globalThis.URLSearchParams = class {
+      constructor(init = '') {
+        this._pairs = []
+        if (typeof init === 'string') {
+          for (const part of init.replace(/^\?/, '').split('&')) {
+            if (!part) continue
+            const eq = part.indexOf('=')
+            const decode = (s) => decodeURIComponent(s.replace(/\+/g, ' '))
+            this._pairs.push(eq < 0 ? [decode(part), ''] : [decode(part.slice(0, eq)), decode(part.slice(eq + 1))])
+          }
+        } else if (init && typeof init === 'object') {
+          for (const [k, v] of Object.entries(init)) this._pairs.push([String(k), String(v)])
+        }
+      }
+      get(name) { const hit = this._pairs.find(([k]) => k === name); return hit ? hit[1] : null }
+      getAll(name) { return this._pairs.filter(([k]) => k === name).map(([, v]) => v) }
+      has(name) { return this._pairs.some(([k]) => k === name) }
+      set(name, value) { this.delete(name); this._pairs.push([String(name), String(value)]) }
+      append(name, value) { this._pairs.push([String(name), String(value)]) }
+      delete(name) { this._pairs = this._pairs.filter(([k]) => k !== name) }
+      toString() {
+        return this._pairs.map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&')
+      }
+      *entries() { yield* this._pairs }
+      *keys() { for (const [k] of this._pairs) yield k }
+      *values() { for (const [, v] of this._pairs) yield v }
+      [Symbol.iterator]() { return this.entries() }
+    }
+  }
+  if (typeof globalThis.URL !== 'function') {
+    globalThis.URL = class {
+      constructor(url, base) {
+        let text = String(url)
+        if (base != null && !/^[a-z][a-z0-9+.-]*:/i.test(text)) {
+          const b = new globalThis.URL(String(base))
+          text = text.startsWith('//') ? b.protocol + text
+            : text.startsWith('/') ? b.origin + text
+            : b.origin + b.pathname.replace(/[^/]*$/, '') + text
+        }
+        const match = /^([a-z][a-z0-9+.-]*:)(?:\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?(#[\s\S]*)?$/i.exec(text)
+        if (!match) throw new TypeError('Invalid URL: ' + text)
+        this.protocol = match[1].toLowerCase()
+        const authority = match[2] || ''
+        const at = authority.lastIndexOf('@')
+        this.username = at < 0 ? '' : authority.slice(0, at)
+        this.password = ''
+        const hostPort = at < 0 ? authority : authority.slice(at + 1)
+        const colon = hostPort.lastIndexOf(':')
+        this.hostname = (colon < 0 ? hostPort : hostPort.slice(0, colon)).toLowerCase()
+        this.port = colon < 0 ? '' : hostPort.slice(colon + 1)
+        this.host = this.port ? this.hostname + ':' + this.port : this.hostname
+        this.pathname = match[3] || (authority ? '/' : '')
+        this.search = match[4] || ''
+        this.hash = match[5] || ''
+        this.origin = authority ? this.protocol + '//' + this.host : 'null'
+        this.searchParams = new globalThis.URLSearchParams(this.search)
+      }
+      get href() {
+        const query = this.searchParams.toString()
+        return this.protocol + (this.host ? '//' + this.host : '')
+          + this.pathname + (query ? '?' + query : '') + this.hash
+      }
+      toString() { return this.href }
+      toJSON() { return this.href }
+    }
+  }
+
   const utils = {
+    zlib: {
+      inflate(buffer) {
+        return Promise.resolve().then(() => {
+          const result = host.inflate(b64Encode(toBytes(buffer)))
+          if (result == null) throw new Error('zlib inflate failed')
+          return b64Decode(result)
+        })
+      },
+      deflate(buffer) {
+        return Promise.resolve().then(() => {
+          const result = host.deflate(b64Encode(toBytes(buffer)))
+          if (result == null) throw new Error('zlib deflate failed')
+          return b64Decode(result)
+        })
+      },
+    },
     crypto: {
       md5(text) {
         if (typeof text !== 'string') throw new Error('param required a string')

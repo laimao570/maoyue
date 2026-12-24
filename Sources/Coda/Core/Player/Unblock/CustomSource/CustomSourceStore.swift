@@ -62,6 +62,14 @@ final class CustomSourceStore: ObservableObject {
 
     private var runtimes: [String: LXScriptRuntime] = [:]
     private var loading: [String: Task<LXScriptRuntime.Capabilities, Error>] = [:]
+    /// Tail of the load queue: scripts initialise one at a time.
+    /// LX Music (desktop and mobile) only ever runs one custom
+    /// source at once; loading every enabled script concurrently
+    /// after a batch import spun up dozens of JS contexts doing
+    /// network init at once, so most hit the init timeout and
+    /// showed as failed imports. Serialised, each gets its full
+    /// timeout budget on an idle machine.
+    private var loadTail: Task<Void, Never>?
     private let fileURL: URL
 
     init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json")) {
@@ -284,10 +292,8 @@ final class CustomSourceStore: ObservableObject {
 
     /// Loads every enabled script so the settings page can show what each offers.
     func loadEnabled() async {
-        await withTaskGroup(of: Void.self) { group in
-            for source in enabledSources where runtimes[source.id] == nil && loading[source.id] == nil {
-                group.addTask { _ = try? await self.capabilities(of: source.id) }
-            }
+        for source in enabledSources where runtimes[source.id] == nil && loading[source.id] == nil {
+            _ = try? await capabilities(of: source.id)
         }
     }
 
@@ -310,9 +316,15 @@ final class CustomSourceStore: ObservableObject {
         runtime.onUpdateNotice = { [weak self] notice in
             Task { @MainActor in self?.updateNotices[id] = notice }
         }
-        statuses[id] = .loading
-        let task = Task { try await runtime.load(script: source.script, info: source.info) }
+        let previous = loadTail
+        let task = Task { () async throws -> LXScriptRuntime.Capabilities in
+            await previous?.value
+            try Task.checkCancellation()
+            statuses[id] = .loading
+            return try await runtime.load(script: source.script, info: source.info)
+        }
         loading[id] = task
+        loadTail = Task { _ = try? await task.value }
         defer { loading[id] = nil }
         do {
             let capabilities = try await task.value
@@ -330,7 +342,7 @@ final class CustomSourceStore: ObservableObject {
             return capabilities
         } catch {
             runtime.close()
-            if sources.contains(where: { $0.id == id }) {
+            if sources.contains(where: { $0.id == id }), !(error is CancellationError) {
                 statuses[id] = .failed(error.localizedDescription)
             }
             Self.log.error("load script=\(source.name, privacy: .public) error=\(error.localizedDescription, privacy: .public)")

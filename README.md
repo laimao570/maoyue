@@ -129,6 +129,8 @@
 | [FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg)                                                                                                                                                                                                           | MP4 重排思路                            | 借鉴 |
 | [pdone/lx-music-source](https://github.com/pdone/lx-music-source)                                                                                                                                                                                           | 洛雪音源解析接口                        | 借鉴 |
 | [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile)                                                                                                                                                                                       | 自定义音源脚本协议                       | 借鉴 |
+| [lyswhut/lx-music-desktop](https://github.com/lyswhut/lx-music-desktop) | 自定义音源桌面协议（utils.zlib、浏览器式全局对象兼容） | 借鉴 |
+| [maotoumao/MusicFree](https://github.com/maotoumao/MusicFree) | 插件导入与运行环境差异处理（URL 等全局对象兼容，未复制源码） | 借鉴 |
 | [Yudaotor/lyrimuse](https://github.com/Yudaotor/lyrimuse) | 网易云 Live Cover 与 QQ 音乐动态封面的接口思路（Swift 重写，未复制源码） | 借鉴 |
 | [jiajia2222/Moumusic](https://github.com/jiajia2222/Moumusic) | 自定义音源导入与 JavaScriptCore 承载 | 借鉴 |
 | Heartbeat | 猫乐的基底，保留其全部功能 | 二次开发 |

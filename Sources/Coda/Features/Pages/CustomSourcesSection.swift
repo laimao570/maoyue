@@ -36,40 +36,29 @@ final class CustomSourcesPresentation: ObservableObject {
     /// failures are reported per file in plain Chinese instead of silently.
     func importFiles(_ urls: [URL]) {
         guard !isImporting, !urls.isEmpty else { return }
-        // Copy picked files into our own temp directory NOW, while
-        // the picker's security scope is unquestionably alive.
-        // Starting access later, inside an async task after the
-        // picker dismissed, intermittently lost the scope and the
-        // read failed with a permission error — "JS 文件无法导入"
-        // even though the script itself was fine (all 28 of the
-        // user's real scripts decode and pass validation locally).
-        var staged: [(url: URL, name: String)] = []
-        var failures: [String] = []
-        for url in urls {
-            do {
-                staged.append((try Self.stagePickedFile(url),
-                               url.lastPathComponent))
-            } catch {
-                failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
-            }
-        }
         isImporting = true
         Task { @MainActor in
-            defer {
-                isImporting = false
-                staged.forEach { try? FileManager.default.removeItem(at: $0.url) }
-            }
+            defer { isImporting = false }
+            var failures: [String] = []
             var imported: [String] = []
-            for item in staged {
+            for url in urls {
                 do {
-                    let data = try Data(contentsOf: item.url)
+                    // Read off the main actor, holding the picker's
+                    // security scope for the whole read. The old code
+                    // staged every file synchronously on the main
+                    // thread (coordinated read + Thread.sleep polling
+                    // for iCloud), freezing the UI for seconds per
+                    // file; a batch import looked dead and could be
+                    // watchdog-killed before anything was saved —
+                    // "JS 文件无法导入" with perfectly valid scripts.
+                    let data = try await Self.readPickedFile(url)
                     // Saved = imported. Script loading continues in the
                     // background and its result shows on the row; it must
                     // not turn a successful import into a failure message.
-                    let source = try await CustomSourceStore.shared.importScript(data, fileName: item.name)
+                    let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
                     imported.append(source.name)
                 } catch {
-                    failures.append("「\(item.name)」\(error.localizedDescription)")
+                    failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
                 }
             }
             if !imported.isEmpty {
@@ -83,21 +72,14 @@ final class CustomSourcesPresentation: ObservableObject {
         }
     }
 
-    /// Copies a picked file into a temp staging file under its
-    /// security scope. iCloud placeholders are downloaded first
+    /// Reads a picked file off the main actor under its security
+    /// scope (held for the whole read, including the iCloud
+    /// download wait). iCloud placeholders are downloaded first
     /// (a plain read on an undownloaded placeholder throws or
     /// reads nothing, which looked like "local files cannot be
-    /// imported"); the wait is bounded and synchronous because
-    /// the scope must be held throughout.
-    private nonisolated static func stagePickedFile(_ url: URL) throws -> URL {
-        let data = try readPickedFileSync(url)
-        let staged = FileManager.default.temporaryDirectory
-            .appendingPathComponent("maoyue-import-\(UUID().uuidString).js")
-        try data.write(to: staged, options: .atomic)
-        return staged
-    }
-
-    private nonisolated static func readPickedFileSync(_ url: URL) throws -> Data {
+    /// imported"); the wait is bounded and asynchronous so the
+    /// UI stays alive while it happens.
+    private nonisolated static func readPickedFile(_ url: URL) async throws -> Data {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
@@ -112,11 +94,11 @@ final class CustomSourcesPresentation: ObservableObject {
             // bytes on disk, and waiting for .current stalled imports for
             // the full poll window on files that were ready to read.
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            for _ in 0..<50 {
+            for _ in 0..<75 {
                 let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
                     .ubiquitousItemDownloadingStatus
                 if status == .current || status == .downloaded { break }
-                Thread.sleep(forTimeInterval: 0.2)
+                try await Task.sleep(for: .milliseconds(200))
             }
         }
         // Coordinated read first (file providers, iCloud); if coordination

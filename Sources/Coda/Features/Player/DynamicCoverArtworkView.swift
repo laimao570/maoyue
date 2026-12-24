@@ -60,9 +60,15 @@ final class DynamicCoverModel: ObservableObject {
             guard current() else { return }
         }
 
-        // 2. Official MV complete (highlight ensured for lock screen).
+        // 2. Official MV complete, player page only. No highlight
+        // ensure: the lock screen stopped mounting the MV layer
+        // in 1.1.6, so rendering the highlight loop in the
+        // background only held the shared heavy-work slot (a
+        // second MV download plus a 10 s export) ahead of the
+        // lock-screen lyric segments queued behind it.
         if mvEnabled, !showingCachedMV {
-            if let url = await FullMVStore.shared.fullVideo(for: track, token: token) {
+            if let url = await FullMVStore.shared.fullVideo(
+                for: track, token: token, ensureHighlight: false) {
                 guard current() else { return }; show(.fullMV(url)); return
             }
             guard current() else { return }

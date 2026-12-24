@@ -140,7 +140,9 @@ struct PlayerAppearanceSettingsView: View {
         .onAppear {
             let apple = MotionCoverStore.shared.lastDiagnostic
             let official = OfficialDynamicCoverStore.shared.lastDiagnostic
-            diagnostic = [apple, official].filter { !$0.isEmpty && $0 != "暂无记录" }
+            let lock = NowPlayingManager.lastLockDiagnostic
+            diagnostic = [apple, official, lock]
+                .filter { !$0.isEmpty && $0 != "暂无记录" }
                 .joined(separator: "\n")
         }
 #if os(iOS)

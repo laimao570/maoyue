@@ -2214,9 +2214,26 @@ struct NowPlayingScrubber: View {
     private func scrubber(fraction: Double, elapsed: TimeInterval) -> some View {
         GeometryReader { geo in
             VStack(spacing: 5) {
-                PlayerSlider(fraction: fraction, fillColor: tint,
-                             trackColor: tint.opacity(NowPlayingSliderStyle.trackOpacity),
-                             trackHeight: trackHeight, onChanged: { value in
+                // Player pages get the dancing waveform from the
+                // first frame (placeholder bars until measured
+                // peaks land, heights bouncing with the live
+                // spectrum); the dock keeps its plain rail. The
+                // slider stays on top for hit testing/drag mapping
+                // and its drag thumb, rail colours cleared.
+                ZStack {
+                    if !alignsWithTrackSummary {
+                        DancingWaveformBars(width: geo.size.width,
+                                            progress: fraction,
+                                            position: elapsed,
+                                            isDragging: isDragging,
+                                            tint: tint)
+                    }
+                    PlayerSlider(fraction: fraction,
+                                 fillColor: alignsWithTrackSummary ? tint : .clear,
+                                 trackColor: alignsWithTrackSummary
+                                     ? tint.opacity(NowPlayingSliderStyle.trackOpacity)
+                                     : .clear,
+                                 trackHeight: trackHeight, onChanged: { value in
                     guard !cancelledDuringGesture else { return }
                     if !isDragging {
                         guard player.duration.isFinite, player.duration > 0 else { return }
@@ -2241,6 +2258,7 @@ struct NowPlayingScrubber: View {
                     cancelScrubbing()
                     cancelledDuringGesture = false
                 })
+                }
                 .frame(height: 24)
                 // The dock title is centered 9.5pt above the summary's midpoint.
                 .offset(y: alignsWithTrackSummary ? -(16 + 3) / 2 : 0)
