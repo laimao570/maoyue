@@ -128,13 +128,13 @@ enum LyricCoverTiming {
     }
 }
 
-/// Third dynamic-cover layer: the lyric itself is the moving cover.
+/// Second lock-screen layer: the original cover, a lyric column on top.
 ///
 /// Lock-screen animated artwork is a local video file the system
 /// loops on its own clock — there is no API to seek it or sync it
 /// to playback. A fixed loop therefore drifts away from the song
 /// within seconds. Instead this renders short segments aligned to
-/// the real playback timeline (720x720 square, 24 fps, H.264): each
+/// the real playback timeline (720x960 tall 3:4, 24 fps, H.264): each
 /// segment starts at an exact song position, the caller pre-renders
 /// the next segment while the current one plays and mounts it at
 /// the boundary, and a seek/pause/resume renders a fresh segment
@@ -142,10 +142,19 @@ enum LyricCoverTiming {
 /// loops the last segment until the next mount lands — that is the
 /// platform limit, stated plainly rather than hidden.
 ///
-/// The cover sits blurred and darkened behind, the current line
-/// large with characters lighting up karaoke-style along the real
-/// lyric timeline, the next line small underneath. Long lines wrap
-/// and shrink to fit whole — never truncated.
+/// The original cover fills the 720x960 canvas moderately blurred
+/// and darkened — its shapes and colours still read as atmosphere,
+/// but the type stays legible — with an Apple Music-style lyric
+/// column over it: the current line large in the middle, characters
+/// lighting up karaoke-style along the real lyric timeline, the
+/// lines before and after smaller and dimmer the further they sit
+/// from the current one, each line's translation (when the
+/// show-translation setting is on and the line carries one) small
+/// underneath it. On a line change the whole column scrolls up
+/// smoothly inside the rendered frames, the new current line
+/// growing as it takes the middle. Long lines wrap and shrink to
+/// fit whole — never truncated. With no lyrics nothing mounts and
+/// the static pure cover stays.
 enum LyricCoverRenderer {
     private static let log = Logger(subsystem: "com.maoyue.app", category: "lyric-cover")
     private static let ciContext = CIContext()
@@ -170,21 +179,26 @@ enum LyricCoverRenderer {
     static func cachedSegment(for track: Track,
                               lyrics: [TimedLyricLine],
                               start: TimeInterval,
-                              duration: TimeInterval) -> URL? {
+                              duration: TimeInterval,
+                              showTranslation: Bool) -> URL? {
         let url = segmentURL(for: track, lyrics: lyrics,
-                             start: start, duration: duration)
+                             start: start, duration: duration,
+                             showTranslation: showTranslation)
         return usable(url) ? url : nil
     }
 
     private static func segmentURL(for track: Track,
                                    lyrics: [TimedLyricLine],
                                    start: TimeInterval,
-                                   duration: TimeInterval) -> URL {
+                                   duration: TimeInterval,
+                                   showTranslation: Bool) -> URL {
         let key = MotionCoverStore.artworkKey(track) + "|" + lyricsHash(lyrics)
         let startMS = Int((max(start, 0) * 1000).rounded())
         let durationMS = Int((max(duration, 0) * 1000).rounded())
+        // The translation flag is part of the identity: toggling it
+        // must never reuse a segment rendered the other way.
         return directory.appendingPathComponent(
-            "lyric-v3-\(stableHash(key))-\(startMS)-\(durationMS)-1x1.mp4")
+            "lyric-v7-\(stableHash(key))-\(startMS)-\(durationMS)-3x4-t\(showTranslation ? 1 : 0).mp4")
     }
 
     private static func usable(_ url: URL) -> Bool {
@@ -197,7 +211,7 @@ enum LyricCoverRenderer {
         var material = ""
         material.reserveCapacity(lyrics.count * 24)
         for line in lyrics {
-            material += "\(line.time.bitPattern),\(line.duration?.bitPattern ?? 0),\(line.text);"
+            material += "\(line.time.bitPattern),\(line.duration?.bitPattern ?? 0),\(line.text)=\(line.translation ?? "");"
             for syllable in line.syllables {
                 material += "\(syllable.startTime.bitPattern)-\(syllable.endTime.bitPattern)\(syllable.text),"
             }
@@ -226,14 +240,17 @@ enum LyricCoverRenderer {
                               lyrics: [TimedLyricLine],
                               token: CoverWorkToken,
                               start: TimeInterval,
-                              duration: TimeInterval) async -> URL? {
+                              duration: TimeInterval,
+                              showTranslation: Bool) async -> URL? {
         if let cached = cachedSegment(for: track, lyrics: lyrics,
-                                      start: start, duration: duration) {
+                                      start: start, duration: duration,
+                                      showTranslation: showTranslation) {
             return cached
         }
         guard !token.isCancelled, duration > 0.5 else { return nil }
         let url = segmentURL(for: track, lyrics: lyrics,
-                             start: start, duration: duration)
+                             start: start, duration: duration,
+                             showTranslation: showTranslation)
         let flightKey = url.lastPathComponent
         while true {
             inFlightLock.lock()
@@ -250,7 +267,8 @@ enum LyricCoverRenderer {
             let task = Task {
                 await renderSegmentImpl(for: track, cover: cover, lyrics: lyrics,
                                         token: token, start: start,
-                                        duration: duration, url: url)
+                                        duration: duration,
+                                        showTranslation: showTranslation, url: url)
             }
             inFlight[flightKey] = task
             inFlightTokens[flightKey] = token
@@ -277,6 +295,7 @@ enum LyricCoverRenderer {
                                           token: CoverWorkToken,
                                           start: TimeInterval,
                                           duration: TimeInterval,
+                                          showTranslation: Bool,
                                           url: URL) async -> URL? {
         let sung = lyrics
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -284,15 +303,17 @@ enum LyricCoverRenderer {
         guard !sung.isEmpty else { return nil }
         guard await CoverWorkGate.acquireHeavy(token) else {
             return cachedSegment(for: track, lyrics: lyrics,
-                                 start: start, duration: duration)
+                                 start: start, duration: duration,
+                                 showTranslation: showTranslation)
         }
-        let segment = makeSegment(sung: sung, start: start, duration: duration)
+        var segment = makeSegment(sung: sung, start: start, duration: duration)
+        segment.showTranslation = showTranslation
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
         var result: URL?
         do {
             try await render(segment: segment, cover: cover,
-                             size: CGSize(width: 720, height: 720),
+                             size: CGSize(width: 720, height: 960),
                              to: url, token: token)
             if usable(url) { result = url }
         } catch {
@@ -332,6 +353,17 @@ enum LyricCoverRenderer {
         let start: TimeInterval
         let duration: TimeInterval
         let lines: [(line: TimedLyricLine, next: TimedLyricLine?)]
+        var showTranslation = false
+    }
+
+    /// The translation worth drawing: present, non-empty, and not
+    /// just the original repeated (some providers echo it).
+    private static func visibleTranslation(of line: TimedLyricLine,
+                                           showTranslation: Bool) -> String? {
+        guard showTranslation, let raw = line.translation else { return nil }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.isEmpty && text != original ? text : nil
     }
 
     private static func makeSegment(sung: [TimedLyricLine],
@@ -342,13 +374,19 @@ enum LyricCoverRenderer {
         // Before the first line, frame zero still shows that line
         // upcoming and dim rather than an empty card.
         if sung[startIndex].time > start { startIndex = 0 }
+        var endIndex = startIndex
+        while endIndex + 1 < sung.count,
+              sung[endIndex + 1].time < start + duration {
+            endIndex += 1
+        }
+        // The column shows neighbours too: carry three lines of
+        // context on each side of the segment's own lines.
+        let from = max(0, startIndex - 3)
+        let to = min(sung.count - 1, endIndex + 3)
         var lines: [(line: TimedLyricLine, next: TimedLyricLine?)] = []
-        for index in startIndex..<sung.count {
-            let line = sung[index]
-            if line.time >= start + duration, !lines.isEmpty { break }
+        for index in from...to {
             let next = index + 1 < sung.count ? sung[index + 1] : nil
-            lines.append((line, next))
-            if line.time >= start + duration { break }
+            lines.append((sung[index], next))
         }
         return Segment(start: start, duration: duration, lines: lines)
     }
@@ -363,94 +401,111 @@ enum LyricCoverRenderer {
             let origin: CGPoint
         }
         let line: TimedLyricLine
+        /// Glyph origins relative to the block's top-left, at base
+        /// (inactive) size; the frame scales the block up when the
+        /// line is current.
         let glyphs: [Glyph]
         let font: UIFont
-        let nextGlyphs: [Glyph]
-        let nextFont: UIFont
+        let translationGlyphs: [Glyph]
+        let translationFont: UIFont
+        /// Base-size block height including the gap under it.
+        let blockHeight: CGFloat
+    }
+
+    /// How much larger the current line stands than its neighbours.
+    private static let activeScale: CGFloat = 1.4
+
+    /// Typesets a plain text block (a translation) left-aligned:
+    /// shrink-to-fit whole, at most two rows preferred, never
+    /// ellipsised. Glyph origins are relative to the block top-left.
+    private static func layoutBlock(
+        _ text: String, startSize: CGFloat, minSize: CGFloat,
+        weight: UIFont.Weight, maxWidth: CGFloat, maxHeight: CGFloat
+    ) -> (glyphs: [LaidOutLine.Glyph], font: UIFont, height: CGFloat) {
+        let characters = Array(text).map {
+            LyricCoverTiming.CharacterTiming(text: String($0), start: 0, end: 0)
+        }
+        var fontSize = startSize
+        var font = UIFont.systemFont(ofSize: fontSize, weight: weight)
+        var rows = wrap(characters, font: font, maxWidth: maxWidth)
+        while fontSize > minSize,
+              rows.count > 2 || CGFloat(rows.count) * font.lineHeight * 1.15 > maxHeight {
+            fontSize -= 2
+            font = UIFont.systemFont(ofSize: fontSize, weight: weight)
+            rows = wrap(characters, font: font, maxWidth: maxWidth)
+        }
+        let rowHeight = font.lineHeight * 1.15
+        var glyphs: [LaidOutLine.Glyph] = []
+        for (rowIndex, row) in rows.enumerated() {
+            var x: CGFloat = 0
+            let y = CGFloat(rowIndex) * rowHeight
+            for item in row {
+                glyphs.append(.init(timing: item.timing,
+                                    origin: CGPoint(x: x, y: y)))
+                x += item.width
+            }
+        }
+        return (glyphs, font, CGFloat(rows.count) * rowHeight)
     }
 
     private static func layout(segment: Segment, size: CGSize) -> [LaidOutLine] {
-        // Safe area: 8% each side, current line in the middle band,
-        // next line below it — both measured to fit whole.
-        let maxWidth = size.width * 0.84
-        let centerY = size.height * 0.43
-        let baseSize: CGFloat = 58
+        // Left-aligned column like Apple Music's lyric page. Lines
+        // typeset once at inactive size inside a column narrow
+        // enough that scaling the current line up by `activeScale`
+        // still fits the safe width.
+        let maxWidth = size.width * 0.82 / activeScale
+        let baseSize: CGFloat = 42
 
         return segment.lines.map { entry in
             let characters = LyricCoverTiming.characters(
                 for: entry.line, next: entry.next)
-            // Largest size that wraps to at most two rows inside the
-            // band. Extremely long lines keep shrinking (and may
-            // take a third row) rather than losing characters.
             var chosen: (font: UIFont, rows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]])?
-            var fallback: (font: UIFont, rows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]])?
             var fontSize = baseSize
-            while fontSize >= 14 {
+            while fontSize >= 20 {
                 let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
                 let rows = wrap(characters, font: font, maxWidth: maxWidth)
-                let height = CGFloat(rows.count) * font.lineHeight * 1.18
-                if rows.count <= 2, height <= size.height * 0.34 {
+                if rows.count <= 3 {
                     chosen = (font, rows)
                     break
                 }
-                if height <= size.height * 0.46, fallback == nil {
-                    fallback = (font, rows)
-                }
                 fontSize -= 2
             }
-            let (font, rows) = chosen ?? fallback ?? {
-                let font = UIFont.systemFont(ofSize: 14, weight: .bold)
+            let (font, rows) = chosen ?? {
+                let font = UIFont.systemFont(ofSize: 20, weight: .bold)
                 return (font, wrap(characters, font: font, maxWidth: maxWidth))
             }()
             let rowHeight = font.lineHeight * 1.18
-            let blockHeight = CGFloat(rows.count) * rowHeight
             var glyphs: [LaidOutLine.Glyph] = []
             for (rowIndex, row) in rows.enumerated() {
-                let rowWidth = row.reduce(CGFloat(0)) { $0 + $1.width }
-                var x = (size.width - rowWidth) / 2
-                let y = centerY - blockHeight / 2 + CGFloat(rowIndex) * rowHeight
+                var x: CGFloat = 0
+                let y = CGFloat(rowIndex) * rowHeight
                 for item in row {
                     glyphs.append(.init(timing: item.timing,
                                         origin: CGPoint(x: x, y: y)))
                     x += item.width
                 }
             }
-            // Next line: same completeness rule, smaller, up to two
-            // rows, shrinking instead of ellipsising.
-            var nextGlyphs: [LaidOutLine.Glyph] = []
-            var nextFont = UIFont.systemFont(ofSize: 30, weight: .medium)
-            if let next = entry.next {
-                let nextCharacters = Array(next.text).map {
-                    LyricCoverTiming.CharacterTiming(
-                        text: String($0), start: next.time, end: next.time)
+            var height = CGFloat(rows.count) * rowHeight
+            var translationGlyphs: [LaidOutLine.Glyph] = []
+            var translationFont = UIFont.systemFont(ofSize: 26, weight: .semibold)
+            if let translation = visibleTranslation(
+                of: entry.line, showTranslation: segment.showTranslation) {
+                let block = layoutBlock(
+                    translation, startSize: 26, minSize: 15,
+                    weight: .semibold, maxWidth: maxWidth,
+                    maxHeight: size.height * 0.12)
+                translationFont = block.font
+                translationGlyphs = block.glyphs.map {
+                    .init(timing: $0.timing,
+                          origin: CGPoint(x: $0.origin.x,
+                                          y: height + 6 + $0.origin.y))
                 }
-                var nextSize: CGFloat = 30
-                var nextRows: [[(timing: LyricCoverTiming.CharacterTiming, width: CGFloat)]] = []
-                while true {
-                    nextFont = UIFont.systemFont(ofSize: nextSize, weight: .medium)
-                    nextRows = wrap(nextCharacters, font: nextFont, maxWidth: maxWidth)
-                    let height = CGFloat(nextRows.count) * nextFont.lineHeight * 1.15
-                    if (nextRows.count <= 2 && height <= size.height * 0.16)
-                        || nextSize <= 14 {
-                        break
-                    }
-                    nextSize -= 2
-                }
-                let nextRowHeight = nextFont.lineHeight * 1.15
-                for (rowIndex, row) in nextRows.enumerated() {
-                    let rowWidth = row.reduce(CGFloat(0)) { $0 + $1.width }
-                    var x = (size.width - rowWidth) / 2
-                    let y = centerY + blockHeight / 2 + 34
-                        + CGFloat(rowIndex) * nextRowHeight
-                    for item in row {
-                        nextGlyphs.append(.init(timing: item.timing,
-                                                origin: CGPoint(x: x, y: y)))
-                        x += item.width
-                    }
-                }
+                height += 6 + block.height
             }
             return LaidOutLine(line: entry.line, glyphs: glyphs, font: font,
-                               nextGlyphs: nextGlyphs, nextFont: nextFont)
+                               translationGlyphs: translationGlyphs,
+                               translationFont: translationFont,
+                               blockHeight: height + 34)
         }
     }
 
@@ -518,7 +573,8 @@ enum LyricCoverRenderer {
 
     // MARK: - Background
 
-    /// The blurred, darkened cover (or dark backdrop), rasterised once
+    /// The moderately blurred, darkened cover (or dark backdrop),
+    /// rasterised once
     /// per cut: re-running a full-frame Gaussian on every one of the
     /// 192 frames is what made earlier cover renders expensive.
     private static func backgroundImage(cover: UIImage?, size: CGSize) -> CGImage? {
@@ -548,9 +604,9 @@ enum LyricCoverRenderer {
             }
             // Dark scrim, heavier at the edges, so white lyric type
             // stays readable over a bright cover.
-            let scrim = [UIColor.black.withAlphaComponent(0.52).cgColor,
-                         UIColor.black.withAlphaComponent(0.30).cgColor,
-                         UIColor.black.withAlphaComponent(0.58).cgColor] as CFArray
+            let scrim = [UIColor.black.withAlphaComponent(0.30).cgColor,
+                         UIColor.black.withAlphaComponent(0.18).cgColor,
+                         UIColor.black.withAlphaComponent(0.34).cgColor] as CFArray
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: scrim, locations: [0, 0.5, 1]) {
@@ -576,11 +632,11 @@ enum LyricCoverRenderer {
                 y: (size.height - extent.height * scale) / 2))
         let filled = input.transformed(by: transform)
         let blurred = filled.clampedToExtent()
-            .applyingGaussianBlur(sigma: 36)
+            .applyingGaussianBlur(sigma: 22)
             .cropped(to: CGRect(origin: .zero, size: size))
             .applyingFilter("CIColorControls", parameters: [
-                kCIInputBrightnessKey: -0.10,
-                kCIInputSaturationKey: 1.12,
+                kCIInputBrightnessKey: -0.16,
+                kCIInputSaturationKey: 1.05,
             ])
         return ciContext.createCGImage(
             blurred, from: CGRect(origin: .zero, size: size))
@@ -604,7 +660,7 @@ enum LyricCoverRenderer {
     private enum RenderError: Error { case writerSetup }
 
     /// One segment at 24 fps, H.264 high profile at 3.5 Mbps on a
-    /// 720x720 canvas (8 s = 192 frames for a full segment).
+    /// 720x960 canvas (8 s = 192 frames for a full segment).
     /// Frames are drawn with CoreGraphics into the writer's pixel
     /// buffers; the token is checked every frame because this loop
     /// runs on a dispatch queue where `Task.isCancelled` is false.
@@ -736,50 +792,133 @@ enum LyricCoverRenderer {
         context.scaleBy(x: 1, y: -1)
         context.draw(background, in: CGRect(origin: .zero, size: size))
 
-        guard let current = laidOut.last(where: { $0.line.time <= time })
-                ?? laidOut.first else { return }
+        guard !laidOut.isEmpty else { return }
+        let activeIndex = laidOut.lastIndex { $0.line.time <= time } ?? 0
 
         UIGraphicsPushContext(context)
         defer { UIGraphicsPopContext() }
 
-        // Line entrance: the new line rises a few points and fades
-        // in over its first third of a second, mirroring the player
-        // view's line-change transition.
-        let lineAge = max(time - current.line.time, 0)
-        let entrance = min(lineAge / 0.3, 1)
-        let rise = CGFloat(1 - entrance) * 12
-        let entranceAlpha = 0.35 + 0.65 * entrance
-
-        for glyph in current.glyphs {
-            let emphasis = LyricCoverTiming.emphasis(for: glyph.timing, at: time)
-            // Warm tint at the singing frontier, plain white elsewhere.
-            let color = UIColor(
-                red: 1,
-                green: 1 - 0.08 * emphasis.glow,
-                blue: 1 - 0.25 * emphasis.glow,
-                alpha: emphasis.alpha * entranceAlpha)
-            if emphasis.glow > 0.25 {
-                context.setShadow(
-                    offset: .zero, blur: 18 * emphasis.glow,
-                    color: UIColor.white
-                        .withAlphaComponent(0.85 * emphasis.glow).cgColor)
-            } else {
-                context.setShadow(offset: .zero, blur: 0, color: nil)
+        // One arrangement of the column for a given current line:
+        // it stands scaled-up with its centre in the middle of the
+        // canvas, neighbours stack above and below at base size,
+        // dimmer with distance. A line change interpolates between
+        // the old and new arrangements over half a second, so the
+        // column scrolls up and the new line grows into place —
+        // baked into the segment frames on the song timeline.
+        struct Placement {
+            var top: CGFloat
+            var scale: CGFloat
+            var alpha: CGFloat
+        }
+        func arrangement(active: Int) -> [Int: Placement] {
+            var result: [Int: Placement] = [:]
+            let centerY = size.height * 0.50
+            let activeBlock = laidOut[active]
+            let activeHeight = activeBlock.blockHeight * activeScale
+            result[active] = Placement(top: centerY - activeHeight / 2,
+                                       scale: activeScale, alpha: 1)
+            var y = centerY - activeHeight / 2
+            for index in stride(from: active - 1, through: 0, by: -1) {
+                y -= laidOut[index].blockHeight
+                let distance = active - index
+                result[index] = Placement(
+                    top: y, scale: 1,
+                    alpha: distance == 1 ? 0.55 : distance == 2 ? 0.34 : 0.20)
             }
-            (glyph.timing.text as NSString).draw(
-                at: CGPoint(x: glyph.origin.x, y: glyph.origin.y + rise),
-                withAttributes: [.font: current.font, .foregroundColor: color])
+            y = centerY + activeHeight / 2
+            for index in (active + 1)..<laidOut.count {
+                let distance = index - active
+                result[index] = Placement(
+                    top: y, scale: 1,
+                    alpha: distance == 1 ? 0.55 : distance == 2 ? 0.34 : 0.20)
+                y += laidOut[index].blockHeight
+            }
+            return result
+        }
+        let target = arrangement(active: activeIndex)
+        var placements = target
+        let lineAge = time - laidOut[activeIndex].line.time
+        if activeIndex > 0, lineAge >= 0, lineAge < 0.5 {
+            let raw = lineAge / 0.5
+            let eased = raw * raw * (3 - 2 * raw)
+            let previous = arrangement(active: activeIndex - 1)
+            for (index, to) in target {
+                guard let from = previous[index] else { continue }
+                placements[index] = Placement(
+                    top: from.top + (to.top - from.top) * CGFloat(eased),
+                    scale: from.scale + (to.scale - from.scale) * CGFloat(eased),
+                    alpha: from.alpha + (to.alpha - from.alpha) * CGFloat(eased))
+            }
+        }
+
+        let leftX = size.width * 0.09
+        for (index, block) in laidOut.enumerated() {
+            guard let placement = placements[index],
+                  abs(index - activeIndex) <= 3 else { continue }
+            let isActive = index == activeIndex
+            let font = UIFont.systemFont(
+                ofSize: block.font.pointSize * placement.scale, weight: .bold)
+            let translationFont = UIFont.systemFont(
+                ofSize: block.translationFont.pointSize * placement.scale,
+                weight: .semibold)
+            for glyph in block.glyphs {
+                let point = CGPoint(
+                    x: leftX + glyph.origin.x * placement.scale,
+                    y: placement.top + glyph.origin.y * placement.scale)
+                let color: UIColor
+                if isActive {
+                    let emphasis = LyricCoverTiming.emphasis(
+                        for: glyph.timing, at: time)
+                    color = UIColor(
+                        red: 1,
+                        green: 1 - 0.08 * emphasis.glow,
+                        blue: 1 - 0.25 * emphasis.glow,
+                        alpha: emphasis.alpha * placement.alpha)
+                    if emphasis.glow > 0.25 {
+                        context.setShadow(
+                            offset: .zero, blur: 18 * emphasis.glow,
+                            color: UIColor.white
+                                .withAlphaComponent(0.85 * emphasis.glow).cgColor)
+                    } else {
+                        context.setShadow(
+                            offset: CGSize(width: 0, height: 2), blur: 8,
+                            color: UIColor.black.withAlphaComponent(0.65).cgColor)
+                    }
+                } else {
+                    color = UIColor.white.withAlphaComponent(placement.alpha)
+                    context.setShadow(
+                        offset: CGSize(width: 0, height: 1), blur: 5,
+                        color: UIColor.black.withAlphaComponent(0.55).cgColor)
+                }
+                (glyph.timing.text as NSString).draw(
+                    at: point,
+                    withAttributes: [
+                        .font: font,
+                        .foregroundColor: color,
+                        .strokeColor: UIColor.black
+                            .withAlphaComponent(0.4 * placement.alpha),
+                        .strokeWidth: -2.2,
+                    ])
+            }
+            context.setShadow(
+                offset: CGSize(width: 0, height: 1), blur: 5,
+                color: UIColor.black.withAlphaComponent(0.55).cgColor)
+            for glyph in block.translationGlyphs {
+                (glyph.timing.text as NSString).draw(
+                    at: CGPoint(
+                        x: leftX + glyph.origin.x * placement.scale,
+                        y: placement.top + glyph.origin.y * placement.scale),
+                    withAttributes: [
+                        .font: translationFont,
+                        .foregroundColor: UIColor.white
+                            .withAlphaComponent(0.82 * placement.alpha),
+                        .strokeColor: UIColor.black
+                            .withAlphaComponent(0.35 * placement.alpha),
+                        .strokeWidth: -1.8,
+                    ])
+            }
         }
         context.setShadow(offset: .zero, blur: 0, color: nil)
-
-        for glyph in current.nextGlyphs {
-            (glyph.timing.text as NSString).draw(
-                at: glyph.origin,
-                withAttributes: [
-                    .font: current.nextFont,
-                    .foregroundColor: UIColor.white.withAlphaComponent(0.5),
-                ])
-        }
 
     }
 }

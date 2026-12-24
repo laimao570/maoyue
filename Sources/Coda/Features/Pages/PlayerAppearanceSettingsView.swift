@@ -50,9 +50,9 @@ struct PlayerAppearanceSettingsView: View {
             Section {
                 Toggle(String(localized: "第一层 · 官方动态封面"),
                        isOn: $settings.motionCoverEnabled)
-                Toggle(String(localized: "第二层 · 官方 MV 完整播放"),
+                Toggle(String(localized: "播放页 · 官方 MV 完整播放"),
                        isOn: $settings.mvCoverEnabled)
-                Toggle(String(localized: "第三层 · 动态歌词封面"),
+                Toggle(String(localized: "第二层 · 封面歌词"),
                        isOn: $settings.lyricCoverEnabled)
                 LabeledContent {
                     Text(diagnostic.isEmpty ? "暂无记录" : diagnostic)
@@ -61,13 +61,13 @@ struct PlayerAppearanceSettingsView: View {
                 } label: {
                     Label("最近查找结果", systemImage: "magnifyingglass")
                 }
-                DisclosureGroup("三层说明", isExpanded: $showsCoverNotes) {
+                DisclosureGroup("封面说明", isExpanded: $showsCoverNotes) {
                     Text(coverNotes).font(.caption).foregroundStyle(.secondary)
                 }
             } header: {
-                Label("动态封面三层", systemImage: "photo.on.rectangle.angled")
+                Label("动态封面", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("就这三层，没有其他动态封面层。官方迟到会替换已显示的 MV/歌词封面。")
+                Text("锁屏就两层：官方动态，没有官方动态就原封面加歌词。官方迟到会替换已显示的封面歌词。MV 只在播放页。")
             }
 
             #if os(iOS)
@@ -77,7 +77,7 @@ struct PlayerAppearanceSettingsView: View {
             } header: {
                 Label("锁屏系统卡", systemImage: "lock.rectangle")
             } footer: {
-                Text("锁屏是系统播放卡片加方形动态封面。开启后播放时歌手行逐句显示当前歌词，歌名行不变；没歌词或暂停时恢复显示歌手。")
+                Text("锁屏是系统播放卡片，点按封面展开全屏动态封面。开启后播放时歌手行逐句显示当前歌词，歌名行不变；没歌词或暂停时恢复显示歌手。")
             }
             #endif
 
@@ -130,7 +130,7 @@ struct PlayerAppearanceSettingsView: View {
     }
 
     private var coverNotes: String {
-        String(localized: "优先级：第一官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；第二官方 MV 完整播放（播放页静音完整播放、点按全屏可开声，锁屏只能用 MV 高光段）；第三动态歌词封面（长句自动缩放换行完整显示，逐字跟播放进度，锁屏按进度方形分段渲染，系统节流时更新可能迟到）。锁屏只挂方形动态封面在系统卡里。")
+        String(localized: "锁屏优先级：第一官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就第二层封面歌词（原封面虚化暗化铺开，歌词列浮在封面上：当前句大字高亮逐字跟播放进度，前后句小字变暗，句切换整列平滑上滚；开启歌词翻译时每句译文小字跟在原文下方。长句自动缩放换行完整显示，锁屏按进度竖版分段渲染，系统节流时更新可能迟到；没歌词就只显示纯封面）。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不再挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸。")
     }
 
     private var backgroundFooter: String {

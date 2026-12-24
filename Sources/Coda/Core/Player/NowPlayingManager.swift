@@ -1,5 +1,9 @@
 import AVFoundation
 import Combine
+#if os(iOS)
+import CoreImage
+import UIKit
+#endif
 import Foundation
 import MediaPlayer
 
@@ -157,8 +161,8 @@ final class NowPlayingManager {
         // immediately instead of waiting for the next track.
         let settings = SettingsManager.shared
         Publishers.Merge3(settings.$motionCoverEnabled.dropFirst(),
-                          settings.$mvCoverEnabled.dropFirst(),
-                          settings.$lyricCoverEnabled.dropFirst())
+                          settings.$lyricCoverEnabled.dropFirst(),
+                          settings.$showLyricsTranslation.dropFirst())
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
             .store(in: &playbackStateCancellables)
@@ -267,9 +271,10 @@ final class NowPlayingManager {
         artworkTask = Task { [weak self] in
             guard let self else { return }
             // 512px square static art for the system card. Larger
-            // art (1024px) is what engaged the system's fullscreen
-            // lock-screen presentation, which is not wanted: the
-            // lock screen stays a normal card with square cover.
+            // art (1024px) is what engaged the system's automatic
+            // fullscreen lock-screen presentation; keeping the
+            // static image small leaves expansion to a tap on the
+            // cover (final presentation is iOS's call).
             var url = track.album.picUrl?.resizedImageURL(512)
             if url == nil {
                 // No cover URL on the track: search one, like the player.
@@ -351,11 +356,13 @@ final class NowPlayingManager {
         }
     }
 
-    /// Lock-screen dynamic cover (iOS 26+): a square animated video
-    /// on the 1x1 key inside the normal system card — never the
-    /// tall key, never fullscreen. Only three layers exist:
-    /// 1. official motion (Apple -> NetEase -> QQ), 2. official MV
-    /// highlight on the lock screen, 3. animated lyric cover.
+    /// Lock-screen dynamic cover (iOS 26+): animated video on
+    /// the tall 3:4 key (the only key the iPhone lock screen
+    /// honours; tap the cover to expand), plus the square 1x1
+    /// key where the platform supports it. Only two lock layers:
+    /// 1. official motion (Apple -> NetEase -> QQ), 2. the original
+    /// cover blurred/darkened with lyrics overlaid in the middle. The official
+    /// MV layer is player-page only now, never on the lock screen.
     ///
     /// Two phases, shared with the player page through CoverWorkGate:
     /// 1. Cache phase (instant, no settle wait): the best cached
@@ -386,12 +393,10 @@ final class NowPlayingManager {
             if let url = MotionCoverStore.shared.cached(for: track) { await mount(url, "motion"); return }
             if let url = OfficialDynamicCoverStore.shared.cached(for: track) { await mount(url, "official"); return }
         }
-        // Cached MV/lyric mounts instantly, then the official layer
-        // still gets its chance below and upgrades in place.
+        // A cached cover-lyric segment mounts instantly, then the
+        // official layer still gets its chance below and upgrades
+        // in place.
         var mountedLowerLayer = false
-        if settings.mvCoverEnabled, let url = FullMVStore.shared.cachedHighlight(for: track) {
-            await mount(url, "mv"); mountedLowerLayer = true
-        }
         if settings.lyricCoverEnabled, let lyrics = PlayerService.shared.lyrics,
            PlayerService.shared.currentTrack?.id == track.id {
             // A cached segment for the upcoming boundary can mount
@@ -402,7 +407,8 @@ final class NowPlayingManager {
             if boundary - position < 3 { boundary += length }
             if LyricCoverRenderer.cachedSegment(
                 for: track, lyrics: lyrics.synchronizedLines,
-                start: boundary, duration: length) != nil {
+                start: boundary, duration: length,
+                showTranslation: settings.showLyricsTranslation) != nil {
                 startLyricSegments(track: track, cover: cover,
                                    generation: generation, token: token)
                 mountedLowerLayer = true
@@ -424,19 +430,7 @@ final class NowPlayingManager {
         }
 
         if mountedLowerLayer { return }
-        // 2. Official MV: complete file in the player; the lock
-        // screen can only take a local animated artwork file, so it
-        // mounts the highlight segment (never pretend it is complete).
-        if settings.mvCoverEnabled {
-            _ = await withTimeout(60, { await FullMVStore.shared.fullVideo(for: track, token: token) })
-            guard current() else { return }
-            if let url = await withTimeout(45, { await FullMVStore.shared.highlightVideo(for: track, token: token) }) {
-                guard current() else { return }; await mount(url, "mv"); return
-            }
-            guard current() else { return }
-        }
-
-        // 3. Animated lyric cover: segments rendered aligned to
+        // 2. Cover + lyrics: segments rendered aligned to
         // the playback timeline and mounted at their boundaries
         // (the system loops animated artwork on its own clock, so
         // a fixed loop would drift off the song).
@@ -545,7 +539,8 @@ final class NowPlayingManager {
             token.onCancel { segmentToken.cancel() }
             let url = await LyricCoverRenderer.renderSegment(
                 for: track, cover: cover, lyrics: lyrics.synchronizedLines,
-                token: segmentToken, start: start, duration: duration)
+                token: segmentToken, start: start, duration: duration,
+                showTranslation: SettingsManager.shared.showLyricsTranslation)
             guard current(), !segmentToken.isCancelled else { return }
             guard let url else {
                 // Render failed/cancelled: brief backoff, retry from
@@ -592,7 +587,7 @@ final class NowPlayingManager {
                 continue
             }
             await setAnimatedArtwork(
-                square: url,
+                video: url,
                 source: "lyric-\(Int((start * 1000).rounded()))",
                 key: MotionCoverStore.artworkKey(track), cover: cover,
                 generation: generation)
@@ -629,70 +624,96 @@ final class NowPlayingManager {
         }
     }
 
-    /// Mounts one video as square animated artwork on the 1x1 key
-    /// only. The tall key is never used: it is what turned the lock
-    /// screen into a fullscreen cover page. A tall official/MV
-    /// video is centre-cropped to a cached square file first; the
-    /// player page keeps using the original tall video untouched.
+    /// Mounts one video as animated artwork on every key the
+    /// platform supports. The iPhone lock screen only honours the
+    /// tall 3:4 key (MPNowPlayingInfoProperty3x4AnimatedArtwork);
+    /// the square 1x1 key is ignored there, which is why mounting
+    /// square-only in 1.1.5 killed the lock-screen dynamic cover
+    /// entirely. So the tall key is always mounted when supported,
+    /// and the square key too when the platform lists it (the
+    /// system picks the variant it wants). Tap-to-expand is the
+    /// system's presentation; the static artwork stays a small
+    /// 512px image so nothing here asks for auto-fullscreen.
+    ///
+    /// Asset aspect must match its key or the system ignores it:
+    /// a native 3:4 video mounts as-is, anything else (square
+    /// NetEase covers, wide MV highlights) is converted once to a
+    /// cached 720x960 file — complete frame centred over a blurred
+    /// fill of itself, never cropped, never stretched. Same for
+    /// the square variant at 720x720.
     private func setAnimatedArtwork(video: URL, source: String, key: String, cover: UIImage, generation: Int) async {
-        let ratio = await Self.aspectRatio(of: video)
-        if ratio >= 0.9 && ratio <= 1.1 {
-            await setAnimatedArtwork(square: video, source: source, key: key, cover: cover, generation: generation)
-        } else if let square = await Self.squareVersion(of: video) {
-            await setAnimatedArtwork(square: square, source: source, key: key, cover: cover, generation: generation)
-        }
-        // Crop failed: leave the static square cover rather than
-        // mounting a tall video that would go fullscreen.
-    }
-
-    private func setAnimatedArtwork(square: URL, source: String,
-                                    key: String, cover: UIImage, generation: Int) async {
         guard #available(iOS 26, *) else { return }
         func stillCurrent() -> Bool {
             generation == dynamicArtworkGeneration && key == currentKey
                 && !Task.isCancelled
         }
         guard stillCurrent() else { return }
-        let artworkKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
-        guard MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(artworkKey)
+        let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
+        let squareKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
+        guard supported.contains(tallKey) || supported.contains(squareKey)
         else { return }
-        let artworkID = "\(key)-\(source)-\(square.lastPathComponent)"
-        // Already mounted exactly this: no preview extraction, no
-        // now-playing rewrite, no system artwork re-read.
-        if mountedArtworkIDs[artworkKey] == artworkID { return }
-        let preview = await Self.previewImage(for: square, fallback: cover)
+        let ratio = await Self.aspectRatio(of: video)
+        var variants: [(key: String, url: URL, size: CGSize)] = []
+        if supported.contains(tallKey) {
+            let size = CGSize(width: 720, height: 960)
+            if abs(ratio - 0.75) <= 0.06 {
+                variants.append((tallKey, video, size))
+            } else if let tall = await Self.convertedVersion(of: video, targetSize: size) {
+                variants.append((tallKey, tall, size))
+            }
+        }
         guard stillCurrent() else { return }
-        info[artworkKey] = MPMediaItemAnimatedArtwork(
-            artworkID: artworkID,
-            previewImageRequestHandler: { _ in preview },
-            videoAssetFileURLRequestHandler: { _ in square }
-        )
-        mountedArtworkIDs[artworkKey] = artworkID
-        publishInfo()
+        if supported.contains(squareKey) {
+            let size = CGSize(width: 720, height: 720)
+            if abs(ratio - 1) <= 0.06 {
+                variants.append((squareKey, video, size))
+            } else if let square = await Self.convertedVersion(of: video, targetSize: size) {
+                variants.append((squareKey, square, size))
+            }
+        }
+        guard stillCurrent(), !variants.isEmpty else { return }
+        var changed = false
+        for variant in variants {
+            let artworkID = "\(key)-\(source)-\(variant.url.lastPathComponent)"
+            // Already mounted exactly this: no preview extraction,
+            // no now-playing rewrite, no system artwork re-read.
+            if mountedArtworkIDs[variant.key] == artworkID { continue }
+            let preview = await Self.previewImage(
+                for: variant.url, fallback: cover, targetSize: variant.size)
+            guard stillCurrent() else { return }
+            let url = variant.url
+            info[variant.key] = MPMediaItemAnimatedArtwork(
+                artworkID: artworkID,
+                previewImageRequestHandler: { _ in preview },
+                videoAssetFileURLRequestHandler: { _ in url }
+            )
+            mountedArtworkIDs[variant.key] = artworkID
+            changed = true
+        }
+        if changed { publishInfo() }
     }
 
-    /// Centre-cropped square copy of a tall/wide video, cached by
-    /// file identity so each official cover is cropped once.
-    private static func squareVersion(of url: URL) async -> URL? {
+    /// Cached copy of `url` reframed to `targetSize`: the complete
+    /// frame scaled to fit and centred over a blurred, darkened
+    /// fill of itself. No content cropped, nothing stretched.
+    /// Cached by file identity + target size so each cover is
+    /// converted once; the v2 cache names keep 1.1.5's centre-crop
+    /// square files from ever being reused here.
+    private static func convertedVersion(of url: URL, targetSize: CGSize) async -> URL? {
         let identity = fileIdentity(url)
+            + "|\(Int(targetSize.width))x\(Int(targetSize.height))"
         var hash: UInt64 = 1469598103934665603
         for byte in identity.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("square-artwork", isDirectory: true)
-        let output = directory.appendingPathComponent("square-\(String(hash, radix: 16)).mp4")
+            .appendingPathComponent("artwork-v2", isDirectory: true)
+        let output = directory.appendingPathComponent(
+            "artwork-v2-\(Int(targetSize.width))x\(Int(targetSize.height))-\(String(hash, radix: 16)).mp4")
         if FileManager.default.fileExists(atPath: output.path) { return output }
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let naturalSize = try? await track.load(.naturalSize),
-              let preferred = try? await track.load(.preferredTransform),
               let duration = try? await asset.load(.duration),
               duration.seconds > 0 else { return nil }
-        let displayRect = CGRect(origin: .zero, size: naturalSize).applying(preferred)
-        let displayWidth = abs(displayRect.width)
-        let displayHeight = abs(displayRect.height)
-        guard displayWidth > 0, displayHeight > 0 else { return nil }
-        let side = min(720, min(displayWidth, displayHeight))
-        let scale = side / min(displayWidth, displayHeight)
         let composition = AVMutableComposition()
         guard let compositionTrack = composition.addMutableTrack(
             withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -701,24 +722,46 @@ final class NowPlayingManager {
             try compositionTrack.insertTimeRange(
                 CMTimeRange(start: .zero, duration: duration), of: track, at: .zero)
         } catch { return nil }
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
-        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionTrack)
-        // Display space first (preferred transform), then scale to
-        // fill the square and centre: the overflow is cropped.
-        let transform = preferred
-            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-            .concatenating(CGAffineTransform(
-                translationX: (side - displayWidth * scale) / 2
-                    - displayRect.origin.x * scale,
-                y: (side - displayHeight * scale) / 2
-                    - displayRect.origin.y * scale))
-        layer.setTransform(transform, at: .zero)
-        instruction.layerInstructions = [layer]
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = CGSize(width: side, height: side)
+        let videoComposition = AVMutableVideoComposition(asset: composition) { request in
+            let source = request.sourceImage
+            let extent = source.extent
+            guard extent.width > 0, extent.height > 0,
+                  extent.width.isFinite, extent.height.isFinite else {
+                request.finish(with: source.cropped(
+                    to: CGRect(origin: .zero, size: targetSize)), context: nil)
+                return
+            }
+            // Normalise to origin zero, then: blurred fill behind
+            // (scale to cover), complete frame in front (scale to
+            // fit, centred).
+            let frame = source.transformed(by: CGAffineTransform(
+                translationX: -extent.origin.x, y: -extent.origin.y))
+            let fillScale = max(targetSize.width / extent.width,
+                                targetSize.height / extent.height)
+            let background = frame
+                .transformed(by: CGAffineTransform(scaleX: fillScale, y: fillScale)
+                    .concatenating(CGAffineTransform(
+                        translationX: (targetSize.width - extent.width * fillScale) / 2,
+                        y: (targetSize.height - extent.height * fillScale) / 2)))
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: 36)
+                .applyingFilter("CIColorControls", parameters: [
+                    kCIInputBrightnessKey: -0.12,
+                    kCIInputSaturationKey: 1.1,
+                ])
+                .cropped(to: CGRect(origin: .zero, size: targetSize))
+            let fitScale = min(targetSize.width / extent.width,
+                               targetSize.height / extent.height)
+            let foreground = frame.transformed(
+                by: CGAffineTransform(scaleX: fitScale, y: fitScale)
+                    .concatenating(CGAffineTransform(
+                        translationX: (targetSize.width - extent.width * fitScale) / 2,
+                        y: (targetSize.height - extent.height * fitScale) / 2)))
+            request.finish(with: foreground.composited(over: background)
+                .cropped(to: CGRect(origin: .zero, size: targetSize)), context: nil)
+        }
+        videoComposition.renderSize = targetSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
-        videoComposition.instructions = [instruction]
         guard let exporter = AVAssetExportSession(
             asset: composition, presetName: AVAssetExportPresetHighestQuality)
         else { return nil }
@@ -774,21 +817,35 @@ final class NowPlayingManager {
     /// The preview must match the video's first frame, or the system can
     /// reject the animated artwork: extract frame zero from the file
     /// itself instead of handing over the square cover.
-    private static func previewImage(for url: URL, fallback: UIImage) async -> UIImage {
+    private static func previewImage(for url: URL, fallback: UIImage,
+                                     targetSize: CGSize = CGSize(width: 720, height: 960)) async -> UIImage {
         let identity = fileIdentity(url)
         if let cached = previewCache[identity] { return cached }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         // Bounded decode: the preview never needs more than the
         // 720-wide video frame itself.
-        generator.maximumSize = CGSize(width: 720, height: 720)
+        generator.maximumSize = CGSize(width: 720, height: 960)
         if let cgImage = try? await generator.image(at: .zero).image {
             let preview = UIImage(cgImage: cgImage)
             if previewCache.count > 24 { previewCache.removeAll() }
             previewCache[identity] = preview
             return preview
         }
-        return boundedArtwork(fallback, maxSide: 720)
+        // Fallback must still match the key's aspect or the
+        // system can reject the artwork: cover-fill the static
+        // cover into the target canvas.
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            let scale = max(targetSize.width / max(fallback.size.width, 1),
+                            targetSize.height / max(fallback.size.height, 1))
+            let size = CGSize(width: fallback.size.width * scale,
+                              height: fallback.size.height * scale)
+            fallback.draw(in: CGRect(
+                x: (targetSize.width - size.width) / 2,
+                y: (targetSize.height - size.height) / 2,
+                width: size.width, height: size.height))
+        }
     }
     #endif
 

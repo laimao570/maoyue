@@ -350,6 +350,7 @@ struct IMusicPlayerPage: View {
     @State private var trackSwipeDirection: Int?
     @State private var portraitArtworkRect: CGRect = .zero
     @State private var lyricsControlsVisible = true
+    @State private var showTranslationPanel = false
     @State private var lyricsControlsTask: Task<Void, Never>?
     /// A Menu opened from the player page (quality picker, "…" menu) is
     /// currently up. While true, the lyrics-page bottom controls must not
@@ -885,20 +886,90 @@ struct IMusicPlayerPage: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if hasLyricTranslation, lyricsControlsVisible {
-                    HStack {
-                        Button { settings.showLyricsTranslation.toggle() } label: {
-                            Image(systemName: "character.bubble.fill")
-                                .font(.system(size: 20, weight: .medium))
-                                .frame(width: 44, height: 44)
-                                .background(.white.opacity(0.2), in: Circle())
+                // Translation entry stays resident at the lyrics
+                // page's bottom-left like Apple Music: it used to
+                // appear only when the song already had translation
+                // data AND the auto-hiding controls were up, so it
+                // was effectively invisible. No data greys it out
+                // and the panel says so instead of hiding the entry.
+                Group {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if showTranslationPanel {
+                            // Apple Music-style quick panel, in place:
+                            // tap the row to toggle, no sheet.
+                            Button {
+                                if hasLyricTranslation {
+                                    settings.showLyricsTranslation.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("显示翻译")
+                                            .font(.system(size: 16, weight: .semibold))
+                                        if !hasLyricTranslation {
+                                            Text("这首歌暂无翻译数据")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.white.opacity(0.6))
+                                        }
+                                    }
+                                    Spacer(minLength: 24)
+                                    if hasLyricTranslation,
+                                       settings.showLyricsTranslation {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 15, weight: .bold))
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .frame(height: hasLyricTranslation ? 48 : 60)
+                                .background(.black.opacity(0.55),
+                                            in: RoundedRectangle(cornerRadius: 14,
+                                                                 style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14,
+                                                     style: .continuous)
+                                        .strokeBorder(.white.opacity(0.25),
+                                                      lineWidth: 0.75)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("显示翻译")
+                            .accessibilityValue(!hasLyricTranslation
+                                                ? "这首歌暂无翻译数据"
+                                                : settings.showLyricsTranslation
+                                                ? "已开启" : "已关闭")
+                            .transition(.opacity.combined(
+                                with: .offset(y: 8)))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(settings.showLyricsTranslation ? "隐藏歌词翻译" : "显示歌词翻译")
-                        Spacer()
+                        HStack {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    showTranslationPanel.toggle()
+                                }
+                            } label: {
+                                Image(systemName: "character.bubble.fill")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .frame(width: 44, height: 44)
+                                    .background(
+                                        .white.opacity(
+                                            !hasLyricTranslation ? 0.12
+                                            : settings.showLyricsTranslation
+                                                ? 0.38 : 0.2),
+                                        in: Circle())
+                                    .opacity(hasLyricTranslation ? 1 : 0.55)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("歌词翻译选项")
+                            .accessibilityValue(!hasLyricTranslation
+                                                ? "这首歌暂无翻译数据"
+                                                : settings.showLyricsTranslation
+                                                ? "翻译已显示" : "翻译已隐藏")
+                            Spacer()
+                        }
                     }
                     .foregroundStyle(.white)
                     .padding(.bottom, 8)
+                    .animation(.easeOut(duration: 0.2),
+                               value: showTranslationPanel)
                 }
             }
             .padding(.horizontal, 32)

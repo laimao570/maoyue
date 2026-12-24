@@ -1,6 +1,6 @@
 # 猫乐 项目说明
 
-猫乐 是基于 Heartbeat 二次开发的原生 SwiftUI 音乐客户端（macOS 15+ / iOS、iPadOS 16+），保留 Heartbeat 全部功能（网易云音乐、QQ 音乐、酷狗音乐、汽水音乐、波点音乐五平台聚合、同步歌词、流光背景等），新增真动态封面、锁屏动态封面（iOS 26+）、MV 高光循环与空间场景兜底（优先级：真动态 > 空间场景 > MV 循环 > 静态）。许可证 AGPL-3.0-or-later，上游与第三方致谢见 README，LICENSE / COPYING / ThirdPartyNotices 不得删除。
+猫乐 是基于 Heartbeat 二次开发的原生 SwiftUI 音乐客户端（macOS 15+ / iOS、iPadOS 16+），保留 Heartbeat 全部功能（网易云音乐、QQ 音乐、酷狗音乐、汽水音乐、波点音乐五平台聚合、同步歌词、流光背景等），新增官方动态封面、锁屏动态封面（iOS 26+）、官方 MV 完整播放与封面歌词（锁屏就两层：第一官方动态 Apple→网易云→QQ，第二原封面虚化暗化铺开加 Apple Music 式歌词列浮层（当前句大字高亮、前后句小字变暗、整列上滚，译文小字跟在原文下方，翻译开关控制）；官方 MV 完整播放只在播放页，锁屏不挂 MV）。许可证 AGPL-3.0-or-later，上游与第三方致谢见 README，LICENSE / COPYING / ThirdPartyNotices 不得删除。
 
 ## 身份（唯一来源：Config/AppIdentity.xcconfig）
 
