@@ -64,8 +64,17 @@ jobs:
         # regenerated after the target was added). Always regenerate so
         # every target in project.yml is actually built and embedded.
         run: |
-          brew install xcodegen
-          cd ios && xcodegen generate
+          # No Homebrew bottle on the Intel runner: `brew install xcodegen`
+          # compiles from source and starves the runner. Use the official
+          # universal binary release instead.
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b *$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dist"
+          XCODEGEN="$(find "$RUNNER_TEMP/xcodegen-dist" -type f -name xcodegen | head -n 1)"
+          test -n "$XCODEGEN"
+          chmod +x "$XCODEGEN"
+          "$XCODEGEN" --version
+          cd ios && "$XCODEGEN" generate
           grep -q MaoyueWidgets Heartbeat.xcodeproj/project.pbxproj || {
             echo "MaoyueWidgets target missing after xcodegen" >&2; exit 1; }
 
