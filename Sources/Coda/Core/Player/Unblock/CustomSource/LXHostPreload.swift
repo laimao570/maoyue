@@ -145,13 +145,32 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
     if (response.bodyBase64 != null) {
       response.body = b64Decode(response.bodyBase64)
       delete response.bodyBase64
+    } else if (typeof response.body === 'string') {
+      // The host already parses plain JSON objects/arrays; a body
+      // that still arrives as a string may be BOM-prefixed or
+      // double-encoded JSON text. Try to parse it (twice at most,
+      // for the double-encoded shape) and only accept an object or
+      // array result, so plain-text bodies (lyrics, numbers) stay
+      // exactly the string the server sent.
+      let body = response.body
+      for (let attempt = 0; attempt < 2 && typeof body === 'string'; attempt++) {
+        const trimmed = body.trim()
+        if (!trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('"')) break
+        try { body = JSON.parse(trimmed) } catch { break }
+      }
+      if (body !== null && typeof body === 'object') response.body = body
     }
     callback(null, response, response.body)
   }
 
   // Events.
   const EVENT_NAMES = { request: 'request', inited: 'inited', updateAlert: 'updateAlert' }
-  const PLATFORMS = ['kw', 'kg', 'tx', 'wy', 'mg']
+  // qs is Qishui; some scripts declare it under the qsvip alias,
+  // which is normalised to qs for the host (the handler still sees
+  // the name the script itself declared, see declaredSourceNames).
+  const PLATFORMS = ['kw', 'kg', 'tx', 'wy', 'mg', 'qs']
+  const PLATFORM_ALIASES = { qsvip: 'qs' }
+  const declaredSourceNames = {}
   let requestHandler = null
   let isInited = false
   let isAlerted = false
@@ -160,25 +179,71 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
     const sources = {}
     const declared = (info && info.sources) || {}
     for (const platform of PLATFORMS) {
-      const source = declared[platform]
-      if (!source || source.type !== 'music') continue
+      const alias = Object.keys(PLATFORM_ALIASES).find(name => PLATFORM_ALIASES[name] === platform)
+      const own = declared[platform]
+      const aliased = alias ? declared[alias] : null
+      const usable = (source) => source && source.type === 'music'
+      if (!usable(own) && !usable(aliased)) continue
+      const strings = (value) => Array.isArray(value) ? value.filter(item => typeof item === 'string') : []
+      const merged = (key) => [...new Set([
+        ...(usable(own) ? strings(own[key]) : []),
+        ...(usable(aliased) ? strings(aliased[key]) : []),
+      ])]
       sources[platform] = {
-        name: typeof source.name === 'string' ? source.name : '',
-        actions: Array.isArray(source.actions) ? source.actions.filter(a => typeof a === 'string') : [],
-        qualitys: Array.isArray(source.qualitys) ? source.qualitys.filter(q => typeof q === 'string') : [],
+        name: typeof (own && own.name) === 'string' && own.name ? own.name
+          : typeof (aliased && aliased.name) === 'string' ? aliased.name : '',
+        actions: merged('actions'),
+        qualitys: merged('qualitys'),
       }
+      // A script that only declared the alias switches on that name
+      // in its handler, so calls for the canonical platform are
+      // delivered under the declared name.
+      if (!usable(own) && usable(aliased)) declaredSourceNames[platform] = alias
     }
     send('inited', { sources })
+  }
+
+  // Scripts in the wild return more than a bare URL string: an
+  // object carrying url / playUrl / music_url, optionally wrapped
+  // in data (which may itself be the string or another object).
+  // Encryption markers (ekey for QQ, spade_a for Qishui) ride along
+  // untouched: the host passes the marker through and decides, it
+  // never treats an encrypted address as a plain stream.
+  const extractMusicURL = (result, depth = 0) => {
+    if (typeof result === 'string') return { url: result }
+    if (!result || typeof result !== 'object' || depth > 3) return null
+    const markers = {}
+    for (const key of ['ekey', 'spade_a', 'spadeA']) {
+      const value = result[key]
+      if (typeof value === 'string' && value) {
+        markers[key === 'spadeA' ? 'spade_a' : key] = value.slice(0, 32768)
+      }
+    }
+    for (const key of ['url', 'playUrl', 'music_url']) {
+      if (typeof result[key] === 'string' && result[key]) {
+        const nested = extractMusicURL(result.data, depth + 1)
+        return { ...(nested || {}), ...markers, url: result[key] }
+      }
+    }
+    const nested = extractMusicURL(result.data, depth + 1)
+    if (nested) return { ...markers, ...nested }
+    // Markers without an address (e.g. { url, data: { ekey } }):
+    // keep them so the caller above can attach them to its URL.
+    return Object.keys(markers).length ? markers : null
   }
 
   const handleCall = ({ id, source, action, info }) => {
     const fail = (err) => send('reply', { id, ok: false, error: String((err && err.message) || err || 'failed').slice(0, 300) })
     if (!requestHandler) return fail('The script did not register a request handler')
     try {
-      Promise.resolve(requestHandler.call(globalThis.lx, { source, action, info })).then(result => {
+      const declaredSource = declaredSourceNames[source] || source
+      Promise.resolve(requestHandler.call(globalThis.lx, { source: declaredSource, action, info })).then(result => {
         if (action !== 'musicUrl') throw new Error('Unsupported action')
-        if (typeof result !== 'string' || result.length > 4096 || !/^https?:/i.test(result)) throw new Error('Invalid music URL')
-        send('reply', { id, ok: true, url: result })
+        const extracted = extractMusicURL(result)
+        if (!extracted || typeof extracted.url !== 'string' || extracted.url.length > 4096 || !/^https?:/i.test(extracted.url)) {
+          throw new Error('Invalid music URL')
+        }
+        send('reply', { id, ok: true, ...extracted })
       }).catch(fail)
     } catch (err) {
       fail(err)

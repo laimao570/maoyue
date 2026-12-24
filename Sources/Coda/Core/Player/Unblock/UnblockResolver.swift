@@ -1,17 +1,22 @@
 import Foundation
 import os.log
 
-/// Finds a full-length stream for a track its own platform will not play:
-/// the user's imported sources first, then the other platforms
-/// (signed-in ones first), with
-/// Qishui last. Lookups run in parallel, but the earliest source in that
-/// order that succeeds always wins, so the result does not depend on timing.
+/// Finds a full-length stream for a track its own platform will not
+/// play, by racing every usable source at once instead of walking a
+/// serial chain: the user's imported scripts, the other platforms
+/// (signed-in first, Qishui staggered because it downloads the whole
+/// file), all launched in preference order with a short stagger.
+/// Ordering only decides who starts first and who wins ties — nobody
+/// is truncated away. A stream that meets the requested tier stops
+/// the race immediately; a below-tier stream starts a catch-up
+/// window (2.5 s, 6.5 s for lossless requests) during which a
+/// better tier can still arrive, then the best stream in hand wins.
+///
+/// The racing shape (staggered starts, quality-target stop, catch-up
+/// window, probe-before-play) borrows the idea from 91vrvd/Coda's
+/// source racing; the implementation here is independent.
 enum UnblockResolver {
-    enum Purpose {
-        case playback
-        /// Prefetch skips Qishui, which downloads the whole file up front.
-        case prefetch
-    }
+    typealias Purpose = UnblockPurpose
 
     struct Resolution {
         let source: ResolvedAudioSource?
@@ -22,15 +27,25 @@ enum UnblockResolver {
     }
 
     static let sourceTimeout: TimeInterval = 12
-    static let totalTimeout: TimeInterval = 20
-    /// Qishui runs after the others and needs time to fetch and decrypt.
+    /// Imported scripts sweep every enabled script × declared
+    /// platform; the sweep needs longer than a single platform lookup.
+    static let customTimeout: TimeInterval = 42
+    /// Qishui downloads and decrypts the whole file before it can play.
     static let qishuiTimeout: TimeInterval = 20
+
+    static func totalTimeout(_ purpose: Purpose) -> TimeInterval {
+        switch purpose {
+        case .playback: return 48
+        case .prefetch: return 16
+        case .qualityOptions: return 14
+        }
+    }
 
     private static let log = Logger(subsystem: "com.5suodiaowei.heartbeat", category: "audio-source")
     private static let parallelSources: [any UnblockSource] = [
         CustomUnblockSource(), NeteaseUnblockSource(), QQUnblockSource(), KugouUnblockSource(),
     ]
-    private static let lastSource: any UnblockSource = QishuiUnblockSource()
+    private static let qishuiSource: any UnblockSource = QishuiUnblockSource()
 
     static func resolve(
         _ track: Track,
@@ -43,42 +58,67 @@ enum UnblockResolver {
         // The official-source switch: off means no platform API is tried
         // at all — only the user's imported custom sources.
         let allowOfficial = SettingsManager.officialSourceEnabled
+
+        // A previously verified good address for this track beats
+        // re-running the whole race. It is still probed: signed URLs
+        // expire, and a dead cached address must fall back to racing,
+        // not to a playback error.
+        var initial: (index: Int, stream: UnblockStream, sourceID: AudioSourceID)?
+        if purpose != .qualityOptions,
+           let cached = await UnblockRaceMemory.shared.cachedAddress(query: query, quality: quality),
+           let cachedID = AudioSourceID(rawValue: cached.sourceID),
+           cachedID != origin, !excluded.contains(cachedID),
+           cachedID.isImported || allowOfficial,
+           let url = URL(string: cached.url) {
+            let stream = UnblockStream(url: url,
+                                       quality: cached.quality.flatMap(AudioQuality.init(rawValue:)),
+                                       bitrate: cached.bitrate, title: cached.title)
+            switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
+            case .accepted(let verified) where verified.meetsTarget(quality):
+                await UnblockRaceMemory.shared.recordWin(query: query, sourceID: cachedID, stream: verified)
+                return Resolution(source: ResolvedAudioSource(id: cachedID, stream: verified),
+                                  attemptedSources: [cachedID], failureReason: nil)
+            case .accepted(let verified):
+                initial = (Int.max - 1, verified, cachedID)
+            case .rejected:
+                await UnblockRaceMemory.shared.evictCache(query: query)
+            }
+        }
+
         var usable: [any UnblockSource] = []
         for source in parallelSources where (source.id.isImported || allowOfficial)
             && source.id != origin && !excluded.contains(source.id) {
             // An unavailable source (e.g. no custom script imported yet)
-            // must not be tried: its clean miss would be remembered for
-            // ten minutes and block the source the user then imports.
+            // must not be tried: its clean miss would be remembered and
+            // block the source the user then imports.
             if await source.isAvailable() { usable.append(source) }
         }
-        let ordered = await order(usable)
-
-        var attempted = Set<AudioSourceID>()
-        var failureReason: Error?
-        if !ordered.isEmpty {
-            let (winner, failed, raceError) = await race(ordered, query: query, quality: quality)
-            attempted.formUnion(failed)
-            failureReason = raceError
-            if let winner {
-                attempted.insert(winner.id)
-                return Resolution(source: winner, attemptedSources: attempted, failureReason: nil)
-            }
+        // Qishui joins the race too, just staggered: waiting for
+        // everyone else to fail first added its whole download time
+        // on top of the sweep. Prefetch still skips it.
+        if purpose == .playback, allowOfficial, qishuiSource.id != origin,
+           !excluded.contains(qishuiSource.id), await qishuiSource.isAvailable() {
+            usable.append(qishuiSource)
         }
+        let ordered = await order(usable, query: query)
 
-        guard purpose == .playback, allowOfficial, lastSource.id != origin, !excluded.contains(lastSource.id),
-              !Task.isCancelled, await lastSource.isAvailable()
-        else {
-            return Resolution(source: nil, attemptedSources: attempted,
-                              failureReason: failureReason ?? Self.noSourceError(attempted: attempted, allowOfficial: allowOfficial))
+        guard !ordered.isEmpty || initial != nil else {
+            return Resolution(source: nil, attemptedSources: [],
+                              failureReason: noSourceError(attempted: [], allowOfficial: allowOfficial))
         }
-        attempted.insert(lastSource.id)
-        let (stream, lastError) = await attempt(lastSource, query: query, quality: quality, timeout: qishuiTimeout)
-        if failureReason == nil { failureReason = lastError }
-        return Resolution(source: stream.map { ResolvedAudioSource(id: lastSource.id, url: $0.url, quality: $0.quality, bitrate: $0.bitrate, title: $0.title) },
-                          attemptedSources: attempted,
-                          failureReason: stream == nil && failureReason == nil
-                              ? Self.noSourceError(attempted: attempted, allowOfficial: allowOfficial)
-                              : failureReason)
+        let (winner, attempted, raceError) = await race(
+            ordered, query: query, quality: quality, purpose: purpose, initial: initial)
+        if let winner {
+            await UnblockRaceMemory.shared.recordWin(
+                query: query, sourceID: winner.id,
+                stream: UnblockStream(url: winner.url, quality: winner.quality,
+                                      bitrate: winner.bitrate, title: winner.title,
+                                      probed: true, unverified: winner.unverified))
+            return Resolution(source: winner, attemptedSources: attempted, failureReason: nil)
+        }
+        return Resolution(source: nil, attemptedSources: attempted,
+                          failureReason: raceError
+                              ?? noSourceError(attempted: attempted, allowOfficial: allowOfficial))
     }
 
     struct NoSourceError: LocalizedError {
@@ -103,119 +143,236 @@ enum UnblockResolver {
     static func qualityOptions(for track: Track, source id: AudioSourceID) async -> [AudioQualityOption] {
         // A source the official-source switch turns off offers no tiers.
         if !id.isImported, !SettingsManager.officialSourceEnabled { return [] }
-        guard let source = (parallelSources + [lastSource]).first(where: { $0.id == id }) else { return [] }
+        guard let source = (parallelSources + [qishuiSource]).first(where: { $0.id == id }) else { return [] }
         let options = (try? await source.qualityOptions(UnblockQuery(track: track))) ?? []
         return AudioQualityOption.unified(options)
     }
 
-    /// Custom vs cross-platform order follows the user's source
-    /// chain setting; within cross-platform, signed-in accounts
-    /// still go before anonymous ones.
-    private static func order(_ sources: [any UnblockSource]) async -> [any UnblockSource] {
+    /// Preference order for launch stagger and tie-breaking. The
+    /// source that won this track last time goes first; then the
+    /// user's chain order decides custom vs cross-platform, signed-in
+    /// accounts before anonymous ones, Qishui last inside cross.
+    private static func order(_ sources: [any UnblockSource], query: UnblockQuery) async -> [any UnblockSource] {
         var signedIn: [any UnblockSource] = []
         var anonymous: [any UnblockSource] = []
+        var qishui: [any UnblockSource] = []
         for source in sources {
             if source.id.isImported { continue }
-            if await source.isSignedIn() { signedIn.append(source) } else { anonymous.append(source) }
+            if source.id == .qishui { qishui.append(source) }
+            else if await source.isSignedIn() { signedIn.append(source) }
+            else { anonymous.append(source) }
         }
         let custom = sources.filter { $0.id.isImported }
-        let cross = signedIn + anonymous
-        return SettingsManager.currentSourceChainOrder.customBeforeCross
+        let cross = signedIn + anonymous + qishui
+        var ordered = SettingsManager.currentSourceChainOrder.customBeforeCross
             ? custom + cross
             : cross + custom
+        if let remembered = await UnblockRaceMemory.shared.rememberedSource(query: query),
+           let index = ordered.firstIndex(where: { $0.id.rawValue == remembered.sourceID }) {
+            ordered.insert(ordered.remove(at: index), at: 0)
+        }
+        return ordered
     }
 
-    private enum State { case pending, failed, found(UnblockStream) }
-    private enum Event { case finished(Int, UnblockStream?, Error?), deadline }
+    // MARK: - The race
+
+    private struct AttemptOutcome {
+        var stream: UnblockStream? = nil
+        var error: Error? = nil
+    }
+
+    private enum RaceEvent {
+        case finished(Int, AttemptOutcome)
+        case catchUpExpired
+        case deadline
+    }
+
+    /// Which candidate is better: verified before unverified, then
+    /// higher tier, then earlier preference, then higher bitrate.
+    private static func isBetter(_ lhs: (index: Int, stream: UnblockStream),
+                                 than rhs: (index: Int, stream: UnblockStream)) -> Bool {
+        if lhs.stream.unverified != rhs.stream.unverified { return !lhs.stream.unverified }
+        let leftRank = lhs.stream.quality?.unblockRank ?? -1
+        let rightRank = rhs.stream.quality?.unblockRank ?? -1
+        if leftRank != rightRank { return leftRank > rightRank }
+        if lhs.index != rhs.index { return lhs.index < rhs.index }
+        return (lhs.stream.bitrate ?? 0) > (rhs.stream.bitrate ?? 0)
+    }
 
     private static func race(
         _ sources: [any UnblockSource],
         query: UnblockQuery,
-        quality: AudioQuality
+        quality: AudioQuality,
+        purpose: Purpose,
+        initial: (index: Int, stream: UnblockStream, sourceID: AudioSourceID)?
     ) async -> (ResolvedAudioSource?, Set<AudioSourceID>, Error?) {
-        await withTaskGroup(of: Event.self) { group in
+        await withTaskGroup(of: RaceEvent.self) { group in
             for (index, source) in sources.enumerated() {
+                // Stagger by preference so the favourite gets a head
+                // start and a fast win cancels the rest before they
+                // spend quota; Qishui waits longer because it
+                // downloads the whole file. Nobody is dropped: every
+                // source still launches if nobody has won by then.
+                var delay = min(Double(index) * 0.4, 1.6)
+                if source.id == .qishui, sources.count > 1 { delay = max(delay, 4) }
                 group.addTask {
-                    let (stream, error) = await attempt(source, query: query, quality: quality, timeout: sourceTimeout)
-                    return .finished(index, stream, error)
+                    if delay > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        if Task.isCancelled { return .finished(index, AttemptOutcome()) }
+                    }
+                    let timeout: TimeInterval
+                    switch source.id {
+                    case .custom:
+                        timeout = purpose == .playback ? customTimeout : (purpose == .prefetch ? 13 : 11)
+                    case .qishui:
+                        timeout = qishuiTimeout
+                    default:
+                        timeout = sourceTimeout
+                    }
+                    let outcome = await attempt(source, query: query, quality: quality,
+                                                purpose: purpose, timeout: timeout)
+                    return .finished(index, outcome)
                 }
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(totalTimeout * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(totalTimeout(purpose) * 1_000_000_000))
                 return .deadline
             }
             defer { group.cancelAll() }
 
-            var states = Array(repeating: State.pending, count: sources.count)
-            var failed = Set<AudioSourceID>()
+            var best: (index: Int, stream: UnblockStream, sourceID: AudioSourceID)? = initial
+            var attempted = Set<AudioSourceID>()
+            if let initial { attempted.insert(initial.sourceID) }
             var errors = [Int: Error]()
+            var finishedCount = 0
+            var catchUpArmed = false
+            if best != nil {
+                catchUpArmed = true
+                let window = quality.unblockCatchUpWindow
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
+                    return .catchUpExpired
+                }
+            }
+
+            func winner() -> ResolvedAudioSource? {
+                guard var best else { return nil }
+                // This race already spent its catch-up window (or
+                // exhausted every source) below target.
+                if !best.stream.meetsTarget(quality) { best.stream.catchUpExhausted = true }
+                return ResolvedAudioSource(id: best.sourceID, stream: best.stream)
+            }
+
             for await event in group {
-                guard case .finished(let index, let stream, let error) = event else {
-                    // Deadline: keep the best stream already found instead
-                    // of discarding it because a slower source is pending.
-                    for (position, state) in states.enumerated() {
-                        if case .found(let stream) = state {
-                            return (ResolvedAudioSource(id: sources[position].id, url: stream.url,
-                                                        quality: stream.quality, bitrate: stream.bitrate,
-                                                        title: stream.title), failed, nil)
+                switch event {
+                case .deadline, .catchUpExpired:
+                    if best != nil {
+                        return (winner(), attempted, nil)
+                    }
+                    if case .deadline = event {
+                        let firstError = errors.sorted(by: { $0.key < $1.key }).first?.value
+                        return (nil, attempted, firstError)
+                    }
+                case .finished(let index, let outcome):
+                    finishedCount += 1
+                    attempted.insert(sources[index].id)
+                    if let error = outcome.error { errors[index] = error }
+                    if let stream = outcome.stream {
+                        if stream.meetsTarget(quality) {
+                            // 达标即停: cancel everyone still running.
+                            return (ResolvedAudioSource(id: sources[index].id, stream: stream),
+                                    attempted, nil)
+                        }
+                        let candidate = (index: index, stream: stream, sourceID: sources[index].id)
+                        if best == nil || isBetter((candidate.index, candidate.stream),
+                                                   than: (best!.index, best!.stream)) {
+                            best = candidate
+                        }
+                        if !catchUpArmed {
+                            catchUpArmed = true
+                            // A candidate whose own race already spent
+                            // the catch-up window (the script sweep)
+                            // only earns the other sources a short
+                            // grace — they were racing in parallel
+                            // the whole time.
+                            let window = stream.catchUpExhausted
+                                ? min(0.8, quality.unblockCatchUpWindow)
+                                : quality.unblockCatchUpWindow
+                            group.addTask {
+                                try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
+                                return .catchUpExpired
+                            }
                         }
                     }
-                    break
-                }
-                if let stream { states[index] = .found(stream) } else {
-                    states[index] = .failed
-                    failed.insert(sources[index].id)
-                    if let error { errors[index] = error }
-                }
-                // The first source in order decides once everything before it failed.
-                for (position, state) in states.enumerated() {
-                    if case .found(let stream) = state {
-                        return (ResolvedAudioSource(id: sources[position].id, url: stream.url,
-                                                    quality: stream.quality, bitrate: stream.bitrate,
-                                                    title: stream.title), failed, nil)
+                    if finishedCount >= sources.count {
+                        let firstError = errors.sorted(by: { $0.key < $1.key }).first?.value
+                        return (winner(), attempted, best == nil ? firstError : nil)
                     }
-                    if case .pending = state { break }
                 }
-                if !states.contains(where: { if case .pending = $0 { return true }; return false }) { break }
             }
             let firstError = errors.sorted(by: { $0.key < $1.key }).first?.value
-            return (nil, failed, firstError)
+            return (winner(), attempted, best == nil ? firstError : nil)
         }
     }
 
-    /// One source's answer; failures are logged and read as "no stream".
+    /// One source's answer, probed before it may win. Failures are
+    /// classified for the short failure memory: 无此歌 (clean miss)
+    /// rests ten minutes, 无流 (matched but no usable stream, dead
+    /// or fake address, timeout) only sixty seconds, so signing in,
+    /// importing a script or a network blip unblocks retries quickly.
     private static func attempt(
         _ source: any UnblockSource,
         query: UnblockQuery,
         quality: AudioQuality,
+        purpose: Purpose,
         timeout: TimeInterval
-    ) async -> (stream: UnblockStream?, error: Error?) {
-        if await UnblockFailureMemory.shared.remembersMiss(source.id, query) { return (nil, nil) }
+    ) async -> AttemptOutcome {
+        let memory = UnblockRaceMemory.shared
+        if await memory.failureRemembered(sourceID: source.id, query: query, quality: quality) {
+            return AttemptOutcome()
+        }
+        let started = Date()
         do {
-            let stream = try await withTimeout(timeout) { try await source.resolve(query, quality: quality) }
-            if stream == nil, !Task.isCancelled {
-                await UnblockFailureMemory.shared.rememberMiss(source.id, query)
+            let stream = try await withTimeout(timeout) {
+                try await source.resolve(query, quality: quality, purpose: purpose)
             }
-            return (stream, nil)
+            guard !Task.isCancelled else { return AttemptOutcome() }
+            guard let stream else {
+                await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noSong)
+                await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: false,
+                                           latencyMS: Date().timeIntervalSince(started) * 1000)
+                return AttemptOutcome()
+            }
+            switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
+            case .accepted(let verified):
+                await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: true,
+                                           latencyMS: Date().timeIntervalSince(started) * 1000)
+                return AttemptOutcome(stream: verified)
+            case .rejected:
+                // Trial fragment or fake/dead address: refuse it and
+                // let the race move on to the next source.
+                await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noStream)
+                await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: false,
+                                           latencyMS: Date().timeIntervalSince(started) * 1000)
+                return AttemptOutcome(error: AudioSourceProviderError.rejectedStream)
+            }
         } catch {
-            if Task.isCancelled { return (nil, nil) }
+            if Task.isCancelled { return AttemptOutcome() }
             log.error("source=\(source.id.rawValue, privacy: .public) operation=resolve error=\(error.localizedDescription, privacy: .public)")
-            // A provider error is a definitive miss (no copy / broken reply):
-            // remember it like a clean miss, and carry it as the failure reason.
-            // Anything else (network, timeout) means "try again later".
-            if error is AudioSourceProviderError {
-                await UnblockFailureMemory.shared.rememberMiss(source.id, query)
-                return (nil, error)
-            }
-            return (nil, nil)
+            await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noStream)
+            await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: false,
+                                       latencyMS: Date().timeIntervalSince(started) * 1000)
+            // Provider errors carry a user-readable reason; script and
+            // transport errors stay in the log.
+            return AttemptOutcome(error: error is AudioSourceProviderError ? error : nil)
         }
     }
 
-    private struct TimeoutError: LocalizedError {
+    struct TimeoutError: LocalizedError {
         var errorDescription: String? { "Audio-source lookup timed out" }
     }
 
-    private static func withTimeout<T>(
+    static func withTimeout<T>(
         _ seconds: TimeInterval,
         _ operation: @escaping @Sendable () async throws -> T?
     ) async throws -> T? {
@@ -230,36 +387,686 @@ enum UnblockResolver {
             return result
         }
     }
-}
 
-/// Remembers, for a while, that a source has no copy of a song, so skipping
-/// back and forth does not search every platform again.
-actor UnblockFailureMemory {
-    static let shared = UnblockFailureMemory()
-    static let lifetime: TimeInterval = 10 * 60
+    // MARK: - Official vs third-party race
 
-    private struct Key: Hashable {
-        let source: AudioSourceID
-        let query: UnblockQuery
+    struct OfficialRaceResult {
+        /// The official answer, when the official side won or only a
+        /// trial remains. Nil when a third-party stream won.
+        var data: SongURLData? = nil
+        var url: URL? = nil
+        /// Tier the probe actually measured on the official address.
+        var officialQuality: AudioQuality? = nil
+        var unblock: ResolvedAudioSource? = nil
+        var attemptedSources: Set<AudioSourceID> = []
+        var failureReason: Error? = nil
+        var officialError: Error? = nil
+        var isTrial: Bool { data?.freeTrialInfo != nil }
     }
 
-    private var misses: [Key: Date] = [:]
+    private struct OfficialCandidate {
+        var data: SongURLData
+        var url: URL
+        var quality: AudioQuality?
+        var unverified: Bool
+        var isTrial: Bool { data.freeTrialInfo != nil }
+        func meetsTarget(_ target: AudioQuality) -> Bool {
+            !isTrial && !unverified && (quality?.meetsUnblockTarget(target) ?? false)
+        }
+    }
 
-    func remembersMiss(_ source: AudioSourceID, _ query: UnblockQuery) -> Bool {
-        let key = Key(source: source, query: query)
-        guard let expiry = misses[key] else { return false }
-        if expiry > Date() { return true }
-        misses[key] = nil
+    private enum OfficialRaceEvent {
+        case official(OfficialCandidate?, Error?)
+        case unblock(Resolution)
+        case launchOtherSide
+        case catchUpExpired
+        case deadline
+    }
+
+    /// Races the track's own platform against the third-party race
+    /// instead of trying them serially. The chain-order favourite
+    /// starts first, the other side joins after a short stagger (or
+    /// immediately when the favourite answers trial / nothing /
+    /// below-tier). A full stream meeting the requested tier wins at
+    /// once; a below-tier full stream opens the catch-up window;
+    /// a trial fragment is only ever used when no full stream
+    /// exists anywhere — 试听最后.
+    static func raceWithOfficial(
+        track: Track,
+        quality: AudioQuality,
+        excluding excluded: Set<AudioSourceID> = [],
+        purpose: Purpose = .playback,
+        fetchOfficial: @escaping @Sendable () async throws -> SongURLData?
+    ) async -> OfficialRaceResult {
+        let query = UnblockQuery(track: track)
+        let remembered = await UnblockRaceMemory.shared.rememberedSource(query: query)
+        let rememberedIsThirdParty = remembered.map { $0.sourceID == AudioSourceID.custom.rawValue
+            || (AudioSourceID(rawValue: $0.sourceID).map { $0 != AudioSourceID(platform: query.origin) } ?? false) } ?? false
+        let officialFirst = SettingsManager.currentSourceChainOrder.officialFirst && !rememberedIsThirdParty
+
+        let result = await raceOfficialAgainstUnblock(
+            track: track, query: query, quality: quality, excluding: excluded,
+            purpose: purpose, officialFirst: officialFirst, fetchOfficial: fetchOfficial)
+        // The official side won with a full stream: remember it for
+        // this track (third-party wins are recorded inside resolve).
+        if let data = result.data, data.freeTrialInfo == nil, result.unblock == nil,
+           let url = result.url, let origin = AudioSourceID(platform: query.origin) {
+            await UnblockRaceMemory.shared.recordWin(
+                query: query, sourceID: origin,
+                stream: UnblockStream(url: url, quality: result.officialQuality,
+                                      bitrate: data.br > 0 ? data.br : nil, probed: true))
+        }
+        return result
+    }
+
+    private static func raceOfficialAgainstUnblock(
+        track: Track,
+        query: UnblockQuery,
+        quality: AudioQuality,
+        excluding excluded: Set<AudioSourceID>,
+        purpose: Purpose,
+        officialFirst: Bool,
+        fetchOfficial: @escaping @Sendable () async throws -> SongURLData?
+    ) async -> OfficialRaceResult {
+        let (events, continuation) = AsyncStream<OfficialRaceEvent>.makeStream()
+        var tasks: [Task<Void, Never>] = []
+        var officialLaunched = false
+        var unblockLaunched = false
+        var officialDone = false
+        var unblockDone = false
+        var officialCandidate: OfficialCandidate?
+        var unblockCandidate: ResolvedAudioSource?
+        var resolution: Resolution?
+        var officialError: Error?
+        var catchUpArmed = false
+
+        func launchOfficial() {
+            guard !officialLaunched else { return }
+            officialLaunched = true
+            tasks.append(Task {
+                do {
+                    let data = try await fetchOfficial()
+                    continuation.yield(.official(await officialCandidate(data, track: track, query: query), nil))
+                } catch {
+                    continuation.yield(.official(nil, error))
+                }
+            })
+        }
+        func launchUnblock() {
+            guard !unblockLaunched else { return }
+            unblockLaunched = true
+            tasks.append(Task {
+                continuation.yield(.unblock(await resolve(track, quality: quality,
+                                                          excluding: excluded, purpose: purpose)))
+            })
+        }
+        func armCatchUp(exhausted: Bool = false) {
+            guard !catchUpArmed else { return }
+            catchUpArmed = true
+            let window = exhausted ? min(0.8, quality.unblockCatchUpWindow)
+                : quality.unblockCatchUpWindow
+            tasks.append(Task {
+                try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
+                continuation.yield(.catchUpExpired)
+            })
+        }
+        func bestResult() -> OfficialRaceResult {
+            // Full streams only; the trial is used solely when
+            // nothing full exists anywhere.
+            let officialFull = officialCandidate.flatMap { $0.isTrial ? nil : $0 }
+            if let officialFull, let unblockCandidate {
+                let officialRank = officialFull.quality?.unblockRank ?? -1
+                let unblockRank = unblockCandidate.quality?.unblockRank ?? -1
+                let officialWins = officialRank != unblockRank
+                    ? officialRank > unblockRank
+                    : (officialFull.unverified == unblockCandidate.unverified
+                        ? officialFirst
+                        : !officialFull.unverified)
+                if !officialWins {
+                    return OfficialRaceResult(unblock: unblockCandidate,
+                                              attemptedSources: resolution?.attemptedSources ?? [],
+                                              failureReason: resolution?.failureReason,
+                                              officialError: officialError)
+                }
+            }
+            if let officialFull {
+                return OfficialRaceResult(data: officialFull.data, url: officialFull.url,
+                                          officialQuality: officialFull.quality,
+                                          attemptedSources: resolution?.attemptedSources ?? [],
+                                          failureReason: resolution?.failureReason,
+                                          officialError: officialError)
+            }
+            if let unblockCandidate {
+                return OfficialRaceResult(unblock: unblockCandidate,
+                                          attemptedSources: resolution?.attemptedSources ?? [],
+                                          failureReason: resolution?.failureReason,
+                                          officialError: officialError)
+            }
+            if let trial = officialCandidate {
+                return OfficialRaceResult(data: trial.data, url: trial.url,
+                                          officialQuality: trial.quality,
+                                          attemptedSources: resolution?.attemptedSources ?? [],
+                                          failureReason: resolution?.failureReason,
+                                          officialError: officialError)
+            }
+            return OfficialRaceResult(attemptedSources: resolution?.attemptedSources ?? [],
+                                      failureReason: resolution?.failureReason,
+                                      officialError: officialError)
+        }
+        func hasFullCandidate() -> Bool {
+            (officialCandidate.map { !$0.isTrial } ?? false) || unblockCandidate != nil
+        }
+
+        if officialFirst { launchOfficial() } else { launchUnblock() }
+        tasks.append(Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            continuation.yield(.launchOtherSide)
+        })
+        let deadline = purpose == .playback ? 50.0 : 18.0
+        tasks.append(Task {
+            try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+            continuation.yield(.deadline)
+        })
+        defer {
+            tasks.forEach { $0.cancel() }
+            continuation.finish()
+        }
+
+        for await event in events {
+            switch event {
+            case .launchOtherSide:
+                launchOfficial()
+                launchUnblock()
+            case .catchUpExpired:
+                if hasFullCandidate() { return bestResult() }
+            case .deadline:
+                return bestResult()
+            case .official(let candidate, let error):
+                officialDone = true
+                officialCandidate = candidate
+                officialError = error
+                if let candidate, candidate.meetsTarget(quality) {
+                    return OfficialRaceResult(data: candidate.data, url: candidate.url,
+                                              officialQuality: candidate.quality,
+                                              attemptedSources: resolution?.attemptedSources ?? [],
+                                              officialError: officialError)
+                }
+                // Trial / nothing / below-tier: third parties join
+                // now if they have not already, and a below-tier
+                // full stream opens the catch-up window.
+                launchUnblock()
+                if let candidate, !candidate.isTrial { armCatchUp() }
+                if unblockDone { return bestResult() }
+            case .unblock(let result):
+                unblockDone = true
+                resolution = result
+                unblockCandidate = result.source
+                if let source = result.source,
+                   !source.unverified,
+                   source.quality?.meetsUnblockTarget(quality) == true {
+                    return OfficialRaceResult(unblock: source,
+                                              attemptedSources: result.attemptedSources,
+                                              officialError: officialError)
+                }
+                launchOfficial()
+                if let source = result.source { armCatchUp(exhausted: source.catchUpExhausted) }
+                if officialDone { return bestResult() }
+            }
+        }
+        return bestResult()
+    }
+
+    /// Probes the official answer before it may win: a dead or
+    /// fake-low-bitrate official address must not beat a working
+    /// third-party stream. Trial fragments skip the probe — they
+    /// are already known to be fragments and only play last.
+    private static func officialCandidate(_ data: SongURLData?, track: Track,
+                                          query: UnblockQuery) async -> OfficialCandidate? {
+        guard let data, let address = data.url, let url = track.playbackURL(address) else {
+            if let origin = AudioSourceID(platform: query.origin) {
+                await UnblockRaceMemory.shared.recordAttempt(
+                    key: UnblockRaceMemory.sourceKey(origin), success: false, latencyMS: nil)
+            }
+            return nil
+        }
+        if data.freeTrialInfo != nil {
+            return OfficialCandidate(data: data, url: url, quality: data.resolvedAudioQuality,
+                                     unverified: false)
+        }
+        let stream = UnblockStream(url: url, quality: data.resolvedAudioQuality,
+                                   bitrate: data.br > 0 ? data.br : nil)
+        switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
+        case .accepted(let verified):
+            if let origin = AudioSourceID(platform: query.origin) {
+                await UnblockRaceMemory.shared.recordAttempt(
+                    key: UnblockRaceMemory.sourceKey(origin), success: true, latencyMS: nil)
+            }
+            return OfficialCandidate(data: data, url: verified.url,
+                                     quality: verified.quality ?? data.resolvedAudioQuality,
+                                     unverified: verified.unverified)
+        case .rejected:
+            if let origin = AudioSourceID(platform: query.origin) {
+                await UnblockRaceMemory.shared.recordAttempt(
+                    key: UnblockRaceMemory.sourceKey(origin), success: false, latencyMS: nil)
+            }
+            return nil
+        }
+    }
+}
+
+// MARK: - Address probe
+
+/// Range-probes a stream address before it may win a race: the
+/// address must answer, must not be an HTML/JSON error page in
+/// disguise, and its size over the track duration must not read as
+/// a trial fragment or fake file (< 96 kbps). Definitive failures
+/// reject the address so the race moves to the next source;
+/// inconclusive probes (timeout, Range refused) keep the stream as
+/// an unverified fallback instead of discarding a possibly-good
+/// address outright.
+enum StreamProbe {
+    enum Result {
+        case accepted(UnblockStream)
+        case rejected
+    }
+
+    static let minimumBitrate: Double = 96_000
+
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 4
+        configuration.timeoutIntervalForResource = 6
+        return URLSession(configuration: configuration)
+    }()
+
+    static func validate(_ stream: UnblockStream, durationMS: Int) async -> Result {
+        if stream.probed { return .accepted(stream) }
+        let url = stream.url
+        if url.isFileURL {
+            var accepted = stream
+            accepted.probed = true
+            return .accepted(accepted)
+        }
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+            return .rejected
+        }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        request.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await session.bytes(for: request)
+        } catch {
+            return .accepted(unverified(stream))
+        }
+        guard let http = response as? HTTPURLResponse else {
+            return .accepted(unverified(stream))
+        }
+        switch http.statusCode {
+        case 200...299:
+            break
+        case 401, 403, 404, 410, 416, 500...599:
+            return .rejected
+        default:
+            // 405/501 and friends: Range refused, the player itself
+            // may still stream it fine.
+            return .accepted(unverified(stream))
+        }
+        let mime = http.mimeType?.lowercased() ?? ""
+        if mime.hasPrefix("text/html") || mime.hasPrefix("application/json") {
+            return .rejected
+        }
+        var header = Data()
+        do {
+            for try await byte in bytes {
+                header.append(byte)
+                if header.count >= 4096 { break }
+            }
+        } catch {
+            return header.isEmpty ? .accepted(unverified(stream)) : finish(stream, header: header,
+                                                                           http: http, mime: mime,
+                                                                           durationMS: durationMS)
+        }
+        guard !header.isEmpty else { return .rejected }
+        return finish(stream, header: header, http: http, mime: mime, durationMS: durationMS)
+    }
+
+    private static func unverified(_ stream: UnblockStream) -> UnblockStream {
+        var copy = stream
+        copy.probed = true
+        copy.unverified = true
+        return copy
+    }
+
+    private static func finish(_ stream: UnblockStream, header: Data, http: HTTPURLResponse,
+                               mime: String, durationMS: Int) -> Result {
+        // An error page wearing an audio content type.
+        let head = header.prefix(64).drop(while: { $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 })
+        if head.first == UInt8(ascii: "{") || head.first == UInt8(ascii: "<") {
+            return .rejected
+        }
+        let total: Double?
+        if http.statusCode == 206,
+           let range = http.value(forHTTPHeaderField: "Content-Range"),
+           let size = range.split(separator: "/").last.flatMap({ Double($0) }) {
+            total = size
+        } else if http.statusCode == 200, http.expectedContentLength > 0 {
+            total = Double(http.expectedContentLength)
+        } else {
+            total = nil
+        }
+        let seconds = Double(durationMS) / 1000
+        let bitrate = AudioQualityOption.estimatedBitrate(byteCount: total, durationSeconds: seconds)
+        // A short file over a full-length track is a trial fragment
+        // or a placeholder, whatever the source claimed.
+        if let bitrate, bitrate < minimumBitrate { return .rejected }
+
+        var accepted = stream
+        accepted.probed = true
+        // A very high measured bitrate backs a lossless claim even
+        // when the header is not FLAC (WAV, ALAC in MP4).
+        let losslessClaim = (stream.quality?.unblockRank ?? -1) >= AudioQuality.lossless.unblockRank
+            && (bitrate ?? 0) > 500_000
+        let measured = AudioQualityCheck.flacTier(header: header)
+            ?? (losslessClaim ? stream.quality : nil)
+            ?? AudioQualityCheck.tier(header: header, mimeType: mime, bitrate: bitrate.map { $0 * 0.95 })
+            ?? AudioQualityCheck.lossyTier(bitrate: bitrate.map { $0 * 0.95 })
+        if let measured {
+            // The bytes decide the tier, not the claim: a "FLAC"
+            // address serving 128k MP3 is standard, and races as such.
+            accepted.quality = measured
+            accepted.title = AudioQualityOption.unifiedTitle(
+                quality: measured, reportedBitrate: nil,
+                byteCount: total, durationSeconds: seconds > 0 ? seconds : nil)
+        } else if bitrate == nil, !hasAudioMagic(header) {
+            // Nothing confirmed this is audio at all.
+            accepted.unverified = true
+        }
+        if let bitrate { accepted.bitrate = Int(bitrate) }
+        return .accepted(accepted)
+    }
+
+    private static func hasAudioMagic(_ header: Data) -> Bool {
+        let bytes = [UInt8](header.prefix(12))
+        guard bytes.count >= 4 else { return false }
+        if bytes.starts(with: [0x66, 0x4C, 0x61, 0x43]) { return true } // fLaC
+        if bytes.starts(with: [0x49, 0x44, 0x33]) { return true } // ID3
+        if bytes.starts(with: [0x4F, 0x67, 0x67, 0x53]) { return true } // OggS
+        if bytes.starts(with: [0x52, 0x49, 0x46, 0x46]) { return true } // RIFF
+        if bytes.count >= 8, Array(bytes[4..<8]) == [0x66, 0x74, 0x79, 0x70] { return true } // ftyp
+        if bytes[0] == 0xFF, bytes[1] & 0xE0 == 0xE0 { return true } // MP3/ADTS sync
+        return false
+    }
+}
+
+// MARK: - Race memory
+
+enum UnblockFailureKind {
+    /// The source has no copy of this song at all.
+    case noSong
+    /// The song exists there but no usable stream came back.
+    case noStream
+
+    var lifetime: TimeInterval {
+        switch self {
+        case .noSong: return 10 * 60
+        case .noStream: return 60
+        }
+    }
+}
+
+/// What the races learn: per-source and per-script success rates
+/// with last-success times (ordering only, never truncation), the
+/// last verified good address per track, the source that won each
+/// track last time, and short failure memory so skipping back and
+/// forth does not re-run every search. Stats, cache and remembered
+/// winners persist across launches; failures are session-only.
+actor UnblockRaceMemory {
+    static let shared = UnblockRaceMemory()
+
+    struct Stats: Codable {
+        var attempts = 0
+        var successes = 0
+        var lastSuccessAt: Date?
+        var lastFailureAt: Date?
+        var averageLatencyMS: Double?
+
+        /// Bayesian-smoothed success rate: untested sits at 0.5,
+        /// proven-good rises, proven-bad sinks, nobody is excluded.
+        var successRate: Double {
+            Double(successes + 1) / Double(attempts + 2)
+        }
+    }
+
+    struct CachedAddress: Codable {
+        var sourceID: String
+        var url: String
+        var quality: String?
+        var bitrate: Int?
+        var title: String?
+        var storedAt: Date
+    }
+
+    struct RememberedSource: Codable {
+        var sourceID: String
+        var scriptID: String?
+        var platform: String?
+        var updatedAt: Date
+    }
+
+    private var stats: [String: Stats] = [:]
+    private var cache: [String: CachedAddress] = [:]
+    private var remembered: [String: RememberedSource] = [:]
+    private var failures: [String: Date] = [:]
+    private var lastSave = Date.distantPast
+
+    private static let statsKey = "unblock.raceMemory.stats.v1"
+    private static let cacheKey = "unblock.raceMemory.cache.v1"
+    private static let rememberedKey = "unblock.raceMemory.remembered.v1"
+    /// Signed stream URLs expire; six hours is already generous,
+    /// and every reuse is probe-verified anyway.
+    private static let cacheLifetime: TimeInterval = 6 * 60 * 60
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.statsKey),
+           let decoded = try? JSONDecoder().decode([String: Stats].self, from: data) {
+            stats = decoded
+        }
+        if let data = defaults.data(forKey: Self.cacheKey),
+           let decoded = try? JSONDecoder().decode([String: CachedAddress].self, from: data) {
+            cache = decoded
+        }
+        if let data = defaults.data(forKey: Self.rememberedKey),
+           let decoded = try? JSONDecoder().decode([String: RememberedSource].self, from: data) {
+            remembered = decoded
+        }
+    }
+
+    static func sourceKey(_ id: AudioSourceID) -> String { "source:\(id.rawValue)" }
+    static func scriptKey(_ scriptID: String, platform: String) -> String {
+        "script:\(scriptID)|\(platform)"
+    }
+    static func scriptKey(_ scriptID: String) -> String { "script:\(scriptID)" }
+
+    // MARK: Stats
+
+    func stats(for keys: [String]) -> [String: Stats] {
+        Dictionary(uniqueKeysWithValues: keys.compactMap { key in stats[key].map { (key, $0) } })
+    }
+
+    func recordAttempt(key: String, success: Bool, latencyMS: Double?) {
+        var entry = stats[key] ?? Stats()
+        entry.attempts += 1
+        if success {
+            entry.successes += 1
+            entry.lastSuccessAt = Date()
+        } else {
+            entry.lastFailureAt = Date()
+        }
+        if let latencyMS, latencyMS > 0 {
+            entry.averageLatencyMS = entry.averageLatencyMS.map { $0 * 0.7 + latencyMS * 0.3 } ?? latencyMS
+        }
+        stats[key] = entry
+        if stats.count > 2000 {
+            // Keep the most recently active entries.
+            let sorted = stats.sorted {
+                ($0.value.lastSuccessAt ?? $0.value.lastFailureAt ?? .distantPast)
+                    > ($1.value.lastSuccessAt ?? $1.value.lastFailureAt ?? .distantPast)
+            }
+            stats = Dictionary(uniqueKeysWithValues: sorted.prefix(1500).map { ($0.key, $0.value) })
+        }
+        saveIfDue()
+    }
+
+    // MARK: Good-address cache and remembered winner
+
+    func cachedAddress(query: UnblockQuery, quality: AudioQuality) -> CachedAddress? {
+        guard let entry = cache[query.raceKey],
+              Date().timeIntervalSince(entry.storedAt) < Self.cacheLifetime else {
+            if cache[query.raceKey] != nil { cache[query.raceKey] = nil }
+            return nil
+        }
+        // Do not serve a much higher tier than asked (a lossless
+        // address cached on Wi-Fi must not answer a cellular
+        // standard request); a lower tier may seed the race as the
+        // below-target candidate while better tiers are chased.
+        if let cachedQuality = entry.quality.flatMap(AudioQuality.init(rawValue:)) {
+            if cachedQuality.unblockRank > quality.unblockRank,
+               quality.unblockRank < AudioQuality.lossless.unblockRank {
+                return nil
+            }
+            if cachedQuality.unblockRank < AudioQuality.exhigh.unblockRank,
+               quality.unblockRank >= AudioQuality.lossless.unblockRank {
+                return nil
+            }
+        }
+        return entry
+    }
+
+    func evictCache(query: UnblockQuery) {
+        cache[query.raceKey] = nil
+        saveIfDue(force: true)
+    }
+
+    func rememberedSource(query: UnblockQuery) -> RememberedSource? {
+        remembered[query.raceKey]
+    }
+
+    func rememberWinner(query: UnblockQuery, sourceID: AudioSourceID,
+                        scriptID: String?, platform: String?) {
+        remembered[query.raceKey] = RememberedSource(
+            sourceID: sourceID.rawValue, scriptID: scriptID, platform: platform, updatedAt: Date())
+        pruneRemembered()
+        saveIfDue()
+    }
+
+    /// A stream that actually won: cache its address and remember
+    /// its source for this track.
+    func recordWin(query: UnblockQuery, sourceID: AudioSourceID, stream: UnblockStream,
+                   scriptID: String? = nil, platform: String? = nil) {
+        // An unverified address is not a known-good address.
+        if !stream.unverified, !stream.url.isFileURL {
+            cache[query.raceKey] = CachedAddress(
+                sourceID: sourceID.rawValue, url: stream.url.absoluteString,
+                quality: stream.quality?.rawValue, bitrate: stream.bitrate,
+                title: stream.title, storedAt: Date())
+            if cache.count > 300 {
+                let sorted = cache.sorted { $0.value.storedAt > $1.value.storedAt }
+                cache = Dictionary(uniqueKeysWithValues: sorted.prefix(250).map { ($0.key, $0.value) })
+            }
+        }
+        let existing = remembered[query.raceKey]
+        remembered[query.raceKey] = RememberedSource(
+            sourceID: sourceID.rawValue,
+            scriptID: scriptID ?? (existing?.sourceID == sourceID.rawValue ? existing?.scriptID : nil),
+            platform: platform ?? (existing?.sourceID == sourceID.rawValue ? existing?.platform : nil),
+            updatedAt: Date())
+        pruneRemembered()
+        saveIfDue(force: true)
+    }
+
+    private func pruneRemembered() {
+        guard remembered.count > 500 else { return }
+        let sorted = remembered.sorted { $0.value.updatedAt > $1.value.updatedAt }
+        remembered = Dictionary(uniqueKeysWithValues: sorted.prefix(400).map { ($0.key, $0.value) })
+    }
+
+    // MARK: Short failure memory
+
+    private func noSongKey(_ scope: String, _ query: UnblockQuery) -> String {
+        "\(scope)|\(query.raceKey)|noSong"
+    }
+
+    private func noStreamKey(_ scope: String, _ query: UnblockQuery, _ quality: AudioQuality) -> String {
+        "\(scope)|\(query.raceKey)|noStream|\(quality.rawValue)"
+    }
+
+    func failureRemembered(sourceID: AudioSourceID, query: UnblockQuery, quality: AudioQuality) -> Bool {
+        failureRemembered(scope: Self.sourceKey(sourceID), query: query, quality: quality)
+    }
+
+    func failureRemembered(scriptID: String, platform: String, query: UnblockQuery,
+                           quality: AudioQuality) -> Bool {
+        failureRemembered(scope: Self.scriptKey(scriptID, platform: platform), query: query, quality: quality)
+    }
+
+    private func failureRemembered(scope: String, query: UnblockQuery, quality: AudioQuality) -> Bool {
+        let now = Date()
+        for key in [noSongKey(scope, query), noStreamKey(scope, query, quality)] {
+            if let expiry = failures[key] {
+                if expiry > now { return true }
+                failures[key] = nil
+            }
+        }
         return false
     }
 
-    func rememberMiss(_ source: AudioSourceID, _ query: UnblockQuery) {
-        let now = Date()
-        if misses.count > 500 { misses = misses.filter { $0.value > now } }
-        misses[Key(source: source, query: query)] = now.addingTimeInterval(Self.lifetime)
+    func rememberFailure(sourceID: AudioSourceID, query: UnblockQuery,
+                         quality: AudioQuality, kind: UnblockFailureKind) {
+        rememberFailure(scope: Self.sourceKey(sourceID), query: query, quality: quality, kind: kind)
     }
 
-    func removeAll() {
-        misses.removeAll()
+    func rememberFailure(scriptID: String, platform: String, query: UnblockQuery,
+                         quality: AudioQuality, kind: UnblockFailureKind) {
+        rememberFailure(scope: Self.scriptKey(scriptID, platform: platform),
+                        query: query, quality: quality, kind: kind)
+    }
+
+    private func rememberFailure(scope: String, query: UnblockQuery,
+                                 quality: AudioQuality, kind: UnblockFailureKind) {
+        let now = Date()
+        if failures.count > 1000 { failures = failures.filter { $0.value > now } }
+        let key = kind == .noSong ? noSongKey(scope, query) : noStreamKey(scope, query, quality)
+        failures[key] = now.addingTimeInterval(kind.lifetime)
+    }
+
+    /// Importing, toggling or re-ranking sources invalidates every
+    /// remembered miss: the landscape just changed.
+    func clearFailures() {
+        failures.removeAll()
+    }
+
+    private func saveIfDue(force: Bool = false) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastSave) > 5 else { return }
+        lastSave = now
+        let defaults = UserDefaults.standard
+        if let data = try? JSONEncoder().encode(stats) { defaults.set(data, forKey: Self.statsKey) }
+        if let data = try? JSONEncoder().encode(cache) { defaults.set(data, forKey: Self.cacheKey) }
+        if let data = try? JSONEncoder().encode(remembered) { defaults.set(data, forKey: Self.rememberedKey) }
+    }
+}
+
+/// Compatibility facade: source management clears remembered misses
+/// when scripts are imported, toggled or re-ranked.
+actor UnblockFailureMemory {
+    static let shared = UnblockFailureMemory()
+
+    func removeAll() async {
+        await UnblockRaceMemory.shared.clearFailures()
     }
 }

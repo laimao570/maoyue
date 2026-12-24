@@ -158,6 +158,7 @@ struct SkylineLyricsSettingsView: View {
             }
         }
         .navigationTitle("全屏天际歌词")
+        .tint(Theme.accent)
 #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
 #endif

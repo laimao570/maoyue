@@ -1,5 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 /// Pickers and alerts for the custom-source section, hosted on the settings
 /// Form (iOS dismisses presentations hosted on a Section when the List re-renders).
@@ -30,35 +33,140 @@ final class CustomSourcesPresentation: ObservableObject {
 
     func showError(_ message: String) { activeAlert = .error(message) }
 
-    func importFile(_ url: URL) { importFiles([url]) }
+    #if os(iOS)
+    /// The document picker holds its delegate weakly.
+    private var pickerDelegate: DocumentPickerDelegate?
+    #endif
+
+    /// Opens the file picker.
+    ///
+    /// iOS deliberately does NOT use SwiftUI's `.fileImporter` here.
+    /// On iOS 26+ (the reporter's phone runs iOS 27) SwiftUI's importer
+    /// can leave script files unselectable/grayed, and the URLs it
+    /// returns are security-scoped references into other apps' file
+    /// providers: starting access after the picker dismissed, then
+    /// coordinated-reading them, intermittently failed or hung with no
+    /// feedback — three rounds of "JS 文件无法导入" on valid scripts.
+    /// `UIDocumentPickerViewController` with `asCopy: true` instead has
+    /// the system download (iCloud) and copy each picked file into this
+    /// app's sandbox before returning, so the bytes are plain local
+    /// files with no security scope, no coordinator and no polling.
+    /// (Approach learned from Wow-CaiCai/Coda's import implementation;
+    /// written independently here.)
+    func presentFilePicker() {
+        guard !isImporting else {
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            return
+        }
+        #if os(iOS)
+        guard let presenter = Self.topViewController() else {
+            let message = String(localized: "无法打开文件选择器，请返回上一页再进入重试")
+            CustomSourceStore.shared.recordDiagnostic(
+                fileName: String(localized: "从文件导入"), sourceName: nil,
+                succeeded: false, message: message)
+            showError(message)
+            return
+        }
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: CustomSourcesPresenter.scriptContentTypes, asCopy: true)
+        picker.allowsMultipleSelection = true
+        let delegate = DocumentPickerDelegate { [weak self] urls in
+            guard let self else { return }
+            self.pickerDelegate = nil
+            // nil = cancelled: no error, no diagnostic noise.
+            if let urls { self.importPickedFiles(urls) }
+        }
+        pickerDelegate = delegate
+        picker.delegate = delegate
+        presenter.present(picker, animated: true)
+        #else
+        showsFileImporter = true
+        #endif
+    }
+
+    #if os(iOS)
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+    #endif
 
     /// Imports every picked file; one bad file never blocks the rest, and
-    /// failures are reported per file in plain Chinese instead of silently.
-    func importFiles(_ urls: [URL]) {
-        guard !isImporting, !urls.isEmpty else { return }
+    /// every file leaves a visible success/failure entry in the import
+    /// diagnostics instead of failing silently.
+    ///
+    /// The bytes are staged synchronously in the picker callback, while
+    /// the grant/copy is unquestionably alive. That is safe now: each
+    /// file's size is checked first and anything over the script limit
+    /// is rejected without being read, so staging is bounded by
+    /// 5 MB per file of plain local reads — no iCloud polling, no
+    /// coordinated reads, nothing that can stall for seconds.
+    func importPickedFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        guard !isImporting else {
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            CustomSourceStore.shared.recordDiagnostic(
+                fileName: urls.map(\.lastPathComponent).joined(separator: "、"),
+                sourceName: nil, succeeded: false,
+                message: String(localized: "上一次导入还没完成，这次选择未导入，请稍候重试"))
+            return
+        }
+        let staged: [(fileName: String, data: Data?, failure: String?)] = urls.map { url in
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+               isDirectory.boolValue {
+                return (url.lastPathComponent, nil,
+                        String(localized: "是文件夹，请选择里面的 .js 音源文件"))
+            }
+            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               size > CustomSourceStore.maximumScriptSize {
+                return (url.lastPathComponent, nil,
+                        String(localized: "脚本超过 5 MB（\(size) 字节）"))
+            }
+            do {
+                return (url.lastPathComponent, try Data(contentsOf: url), nil)
+            } catch {
+                let nsError = error as NSError
+                return (url.lastPathComponent, nil,
+                        String(localized: "读取失败，请确认文件已下载到本机后重试（\(nsError.domain) \(nsError.code)：\(nsError.localizedDescription)）"))
+            }
+        }
         isImporting = true
         Task { @MainActor in
             defer { isImporting = false }
+            // Let the picker finish dismissing first: an alert or toast
+            // presented while it is still on screen is dropped by iOS,
+            // which made fast failures look like "nothing happened".
+            try? await Task.sleep(for: .milliseconds(500))
             var failures: [String] = []
             var imported: [String] = []
-            for url in urls {
+            for file in staged {
+                if let failure = file.failure {
+                    CustomSourceStore.shared.recordDiagnostic(
+                        fileName: file.fileName, sourceName: nil,
+                        succeeded: false, message: failure)
+                    failures.append("「\(file.fileName)」\(failure)")
+                    continue
+                }
+                guard let data = file.data else { continue }
                 do {
-                    // Read off the main actor, holding the picker's
-                    // security scope for the whole read. The old code
-                    // staged every file synchronously on the main
-                    // thread (coordinated read + Thread.sleep polling
-                    // for iCloud), freezing the UI for seconds per
-                    // file; a batch import looked dead and could be
-                    // watchdog-killed before anything was saved —
-                    // "JS 文件无法导入" with perfectly valid scripts.
-                    let data = try await Self.readPickedFile(url)
                     // Saved = imported. Script loading continues in the
-                    // background and its result shows on the row; it must
-                    // not turn a successful import into a failure message.
-                    let source = try await CustomSourceStore.shared.importScript(data, fileName: url.lastPathComponent)
+                    // background and its result shows on the row and in
+                    // the diagnostics; it must not turn a successful
+                    // import into a failure message.
+                    let source = try await CustomSourceStore.shared.importScript(data, fileName: file.fileName)
                     imported.append(source.name)
                 } catch {
-                    failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
+                    // importScript already recorded the diagnostic.
+                    failures.append("「\(file.fileName)」\(error.localizedDescription)")
                 }
             }
             if !imported.isEmpty {
@@ -67,63 +175,8 @@ final class CustomSourcesPresentation: ObservableObject {
                     : String(localized: "已导入 \(imported.count) 个音源"))
             }
             if !failures.isEmpty {
-                showError(failures.joined(separator: "\n"))
-            }
-        }
-    }
-
-    /// Reads a picked file off the main actor under its security
-    /// scope (held for the whole read, including the iCloud
-    /// download wait). iCloud placeholders are downloaded first
-    /// (a plain read on an undownloaded placeholder throws or
-    /// reads nothing, which looked like "local files cannot be
-    /// imported"); the wait is bounded and asynchronous so the
-    /// UI stays alive while it happens.
-    private nonisolated static func readPickedFile(_ url: URL) async throws -> Data {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            throw NSError(domain: "maoyue.custom-source", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: String(localized: "是文件夹，请选择里面的 .js 音源文件")])
-        }
-        if let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
-           values.isUbiquitousItem == true,
-           values.ubiquitousItemDownloadingStatus == .notDownloaded {
-            // Only .notDownloaded needs waiting: .downloaded already has the
-            // bytes on disk, and waiting for .current stalled imports for
-            // the full poll window on files that were ready to read.
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            for _ in 0..<75 {
-                let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
-                    .ubiquitousItemDownloadingStatus
-                if status == .current || status == .downloaded { break }
-                try await Task.sleep(for: .milliseconds(200))
-            }
-        }
-        // Coordinated read first (file providers, iCloud); if coordination
-        // itself fails, fall back to a plain read before giving up, and
-        // report the real underlying error either way.
-        do {
-            var result: Result<Data, Error>?
-            let coordinator = NSFileCoordinator(filePresenter: nil)
-            var coordinationError: NSError?
-            coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
-                result = Result { try Data(contentsOf: readURL) }
-            }
-            if let coordinationError { throw coordinationError }
-            guard let result else {
-                throw NSError(domain: "maoyue.custom-source", code: 3,
-                              userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试")])
-            }
-            return try result.get()
-        } catch {
-            do {
-                return try Data(contentsOf: url)
-            } catch {
-                let nsError = error as NSError
-                throw NSError(domain: "maoyue.custom-source", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: String(localized: "读取失败，请确认文件已下载到本机后重试（\(nsError.domain) \(nsError.code)：\(nsError.localizedDescription)）")])
+                showError(failures.joined(separator: "\n")
+                    + "\n" + String(localized: "详情见下方「最近导入诊断」"))
             }
         }
     }
@@ -142,7 +195,10 @@ final class CustomSourcesPresentation: ObservableObject {
     }
 
     func importFromClipboard() {
-        guard !isImporting else { return }
+        guard !isImporting else {
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            return
+        }
         guard let text = Platform.pasteboardString, !text.isEmpty else {
             showError(String(localized: "剪贴板里没有音源"))
             return
@@ -160,7 +216,10 @@ final class CustomSourcesPresentation: ObservableObject {
     }
 
     private func run(_ operation: @escaping @MainActor () async throws -> CustomSource) {
-        guard !isImporting else { return }
+        guard !isImporting else {
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            return
+        }
         isImporting = true
         Task { @MainActor in
             defer { isImporting = false }
@@ -174,19 +233,26 @@ final class CustomSourcesPresentation: ObservableObject {
     }
 }
 
-/// Claims a continuation resume exactly once (coordinator accessor and its
-/// error path must never both resume).
-private final class ResumeGuard: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-    func claim() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if claimed { return false }
-        claimed = true
-        return true
+#if os(iOS)
+/// Bridges `UIDocumentPickerViewController` callbacks (main thread)
+/// back to the presentation object. `nil` means the user cancelled.
+private final class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
+    private let onFinish: @MainActor ([URL]?) -> Void
+
+    init(onFinish: @escaping @MainActor ([URL]?) -> Void) {
+        self.onFinish = onFinish
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        MainActor.assumeIsolated { onFinish(urls) }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        MainActor.assumeIsolated { onFinish(nil) }
     }
 }
+#endif
 
 /// Settings → 自定义音源 (second-level page; settings home keeps
 /// only one entry row): scripts the user imports in the LX Music
@@ -238,6 +304,7 @@ struct CustomSourcesSection: View {
     @State private var allSpeedSummary: String?
 
     var body: some View {
+        Group {
         Section {
             Button { testAllNodes() } label: {
                 HStack(spacing: 8) {
@@ -283,7 +350,7 @@ struct CustomSourcesSection: View {
                 offsets.map { store.sources[$0] }.forEach { store.remove($0.id) }
             }
 
-            Button { presentation.showsFileImporter = true } label: {
+            Button { presentation.presentFilePicker() } label: {
                 actionLabel("从文件导入", systemImage: "doc.badge.plus")
             }
             .modifier(AccountActionStyle())
@@ -327,6 +394,53 @@ struct CustomSourcesSection: View {
             if count < 2 { setReordering(false) }
         }
         #endif
+
+        diagnosticsSection
+        }
+    }
+
+    /// 最近导入诊断：every picked file, link and clipboard import leaves
+    /// a per-file success/failure entry with the reason (persisted, so
+    /// it survives relaunch). This is the first place to look when an
+    /// import seems to do nothing.
+    @ViewBuilder
+    private var diagnosticsSection: some View {
+        Section {
+            if store.importDiagnostics.isEmpty {
+                Text("还没有导入记录。点「从文件导入」选择 .js 音源文件后，这里会逐个显示每个文件的导入结果和失败原因。")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(store.importDiagnostics.prefix(12)) { entry in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: entry.succeeded
+                              ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(entry.succeeded ? Color.green : Color.red)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(entry.fileName)
+                                    .font(Theme.Typography.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(entry.date, format: .dateTime.month().day().hour().minute())
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(entry.message)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(entry.succeeded ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.red))
+                        }
+                    }
+                }
+                Button(role: .destructive) { store.clearImportDiagnostics() } label: {
+                    actionLabel("清除导入诊断", systemImage: "trash")
+                }
+                .modifier(AccountActionStyle())
+            }
+        } header: {
+            Text("最近导入诊断")
+        } footer: {
+            Text("只记录文件名、音源名和成功/失败原因，不记录脚本内容。导入后加载失败的音源已保存，可在上方长按「重新加载」。")
+        }
     }
 
     /// One tap tests every enabled source's nodes concurrently;
@@ -621,12 +735,12 @@ struct CustomSourcesSection: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static let platformNames = ["wy": "网易云", "tx": "QQ 音乐", "kg": "酷狗", "kw": "酷我", "mg": "咪咕"]
+    private static let platformNames = ["wy": "网易云", "tx": "QQ 音乐", "kg": "酷狗", "kw": "酷我", "mg": "咪咕", "qs": "汽水"]
 
     /// "网易云、QQ 音乐 · 最高 flac".
     static func capabilitySummary(_ capabilities: [String: [String]]?) -> String? {
         guard let capabilities, !capabilities.isEmpty else { return nil }
-        let order = ["wy", "tx", "kg", "kw", "mg"]
+        let order = ["wy", "tx", "kg", "kw", "mg", "qs"]
         let names = order.filter { capabilities[$0] != nil }.compactMap { platformNames[$0] }
         let best = CustomUnblockSource.tokenOrder.last { token in capabilities.values.contains { $0.contains(token) } }
         return names.joined(separator: "、") + (best.map { " · 最高 \($0)" } ?? "")
@@ -648,7 +762,7 @@ struct CustomSourcesPresenter: ViewModifier {
     /// Accept every text/data flavour plus the script extensions explicitly
     /// so the picker never grays a real script out; content is validated
     /// after reading, with a clear message when it is not a script.
-    private static let scriptContentTypes: [UTType] = {
+    static let scriptContentTypes: [UTType] = {
         var types: [UTType] = [.javaScript, .sourceCode, .plainText, .text, .json, .data, .item]
         for ext in ["js", "mjs", "cjs", "txt"] {
             if let type = UTType(filenameExtension: ext) { types.append(type) }
@@ -658,16 +772,25 @@ struct CustomSourcesPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            #if os(macOS)
+            // iOS presents UIDocumentPickerViewController directly (see
+            // presentFilePicker); SwiftUI's fileImporter is macOS-only here.
             .fileImporter(isPresented: $presentation.showsFileImporter,
                           allowedContentTypes: Self.scriptContentTypes,
                           allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls):
-                    presentation.importFiles(urls)
+                    presentation.importPickedFiles(urls)
                 case .failure(let error):
-                    if (error as NSError).code != NSUserCancelledError { presentation.showError(error.localizedDescription) }
+                    if (error as NSError).code != NSUserCancelledError {
+                        CustomSourceStore.shared.recordDiagnostic(
+                            fileName: String(localized: "从文件导入"), sourceName: nil,
+                            succeeded: false, message: error.localizedDescription)
+                        presentation.showError(error.localizedDescription)
+                    }
                 }
             }
+            #endif
             .sheet(isPresented: $presentation.showsLinkPrompt) {
                 CustomSourceLinkPrompt(presentation: presentation)
             }

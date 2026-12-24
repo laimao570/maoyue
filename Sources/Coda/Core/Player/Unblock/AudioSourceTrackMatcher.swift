@@ -14,11 +14,39 @@ enum AudioSourceTrackMatcher {
             .max { $0.1 < $1.1 }?.0
     }
 
+    /// For catalogs whose search carries no duration (Migu): a
+    /// duration-less candidate may still match, but only on an exact
+    /// title, the primary artist, and no album conflict — the missing
+    /// duration check is paid for with stricter text checks, and a
+    /// candidate that does carry a duration is judged normally.
+    static func bestAllowingUnknownDuration<Payload>(_ query: UnblockQuery,
+                                                     in candidates: [UnblockCandidate<Payload>]) -> Payload? {
+        candidates.prefix(candidateLimit)
+            .compactMap { candidate in
+                score(query, candidate, allowingUnknownDuration: true).map { (candidate.payload, $0) }
+            }
+            .max { $0.1 < $1.1 }?.0
+    }
+
     /// Nil rejects the candidate; a higher score is a closer match.
     static func score<Payload>(_ query: UnblockQuery, _ candidate: UnblockCandidate<Payload>) -> Int? {
-        guard query.durationMS > 0, candidate.durationMS > 0 else { return nil }
-        let difference = abs(candidate.durationMS - query.durationMS)
+        score(query, candidate, allowingUnknownDuration: false)
+    }
+
+    static func score<Payload>(_ query: UnblockQuery, _ candidate: UnblockCandidate<Payload>,
+                               allowingUnknownDuration: Bool) -> Int? {
+        guard query.durationMS > 0 else { return nil }
+        let durationKnown = candidate.durationMS > 0
+        guard durationKnown || allowingUnknownDuration else { return nil }
+        let difference = durationKnown ? abs(candidate.durationMS - query.durationMS) : 0
         guard difference <= maximumDurationDifferenceMS else { return nil }
+        if !durationKnown {
+            // No duration to lean on: exact title only, and the album
+            // must not contradict the track's own.
+            guard normalized(candidate.title) == normalized(query.title) else { return nil }
+            if !query.album.isEmpty, !candidate.album.isEmpty,
+               normalized(candidate.album) != normalized(query.album) { return nil }
+        }
 
         let exactTitle = normalized(candidate.title) == normalized(query.title)
         guard exactTitle || (!normalized(stripped(query.title)).isEmpty
@@ -34,6 +62,7 @@ enum AudioSourceTrackMatcher {
         guard offered.contains(primary) || normalized(candidate.artist).contains(primary) else { return nil }
 
         var score = 100 - difference / 100
+        if !durationKnown { score -= 30 }
         if exactTitle { score += 20 }
         if !query.album.isEmpty, normalized(candidate.album) == normalized(query.album) { score += 15 }
         if Set(offered) == Set(expected) { score += 10 }

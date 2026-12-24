@@ -13,9 +13,29 @@ import Security
 /// All JavaScript runs on `queue`, so the context is never touched from two
 /// threads at once.
 final class LXScriptRuntime: @unchecked Sendable {
-    /// Platform code (`wy`, `tx`, `kg`, `kw`, `mg`) → the quality tokens the
-    /// script declares for `musicUrl`.
+    /// Platform code (`wy`, `tx`, `kg`, `kw`, `mg`, `qs`) → the quality
+    /// tokens the script declares for `musicUrl`. The `qsvip` alias some
+    /// scripts declare for Qishui is normalised to `qs`.
     typealias Capabilities = [String: [String]]
+
+    /// What a script returned for `musicUrl`: the address plus any
+    /// encryption marker it carried (`ekey` for QQ, `spade_a` for
+    /// Qishui). The marker is passed through untouched — the custom
+    /// chain has no decryption layer for script streams, so a marked
+    /// address must never be played as if it were plain audio.
+    struct MusicURLResult: Sendable, Equatable {
+        let url: String
+        var ekey: String? = nil
+        var spadeA: String? = nil
+
+        /// The marker's name, for diagnostics; the value itself is
+        /// never written to logs or shown to the user.
+        var encryptionMarker: String? {
+            if ekey != nil { return "ekey" }
+            if spadeA != nil { return "spade_a" }
+            return nil
+        }
+    }
 
     struct UpdateNotice: Sendable, Equatable {
         let log: String
@@ -41,7 +61,9 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     static let initTimeout: TimeInterval = 12
-    static let callTimeout: TimeInterval = 15
+    /// One `musicUrl` call. Slow scripts chain several requests
+    /// before answering; 15 seconds cut working ones off.
+    static let callTimeout: TimeInterval = 20
     private static let log = Logger(subsystem: "com.5suodiaowei.heartbeat", category: "custom-source")
     private static let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -53,7 +75,7 @@ final class LXScriptRuntime: @unchecked Sendable {
     private let key = UUID().uuidString
     private var context: JSContext?
     private var initContinuation: CheckedContinuation<Capabilities, Error>?
-    private var calls: [String: CheckedContinuation<String, Error>] = [:]
+    private var calls: [String: CheckedContinuation<MusicURLResult, Error>] = [:]
     private var tasks: [String: URLSessionTask] = [:]
     private var isClosed = false
 
@@ -64,7 +86,9 @@ final class LXScriptRuntime: @unchecked Sendable {
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 15
+        // One lx.request may use the whole call budget; the call
+        // timeout above it is what bounds the script as a whole.
+        configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
         session = URLSession(configuration: configuration)
     }
@@ -120,14 +144,14 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     /// Asks the script for a playable URL.
-    func musicURL(platform: String, quality: String, musicInfo: [String: Any]) async throws -> String {
+    func musicURL(platform: String, quality: String, musicInfo: [String: Any]) async throws -> MusicURLResult {
         let id = UUID().uuidString
         let payload: [String: Any] = [
             "id": id, "source": platform, "action": "musicUrl",
             "info": ["type": quality, "musicInfo": musicInfo],
         ]
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MusicURLResult, Error>) in
                 queue.async { [self] in
                     guard context != nil, !isClosed else {
                         continuation.resume(throwing: RuntimeError.notLoaded)
@@ -166,7 +190,7 @@ final class LXScriptRuntime: @unchecked Sendable {
         continuation.resume(with: result)
     }
 
-    private func finishCall(_ id: String, _ result: Result<String, Error>) {
+    private func finishCall(_ id: String, _ result: Result<MusicURLResult, Error>) {
         calls.removeValue(forKey: id)?.resume(with: result)
     }
 
@@ -247,16 +271,31 @@ final class LXScriptRuntime: @unchecked Sendable {
         case "inited":
             let sources = data["sources"] as? [String: Any] ?? [:]
             var capabilities: Capabilities = [:]
-            for (platform, value) in sources {
+            for (declared, value) in sources {
                 guard let value = value as? [String: Any],
                       (value["actions"] as? [String] ?? []).contains("musicUrl") else { continue }
-                capabilities[platform] = value["qualitys"] as? [String] ?? []
+                // The preload already normalises qsvip → qs; do it
+                // here too so a stored or future declaration under
+                // the alias can never split into a second platform.
+                let platform = declared == "qsvip" ? "qs" : declared
+                let qualitys = value["qualitys"] as? [String] ?? []
+                capabilities[platform] = (capabilities[platform] ?? [])
+                    + qualitys.filter { !(capabilities[platform] ?? []).contains($0) }
             }
             finishInit(.success(capabilities))
         case "reply":
             guard let id = data["id"] as? String else { return }
             if data["ok"] as? Bool == true, let url = data["url"] as? String {
-                finishCall(id, .success(url))
+                // Encryption markers pass through untouched (capped
+                // like the preload caps them); deciding what a
+                // marked address means is the caller's job.
+                func marker(_ key: String) -> String? {
+                    guard let value = data[key] as? String, !value.isEmpty else { return nil }
+                    return String(value.prefix(32_768))
+                }
+                finishCall(id, .success(MusicURLResult(url: url,
+                                                       ekey: marker("ekey"),
+                                                       spadeA: marker("spade_a") ?? marker("spadeA"))))
             } else {
                 finishCall(id, .failure(RuntimeError.script(data["error"] as? String ?? String(localized: "音源没有返回有效地址"))))
             }

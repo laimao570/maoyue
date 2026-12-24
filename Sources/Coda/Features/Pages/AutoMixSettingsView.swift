@@ -116,6 +116,7 @@ struct AutoMixSettingsView: View {
             }
         }
         .navigationTitle("自动混音")
+        .tint(Theme.accent)
         .navigationBarTitleDisplayMode(.inline)
     }
 

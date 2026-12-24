@@ -2159,11 +2159,11 @@ final class PlayerService: ObservableObject {
                 // Fall through to the network resolve below.
             }
         }
-        // Official tier not first (or off): unblock tiers go first,
-        // same chain order as the main load.
-        if !settings.enableOfficialSource || !settings.sourceChainOrder.officialFirst {
-            let resolution = await UnblockResolver.resolve(track, quality: quality, excluding: [])
-            if let resolved = resolution.source {
+        if !settings.enableOfficialSource {
+            // Official sources off: custom sources only.
+            let resolution = await UnblockResolver.resolve(
+                track, quality: quality, excluding: [], purpose: .prefetch)
+            guard let resolved = resolution.source else { return nil }
             return CrossfadeAsset(
                 url: resolved.url, servedQuality: resolved.quality?.rawValue,
                 durationMS: nil, remoteURL: resolved.url, cacheLease: nil,
@@ -2171,39 +2171,34 @@ final class PlayerService: ObservableObject {
                 externalQualityTitle: nil, bitrate: resolved.bitrate.map { $0 / 1000 },
                 qishuiOption: nil
             )
-            }
-            // No unblock copy: official-off means no crossfade, but a
-            // reordered chain still falls through to the official tier.
-            if !settings.enableOfficialSource { return nil }
         }
-        // Official URL, then the custom sources when it comes back empty.
-        do {
-            if let data = try await NeteaseAPI.preferredSongURL(
-                id: track.id, quality: quality, alwaysHighest: settings.alwaysHighestAudioQuality
-            ), let address = data.url, let url = track.playbackURL(address) {
-                // A trial-only fragment is not something to crossfade into;
-                // the normal advance shows the trial notice instead.
-                guard data.freeTrialInfo == nil else { return nil }
-                let remote = NeteaseCDNHost.preferred(for: url)
-                return CrossfadeAsset(
-                    url: remote, servedQuality: data.resolvedAudioQuality?.rawValue ?? data.level,
-                    durationMS: data.time, remoteURL: remote, cacheLease: nil,
-                    external: nil, unblockDisplayName: nil, externalQualityTitle: nil,
-                    bitrate: data.br > 0 ? data.br / 1000 : nil,
-                    qishuiOption: track.platformSong?.source == .qishui ? data.qishuiQualityOption : nil
-                )
-            }
-        } catch {
-            // Fall through to the custom sources below.
+        // Official and third-party sources race in parallel at
+        // prefetch budget; a trial fragment never crossfades.
+        let alwaysHighest = settings.alwaysHighestAudioQuality
+        let race = await UnblockResolver.raceWithOfficial(
+            track, quality: quality, excluding: [], purpose: .prefetch
+        ) {
+            try await NeteaseAPI.preferredSongURL(
+                id: track.id, quality: quality, alwaysHighest: alwaysHighest)
         }
-        let resolution = await UnblockResolver.resolve(track, quality: quality, excluding: [])
-        guard let resolved = resolution.source else { return nil }
+        if let resolved = race.unblock {
+            return CrossfadeAsset(
+                url: resolved.url, servedQuality: resolved.quality?.rawValue,
+                durationMS: nil, remoteURL: resolved.url, cacheLease: nil,
+                external: resolved, unblockDisplayName: nil,
+                externalQualityTitle: nil, bitrate: resolved.bitrate.map { $0 / 1000 },
+                qishuiOption: nil
+            )
+        }
+        guard let data = race.data, data.freeTrialInfo == nil, let url = race.url else { return nil }
+        let remote = NeteaseCDNHost.preferred(for: url)
         return CrossfadeAsset(
-            url: resolved.url, servedQuality: resolved.quality?.rawValue,
-            durationMS: nil, remoteURL: resolved.url, cacheLease: nil,
-            external: resolved, unblockDisplayName: nil,
-            externalQualityTitle: nil, bitrate: resolved.bitrate.map { $0 / 1000 },
-            qishuiOption: nil
+            url: remote,
+            servedQuality: race.officialQuality?.rawValue ?? data.resolvedAudioQuality?.rawValue ?? data.level,
+            durationMS: data.time, remoteURL: remote, cacheLease: nil,
+            external: nil, unblockDisplayName: nil, externalQualityTitle: nil,
+            bitrate: data.br > 0 ? data.br / 1000 : nil,
+            qishuiOption: track.platformSong?.source == .qishui ? data.qishuiQualityOption : nil
         )
     }
 
@@ -2563,65 +2558,116 @@ final class PlayerService: ObservableObject {
             return
         }
 
-        // Source chain: when the official tier is not first (or
-        // official sources are off), custom/cross-platform tiers go
-        // first, ordered between themselves by the chain setting;
-        // the official attempt below is then the fallback.
-        if !settings.enableOfficialSource || !settings.sourceChainOrder.officialFirst {
+        var data: SongURLData?
+        var resolvedURL: URL?
+        var officialQuality: AudioQuality?
+        var qishuiRefusal: Error?
+        if !settings.enableOfficialSource {
+            // Official sources off: custom sources first, the
+            // logged-in account's platform only as fallback, and a
+            // trial fragment last of all.
             let unblocked = await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt)
             if unblockFailureReason == nil { unblockFailureReason = unblocked.failureReason }
             if unblocked.loaded { return }
             guard generation == resolveGeneration else { return }
-        }
-
-        var data: SongURLData?
-        var qishuiRefusal: Error?
-        do {
-            if let highestSource {
-                data = highestSource
-            } else {
-                data = try await NeteaseAPI.preferredSongURL(id: track.id,
-                    quality: SettingsManager.shared.preferredPlaybackQuality,
-                    alwaysHighest: SettingsManager.shared.alwaysHighestAudioQuality)
-            }
-        } catch {
-            guard generation == resolveGeneration else { return }
-            if track.platformSong?.source == .qishui {
-                // Without membership or rights, look for the song elsewhere.
-                guard (error as? QishuiError)?.invitesUnblock == true else {
-                    isPlaying = false
-                    ToastCenter.shared.show(error.localizedDescription)
-                    return
+            do {
+                if let highestSource {
+                    data = highestSource
+                } else {
+                    data = try await NeteaseAPI.preferredSongURL(id: track.id,
+                        quality: SettingsManager.shared.preferredPlaybackQuality,
+                        alwaysHighest: SettingsManager.shared.alwaysHighestAudioQuality)
                 }
-                qishuiRefusal = error
-            } else if ConnectivityFailure.matches(error) {
-                // A download covers a request that died on the network. Anything
-                // else keeps upstream's path: third-party sources, then the cache.
-                if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
-                    await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+            } catch {
+                guard generation == resolveGeneration else { return }
+                if track.platformSong?.source == .qishui {
+                    guard (error as? QishuiError)?.invitesUnblock == true else {
+                        isPlaying = false
+                        ToastCenter.shared.show(error.localizedDescription)
+                        return
+                    }
+                    qishuiRefusal = error
+                } else if ConnectivityFailure.matches(error) {
+                    if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
+                        await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+                        return
+                    }
+                    guard generation == resolveGeneration else { return }
+                    if usesOfflineQueue {
+                        if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
+                        guard generation == resolveGeneration else { return }
+                        unavailableOffline(track, generation: generation)
+                        return
+                    }
+                }
+            }
+            if let urlString = data?.url {
+                resolvedURL = track.playbackURL(urlString)
+            }
+        } else {
+            // Official and third-party sources race in parallel;
+            // the chain order only decides who starts first. A full
+            // stream meeting the requested tier wins at once, a
+            // below-tier stream opens the catch-up window, and the
+            // trial fragment plays only when nothing full exists.
+            let preferred = SettingsManager.shared.preferredPlaybackQuality
+            let alwaysHighest = SettingsManager.shared.alwaysHighestAudioQuality
+            let prefetched = highestSource
+            let race = await UnblockResolver.raceWithOfficial(
+                track, quality: preferred, excluding: attemptedUnblockSources
+            ) {
+                if let prefetched { return prefetched }
+                return try await NeteaseAPI.preferredSongURL(
+                    id: track.id, quality: preferred, alwaysHighest: alwaysHighest)
+            }
+            guard generation == resolveGeneration else { return }
+            attemptedUnblockSources.formUnion(race.attemptedSources)
+            if unblockFailureReason == nil { unblockFailureReason = race.failureReason }
+            if let unblocked = race.unblock {
+                if await loadUnblockedSource(track, unblocked, generation: generation,
+                                              resumeAt: resumeAt) {
                     return
                 }
                 guard generation == resolveGeneration else { return }
-                if usesOfflineQueue {
-                    if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
-                    guard generation == resolveGeneration else { return }
-                    unavailableOffline(track, generation: generation)
-                    return
+                // The winning address probed live but would not load:
+                // fall back to the official answer rather than
+                // declaring the track unplayable.
+                data = try? await NeteaseAPI.preferredSongURL(
+                    id: track.id, quality: preferred, alwaysHighest: alwaysHighest)
+                if let urlString = data?.url {
+                    resolvedURL = track.playbackURL(urlString)
+                }
+            } else {
+                data = race.data
+                resolvedURL = race.url
+                officialQuality = race.officialQuality
+                if resolvedURL == nil, let error = race.officialError {
+                    if track.platformSong?.source == .qishui {
+                        // Without membership or rights, third parties
+                        // already had their chance in the race.
+                        guard (error as? QishuiError)?.invitesUnblock == true else {
+                            isPlaying = false
+                            ToastCenter.shared.show(error.localizedDescription)
+                            return
+                        }
+                        qishuiRefusal = error
+                    } else if ConnectivityFailure.matches(error) {
+                        // A download covers a request that died on
+                        // the network.
+                        if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
+                            await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+                            return
+                        }
+                        guard generation == resolveGeneration else { return }
+                        if usesOfflineQueue {
+                            if cacheEnabled, await loadFallbackCache(for: track, generation: generation, resumeAt: resumeAt) { return }
+                            guard generation == resolveGeneration else { return }
+                            unavailableOffline(track, generation: generation)
+                            return
+                        }
+                    }
                 }
             }
-        }
-        guard generation == resolveGeneration else { return }
-
-        var resolvedURL: URL?
-        if let urlString = data?.url {
-            resolvedURL = track.playbackURL(urlString)
-        }
-
-        // NetEase refused the request. Try other providers.
-        if resolvedURL == nil || data?.freeTrialInfo != nil {
-            let unblocked = await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt)
-            if unblockFailureReason == nil { unblockFailureReason = unblocked.failureReason }
-            if unblocked.loaded { return }
         }
         guard generation == resolveGeneration else { return }
 
@@ -2637,7 +2683,7 @@ final class PlayerService: ObservableObject {
             return
         }
 
-        servedQuality = data?.resolvedAudioQuality?.rawValue ?? data?.level
+        servedQuality = officialQuality?.rawValue ?? data?.resolvedAudioQuality?.rawValue ?? data?.level
         servedQishuiQualityOption = track.platformSong?.source == .qishui ? data?.qishuiQualityOption : nil
         reportingBitrate = data.flatMap { $0.br > 0 ? $0.br / 1000 : nil }
         if data?.freeTrialInfo != nil {
@@ -2664,9 +2710,23 @@ final class PlayerService: ObservableObject {
         )
         attemptedUnblockSources.formUnion(resolution.attemptedSources)
         guard let unblocked = resolution.source else { return (false, resolution.failureReason) }
+        let loaded = await loadUnblockedSource(track, unblocked, generation: generation,
+                                               requiresActivePlayback: requiresActivePlayback,
+                                               resumeAt: resumeAt)
+        return (loaded, nil)
+    }
+
+    /// Loads a third-party stream that already won its race.
+    private func loadUnblockedSource(
+        _ track: Track,
+        _ unblocked: ResolvedAudioSource,
+        generation: Int,
+        requiresActivePlayback: Bool = false,
+        resumeAt: TimeInterval = 0
+    ) async -> Bool {
         guard generation == resolveGeneration,
               !requiresActivePlayback || isPlaying
-        else { return (false, nil) }
+        else { return false }
 
         currentUnblockSourceID = unblocked.id
         unblockSource = unblocked.displayName
@@ -2684,9 +2744,9 @@ final class PlayerService: ObservableObject {
             generation: generation,
             resumeAt: resumeAt
         )
-        guard case .loaded = loadResult else { return (false, nil) }
+        guard case .loaded = loadResult else { return false }
 
-        return (true, nil)
+        return true
     }
 
     private func handleUnplayable(_ track: Track, reason explicitReason: String? = nil) {

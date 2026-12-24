@@ -139,26 +139,32 @@ enum LyricCoverTiming {
 /// zero on the system's clock and loops at its end, so alignment
 /// can only be chosen at mount time, by what frame zero shows.
 ///
-/// Root-cause architecture (replacing the 8 s segment pipeline,
-/// whose renders on a locked, throttled phone could not reliably
-/// finish inside one segment, so mounts landed late, the column
-/// fell behind the artist-row lyric, and the old segment looped):
-/// render the WHOLE song once (720x960 tall 3:4, 12 fps timeline,
-/// H.264, sparse frames at visual-change times), cache it per
-/// track + lyrics version + translation/ambience/duet settings,
-/// and mount it once. When mounting mid-song (render finished
-/// late, cache hit after a seek, resume), a passthrough trim of
-/// the cached whole file starting at the current position is
-/// mounted instead, so frame zero is the current lyric and the
-/// video then runs on the song timeline with no further mounts
-/// to miss. Seek/resume re-trims and re-mounts; the trim is a
-/// sample copy, not a re-render. The segment pipeline remains
-/// only as a fallback for very long songs and whole-render
-/// failure. Trade-off, stated plainly: first play of a song
-/// waits for the whole render behind the static cover (cache
-/// hits mount at once), and a whole-song file is longer than
-/// Apple's preferred loop length, so a system-side refusal
-/// would show in the settings diagnostic as mounted-but-static.
+/// Root-cause architecture: segments first, whole song as a
+/// background upgrade. The whole-song-only design left the
+/// static cover up for the entire first render (no timeout, and
+/// the render held the serial heavy-work slot), and a long file
+/// the system silently refuses still reported as mounted. The
+/// 8 s segment pipeline alone could not reliably render inside
+/// one segment on a locked, throttled phone, so mounts landed
+/// late and the column fell behind. Combined: the first segment
+/// renders the moment lyrics arrive and mounts as soon as it
+/// lands (a late segment is passthrough-trimmed to the current
+/// position instead of discarded, so it can never livelock),
+/// while the WHOLE song (720x960 tall 3:4, 12 fps timeline,
+/// H.264, sparse frames at visual-change times, cached per
+/// track + lyrics version + translation/ambience/duet settings)
+/// renders behind it at low priority — it never takes the
+/// heavy-work slot and pauses feeding frames whenever a segment
+/// render is pending, so segments always win the CPU. When the
+/// whole file lands it is trimmed to the current position and
+/// replaces the segments (frame zero is the current lyric, no
+/// further boundaries to miss; seek/resume re-trims). A whole
+/// render that times out or fails is cancelled and the segments
+/// simply continue. Trade-off, stated plainly: a whole-song
+/// file is longer than Apple's preferred loop length, so a
+/// system-side refusal would show in the settings diagnostic
+/// as mounted-but-static; the segment layer underneath is what
+/// the user sees until the upgrade actually lands.
 ///
 /// The original cover fills the 720x960 canvas moderately blurred
 /// and darkened — its shapes and colours still read as atmosphere,
@@ -230,10 +236,52 @@ enum LyricCoverRenderer {
                       ambience: ambience, duetSides: duetSides)
     }
 
-    /// Renders (or reuses) the whole song from position zero.
-    /// `duration` should run a few seconds past the song end so
-    /// the system loop restart does not flash the first line
-    /// before the next track's metadata replaces this one.
+    /// Render/trim outcome with the failure reason attached:
+    /// a bare nil left the settings diagnostic unable to tell a
+    /// writer failure from a cancellation from an empty file,
+    /// which is exactly the information a device-only bug needs.
+    enum Outcome: Sendable {
+        case success(URL)
+        case failure(String)
+        case cancelled
+
+        var url: URL? {
+            if case .success(let url) = self { return url }
+            return nil
+        }
+    }
+
+    /// Fingerprint of one lyrics version, so a whole-song render
+    /// that finishes after the lyrics source changed mid-song is
+    /// recognised as stale instead of upgrading over the
+    /// segments that already show the new lyrics.
+    static func lyricsFingerprint(_ lyrics: [TimedLyricLine]) -> String {
+        lyricsHash(lyrics)
+    }
+
+    /// Renders (or reuses) the whole song from position zero at
+    /// low priority: no heavy-work slot, utility QoS, and frame
+    /// feeding pauses while any segment render is pending, so
+    /// the visible segment layer is never starved by the upgrade
+    /// rendering behind it. `duration` should run a few seconds
+    /// past the song end so the system loop restart does not
+    /// flash the first line before the next track's metadata
+    /// replaces this one.
+    static func renderWholeDetailed(for track: Track,
+                                    cover: UIImage?,
+                                    lyrics: [TimedLyricLine],
+                                    token: CoverWorkToken,
+                                    duration: TimeInterval,
+                                    showTranslation: Bool,
+                                    ambience: LyricAmbience? = nil,
+                                    duetSides: [String: LyricDuetSide] = [:]) async -> Outcome {
+        await renderSegmentDetailed(for: track, cover: cover, lyrics: lyrics,
+                                    token: token, start: 0, duration: duration,
+                                    showTranslation: showTranslation,
+                                    ambience: ambience, duetSides: duetSides,
+                                    lowPriority: true)
+    }
+
     static func renderWhole(for track: Track,
                             cover: UIImage?,
                             lyrics: [TimedLyricLine],
@@ -242,31 +290,37 @@ enum LyricCoverRenderer {
                             showTranslation: Bool,
                             ambience: LyricAmbience? = nil,
                             duetSides: [String: LyricDuetSide] = [:]) async -> URL? {
-        await renderSegment(for: track, cover: cover, lyrics: lyrics,
-                            token: token, start: 0, duration: duration,
-                            showTranslation: showTranslation,
-                            ambience: ambience, duetSides: duetSides)
+        await renderWholeDetailed(for: track, cover: cover, lyrics: lyrics,
+                                  token: token, duration: duration,
+                                  showTranslation: showTranslation,
+                                  ambience: ambience, duetSides: duetSides).url
     }
 
-    /// Passthrough trim of a cached whole-song file from `start`
-    /// to its end: mounting the result mid-song puts frame zero
-    /// on the current lyric. Sample copy only (no re-encode), so
-    /// it lands in well under a second; cached per start position.
-    /// Accuracy rests on the export's edit list presenting from
-    /// the requested time (the artwork player is AVPlayerLayer
-    /// based); keyframes every second bound any residual offset.
-    static func trimmedRemaining(of whole: URL,
-                                 from start: TimeInterval,
-                                 token: CoverWorkToken) async -> URL? {
-        if start < 0.35 { return whole }
-        guard !token.isCancelled else { return nil }
+    /// Passthrough trim of a rendered file (whole song, or one
+    /// segment that landed late) from `start` seconds into the
+    /// file to its end: mounting the result puts frame zero on
+    /// the current lyric instead of discarding a late render.
+    /// Sample copy only (no re-encode), so it lands in well
+    /// under a second; cached per start position. Accuracy rests
+    /// on the export's edit list presenting from the requested
+    /// time (the artwork player is AVPlayerLayer based);
+    /// keyframes every second bound any residual offset.
+    static func trimmedRemainingDetailed(of whole: URL,
+                                         from start: TimeInterval,
+                                         token: CoverWorkToken) async -> Outcome {
+        if start < 0.35 { return .success(whole) }
+        guard !token.isCancelled else { return .cancelled }
         let startMS = Int((start * 1000).rounded())
         let output = directory.appendingPathComponent(
             "lyric-trim-\(stableHash(whole.lastPathComponent))-\(startMS).mp4")
-        if usable(output) { return output }
+        if usable(output) { return .success(output) }
         let asset = AVURLAsset(url: whole)
-        guard let duration = try? await asset.load(.duration),
-              duration.seconds - start > 1 else { return nil }
+        guard let duration = try? await asset.load(.duration) else {
+            return .failure("读取渲染文件时长失败")
+        }
+        guard duration.seconds - start > 0.5 else {
+            return .failure("裁剪后剩余不足 0.5 秒")
+        }
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(
@@ -274,7 +328,7 @@ enum LyricCoverRenderer {
         try? FileManager.default.removeItem(at: temporary)
         guard let session = AVAssetExportSession(
             asset: asset, presetName: AVAssetExportPresetPassthrough)
-        else { return nil }
+        else { return .failure("裁剪导出器初始化失败") }
         session.outputURL = temporary
         session.outputFileType = .mp4
         session.timeRange = CMTimeRange(
@@ -287,19 +341,28 @@ enum LyricCoverRenderer {
                 continuation.resume(returning: session.status == .completed)
             }
         }
-        guard completed, !token.isCancelled, usable(temporary) else {
+        guard completed, usable(temporary) else {
             try? FileManager.default.removeItem(at: temporary)
-            return nil
+            if token.isCancelled { return .cancelled }
+            return .failure("裁剪导出失败："
+                + (session.error?.localizedDescription
+                   ?? "状态 \(session.status.rawValue)"))
         }
         try? FileManager.default.removeItem(at: output)
         do {
             try FileManager.default.moveItem(at: temporary, to: output)
         } catch {
             try? FileManager.default.removeItem(at: temporary)
-            return nil
+            return .failure("裁剪文件落盘失败：\(error.localizedDescription)")
         }
         pruneCache(keeping: output)
-        return output
+        return .success(output)
+    }
+
+    static func trimmedRemaining(of whole: URL,
+                                 from start: TimeInterval,
+                                 token: CoverWorkToken) async -> URL? {
+        await trimmedRemainingDetailed(of: whole, from: start, token: token).url
     }
 
     private static func segmentURL(for track: Track,
@@ -363,26 +426,33 @@ enum LyricCoverRenderer {
     /// Renders (or reuses) the tall segment covering exactly
     /// `[start, start + duration)` on the song timeline. Frame zero
     /// is the lyric state at `start`, so mounting it at that
-    /// position is in sync; mounting it late is late by that much,
-    /// which is why the caller pre-renders and mounts on boundary.
-    /// Takes the shared heavy-work slot itself (serial, cancellable
-    /// per frame through `token`).
-    static func renderSegment(for track: Track,
-                              cover: UIImage?,
-                              lyrics: [TimedLyricLine],
-                              token: CoverWorkToken,
-                              start: TimeInterval,
-                              duration: TimeInterval,
-                              showTranslation: Bool,
-                              ambience: LyricAmbience? = nil,
-                              duetSides: [String: LyricDuetSide] = [:]) async -> URL? {
+    /// position is in sync; a segment that lands late is trimmed
+    /// to the current position by the caller, never discarded.
+    /// Foreground (segment) renders take the shared heavy-work
+    /// slot (serial, cancellable per frame through `token`) and
+    /// register as pending so a low-priority whole-song render
+    /// pauses behind them; low-priority renders skip the slot
+    /// entirely — holding it for a whole song is what queued
+    /// every segment behind the upgrade and starved the layer
+    /// the user was actually looking at.
+    static func renderSegmentDetailed(for track: Track,
+                                      cover: UIImage?,
+                                      lyrics: [TimedLyricLine],
+                                      token: CoverWorkToken,
+                                      start: TimeInterval,
+                                      duration: TimeInterval,
+                                      showTranslation: Bool,
+                                      ambience: LyricAmbience? = nil,
+                                      duetSides: [String: LyricDuetSide] = [:],
+                                      lowPriority: Bool = false) async -> Outcome {
         if let cached = cachedSegment(for: track, lyrics: lyrics,
                                       start: start, duration: duration,
                                       showTranslation: showTranslation,
                                       ambience: ambience, duetSides: duetSides) {
-            return cached
+            return .success(cached)
         }
-        guard !token.isCancelled, duration > 0.5 else { return nil }
+        guard !token.isCancelled else { return .cancelled }
+        guard duration > 0.5 else { return .failure("渲染时长过短") }
         let url = segmentURL(for: track, lyrics: lyrics,
                              start: start, duration: duration,
                              showTranslation: showTranslation,
@@ -395,18 +465,18 @@ enum LyricCoverRenderer {
                 inFlightLock.unlock()
                 let result = await existing.value
                 if existingToken?.isCancelled == true, !token.isCancelled,
-                   result == nil {
+                   result.url == nil {
                     continue
                 }
                 return result
             }
-            let task = Task {
+            let task = Task(priority: lowPriority ? .utility : .userInitiated) {
                 await renderSegmentImpl(for: track, cover: cover, lyrics: lyrics,
                                         token: token, start: start,
                                         duration: duration,
                                         showTranslation: showTranslation,
                                         ambience: ambience, duetSides: duetSides,
-                                        url: url)
+                                        url: url, lowPriority: lowPriority)
             }
             inFlight[flightKey] = task
             inFlightTokens[flightKey] = token
@@ -423,9 +493,40 @@ enum LyricCoverRenderer {
         }
     }
 
+    static func renderSegment(for track: Track,
+                              cover: UIImage?,
+                              lyrics: [TimedLyricLine],
+                              token: CoverWorkToken,
+                              start: TimeInterval,
+                              duration: TimeInterval,
+                              showTranslation: Bool,
+                              ambience: LyricAmbience? = nil,
+                              duetSides: [String: LyricDuetSide] = [:]) async -> URL? {
+        await renderSegmentDetailed(for: track, cover: cover, lyrics: lyrics,
+                                    token: token, start: start,
+                                    duration: duration,
+                                    showTranslation: showTranslation,
+                                    ambience: ambience,
+                                    duetSides: duetSides).url
+    }
+
     private static let inFlightLock = NSLock()
-    private static var inFlight: [String: Task<URL?, Never>] = [:]
+    private static var inFlight: [String: Task<Outcome, Never>] = [:]
     private static var inFlightTokens: [String: CoverWorkToken] = [:]
+
+    /// Segment renders currently pending or running. A
+    /// low-priority whole-song render polls this in its writer
+    /// loop and stops feeding frames while it is non-zero, so
+    /// the segment the lock screen is waiting for always gets
+    /// the CPU first even though the whole render no longer
+    /// queues through the heavy-work slot.
+    private static let foregroundLock = NSLock()
+    private static var foregroundRenderCount = 0
+
+    private static var foregroundRenderPending: Bool {
+        foregroundLock.lock(); defer { foregroundLock.unlock() }
+        return foregroundRenderCount > 0
+    }
 
     private static func renderSegmentImpl(for track: Track,
                                           cover: UIImage?,
@@ -436,16 +537,40 @@ enum LyricCoverRenderer {
                                           showTranslation: Bool,
                                           ambience: LyricAmbience?,
                                           duetSides: [String: LyricDuetSide],
-                                          url: URL) async -> URL? {
+                                          url: URL,
+                                          lowPriority: Bool) async -> Outcome {
+        if !lowPriority {
+            foregroundLock.lock()
+            foregroundRenderCount += 1
+            foregroundLock.unlock()
+        }
+        defer {
+            if !lowPriority {
+                foregroundLock.lock()
+                foregroundRenderCount -= 1
+                foregroundLock.unlock()
+            }
+        }
         let sung = lyrics
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { $0.time < $1.time }
-        guard !sung.isEmpty else { return nil }
-        guard await CoverWorkGate.acquireHeavy(token) else {
-            return cachedSegment(for: track, lyrics: lyrics,
-                                 start: start, duration: duration,
-                                 showTranslation: showTranslation,
-                                 ambience: ambience, duetSides: duetSides)
+        guard !sung.isEmpty else { return .failure("无可用歌词行") }
+        // Only foreground renders take the serial heavy slot.
+        // The low-priority whole render yields through
+        // `foregroundRenderPending` instead of queueing here.
+        var holdsHeavySlot = false
+        if !lowPriority {
+            guard await CoverWorkGate.acquireHeavy(token) else {
+                if let cached = cachedSegment(
+                    for: track, lyrics: lyrics, start: start,
+                    duration: duration, showTranslation: showTranslation,
+                    ambience: ambience, duetSides: duetSides) {
+                    return .success(cached)
+                }
+                return token.isCancelled
+                    ? .cancelled : .failure("等待重活槽时被取消")
+            }
+            holdsHeavySlot = true
         }
         var segment = makeSegment(sung: sung, start: start, duration: duration)
         segment.showTranslation = showTranslation
@@ -453,28 +578,45 @@ enum LyricCoverRenderer {
         segment.duetSides = duetSides
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
-        var result: URL?
+        var outcome: Outcome
         do {
             try await render(segment: segment, cover: cover,
                              size: CGSize(width: 720, height: 960),
-                             to: url, token: token)
-            if usable(url) { result = url }
+                             to: url, token: token,
+                             lowPriority: lowPriority)
+            if usable(url) {
+                outcome = .success(url)
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                outcome = .failure("渲染输出文件缺失或过小")
+            }
+        } catch is CancellationError {
+            try? FileManager.default.removeItem(at: url)
+            outcome = .cancelled
         } catch {
             if !token.isCancelled {
                 log.warning("歌词封面渲染失败：\(String(describing: error), privacy: .public)")
             }
             try? FileManager.default.removeItem(at: url)
+            outcome = token.isCancelled
+                ? .cancelled
+                : .failure(error.localizedDescription)
         }
-        await CoverWorkGate.releaseHeavy()
-        if result != nil { pruneCache(keeping: url) }
-        return result
+        if holdsHeavySlot { await CoverWorkGate.releaseHeavy() }
+        if outcome.url != nil { pruneCache(keeping: url) }
+        return outcome
     }
 
     private static func pruneCache(keeping current: URL) {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: keys) else { return }
+        // Never prune an in-progress render/trim temp file: with
+        // segments and the background whole render writing into
+        // the same directory, a segment's prune could otherwise
+        // delete the whole render's temp file mid-write.
         let dated = files
+            .filter { !$0.lastPathComponent.contains(".tmp.") }
             .map { url -> (URL, Date, Int64) in
                 let values = try? url.resourceValues(forKeys: Set(keys))
                 return (url,
@@ -816,7 +958,19 @@ enum LyricCoverRenderer {
 
     // MARK: - Video writer
 
-    private enum RenderError: Error { case writerSetup }
+    private enum RenderError: LocalizedError {
+        case writerSetup
+        case backgroundFailed
+        case appendFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .writerSetup: return "视频写入器初始化失败"
+            case .backgroundFailed: return "封面背景生成失败"
+            case .appendFailed: return "视频帧写入失败"
+            }
+        }
+    }
 
     /// One render at a 12 fps timeline, H.264 high profile at
     /// 0.9 Mbps on a 720x960 canvas. The picture is mostly static
@@ -833,7 +987,8 @@ enum LyricCoverRenderer {
                                cover: UIImage?,
                                size: CGSize,
                                to url: URL,
-                               token: CoverWorkToken) async throws {
+                               token: CoverWorkToken,
+                               lowPriority: Bool) async throws {
         if token.isCancelled { throw CancellationError() }
         let schedule = frameTimes(segment: segment)
         let total = schedule.count
@@ -876,16 +1031,18 @@ enum LyricCoverRenderer {
               !token.isCancelled else {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: temporary)
-            throw token.isCancelled ? CancellationError() : RenderError.writerSetup
+            throw token.isCancelled ? CancellationError() : RenderError.backgroundFailed
         }
         let laidOut = layout(segment: segment, size: size)
-        // userInitiated, not utility: this render is on the lock
+        // Segment renders are userInitiated: they are on the lock
         // screen's critical path, and at utility QoS a locked
-        // phone throttled it past the segment boundary again and
-        // again. It is one short render at a time through the
-        // heavy gate, so the higher QoS cannot flood the CPU.
+        // phone throttled them past the segment boundary again
+        // and again. The background whole-song render is utility
+        // and additionally pauses below while a segment render
+        // is pending, so the upgrade never starves the layer
+        // already on screen.
         let queue = DispatchQueue(label: "com.maoyue.lyric-cover-render",
-                                  qos: .userInitiated)
+                                  qos: lowPriority ? .utility : .userInitiated)
         var index = 0
         var appendFailed = false
         var finished = false
@@ -893,6 +1050,18 @@ enum LyricCoverRenderer {
             input.requestMediaDataWhenReady(on: queue) {
                 guard !finished else { return }
                 while input.isReadyForMoreMediaData && index < total {
+                    // Low-priority (whole-song) render yields the
+                    // CPU to any pending segment render. Blocking
+                    // this dedicated writer queue is safe: segment
+                    // renders run on their own queue, presentation
+                    // timestamps are song time not wall time, and
+                    // the token check keeps timeout/track-change
+                    // cancellation responsive while paused.
+                    if lowPriority {
+                        while foregroundRenderPending, !token.isCancelled {
+                            Thread.sleep(forTimeInterval: 0.1)
+                        }
+                    }
                     if token.isCancelled {
                         finished = true
                         input.markAsFinished()
@@ -933,7 +1102,9 @@ enum LyricCoverRenderer {
         }
         guard !appendFailed, writer.status == .completed else {
             try? FileManager.default.removeItem(at: temporary)
-            throw writer.error ?? RenderError.writerSetup
+            throw writer.error
+                ?? (appendFailed ? RenderError.appendFailed
+                                 : RenderError.writerSetup)
         }
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.moveItem(at: temporary, to: url)

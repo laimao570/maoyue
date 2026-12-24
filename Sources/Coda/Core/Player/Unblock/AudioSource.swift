@@ -95,6 +95,46 @@ enum AudioSourceChainOrder: String, CaseIterable, Identifiable, Sendable {
     static let `default`: AudioSourceChainOrder = .officialCustomCross
 }
 
+/// Why a stream is being resolved; budgets differ (a prefetch must not
+/// hold the next track hostage, a quality-menu probe must not sweep
+/// every script at full playback budget four times over).
+enum UnblockPurpose: Sendable {
+    case playback
+    /// Prefetch skips Qishui, which downloads the whole file up front.
+    case prefetch
+    case qualityOptions
+}
+
+extension AudioQuality {
+    /// Ladder position for race decisions: a candidate at or above the
+    /// requested tier is 达标 and stops the race at once; below it, the
+    /// race keeps going for the catch-up window hoping a better tier
+    /// is still on its way.
+    var unblockRank: Int {
+        switch self {
+        case .standard: return 0
+        case .higher: return 1
+        case .exhigh: return 2
+        case .lossless: return 3
+        case .hires: return 4
+        case .jyeffect: return 5
+        case .sky: return 6
+        case .jymaster: return 7
+        }
+    }
+
+    func meetsUnblockTarget(_ target: AudioQuality) -> Bool {
+        unblockRank >= target.unblockRank
+    }
+
+    /// Catch-up window after the first acceptable-but-below-target
+    /// stream: lossless requests wait longer, because the scripts
+    /// that can serve FLAC are usually the slower ones.
+    var unblockCatchUpWindow: TimeInterval {
+        unblockRank >= AudioQuality.lossless.unblockRank ? 6.5 : 2.5
+    }
+}
+
 /// A playable stream and the tier it actually serves, when known.
 struct UnblockStream: Sendable, Equatable {
     let url: URL
@@ -103,6 +143,22 @@ struct UnblockStream: Sendable, Equatable {
     var bitrate: Int? = nil
     /// The unified quality title, with the reported or estimated bitrate.
     var title: String? = nil
+    /// The address already passed the Range probe (live, not a trial
+    /// fragment or a fake low-bitrate file), so the resolver need not
+    /// probe it again.
+    var probed: Bool = false
+    /// The probe could not confirm the address (timeout, a server
+    /// that refuses Range) but nothing proved it dead either: usable
+    /// as a fallback, never a reason to stop the race early.
+    var unverified: Bool = false
+    /// The producing race already spent its catch-up window looking
+    /// for a better tier, so an outer race should only grant a short
+    /// grace instead of a second full window.
+    var catchUpExhausted: Bool = false
+
+    func meetsTarget(_ target: AudioQuality) -> Bool {
+        !unverified && (quality?.meetsUnblockTarget(target) ?? false)
+    }
 }
 
 struct ResolvedAudioSource: Sendable {
@@ -113,8 +169,29 @@ struct ResolvedAudioSource: Sendable {
     let bitrate: Int?
     /// The unified quality title, with the reported or estimated bitrate.
     let title: String?
+    /// Probe-inconclusive address kept as a fallback (see UnblockStream).
+    var unverified: Bool = false
+    var catchUpExhausted: Bool = false
 
     var displayName: String { id.displayName }
+
+    init(id: AudioSourceID, stream: UnblockStream) {
+        self.id = id
+        url = stream.url
+        quality = stream.quality
+        bitrate = stream.bitrate
+        title = stream.title
+        unverified = stream.unverified
+        catchUpExhausted = stream.catchUpExhausted
+    }
+
+    init(id: AudioSourceID, url: URL, quality: AudioQuality?, bitrate: Int?, title: String?) {
+        self.id = id
+        self.url = url
+        self.quality = quality
+        self.bitrate = bitrate
+        self.title = title
+    }
 }
 
 /// The platform-neutral description of the song being looked for.
@@ -132,6 +209,9 @@ struct UnblockQuery: Sendable, Hashable {
     var qqMediaMid: String? = nil
     var kugouHash: String? = nil
     var kugouAlbumAudioID: String? = nil
+    /// The track's own Qishui track ID (platformSongID is a hashed
+    /// identifier, not this), for custom scripts declaring qs.
+    var qishuiTrackID: String? = nil
 
     init(track: Track) {
         let platform = track.platformSong.map { MusicProvider(rawValue: $0.source.rawValue) ?? .netease } ?? .netease
@@ -147,6 +227,7 @@ struct UnblockQuery: Sendable, Hashable {
             qqMediaMid = song.qqMediaMid
             kugouHash = song.kugouHash
             kugouAlbumAudioID = song.kugouAlbumAudioId
+            qishuiTrackID = song.qishui?.trackID
         }
     }
 
@@ -161,6 +242,22 @@ struct UnblockQuery: Sendable, Hashable {
 
     var keyword: String {
         "\(title) \(artists.first ?? "")".trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Stable per-track key for the race memory (good-address cache,
+    /// remembered winning source, short failure memory). Platform IDs
+    /// when the track carries them, else title/artist/duration.
+    var raceKey: String {
+        let identity: String
+        if let neteaseID { identity = "wy:\(neteaseID)" }
+        else if let qqMid { identity = "tx:\(qqMid)" }
+        else if let kugouHash { identity = "kg:\(kugouHash.lowercased())" }
+        else if let platformSongID { identity = "\(origin.rawValue):\(platformSongID)" }
+        else {
+            identity = "\(origin.rawValue):\(AudioSourceTrackMatcher.normalized(title))"
+                + "|\(AudioSourceTrackMatcher.normalized(artists.first ?? ""))|\(durationMS / 1000)"
+        }
+        return identity
     }
 }
 
@@ -181,8 +278,16 @@ protocol UnblockSource: Sendable {
     func isSignedIn() async -> Bool
     /// A full-length stream of the same recording, or nil when there is none.
     func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream?
+    /// Purpose-aware resolve; sources with a sweep budget override this.
+    func resolve(_ query: UnblockQuery, quality: AudioQuality, purpose: UnblockPurpose) async throws -> UnblockStream?
     /// Every tier this source serves for the recording, titled like the platform menus.
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption]
+}
+
+extension UnblockSource {
+    func resolve(_ query: UnblockQuery, quality: AudioQuality, purpose: UnblockPurpose) async throws -> UnblockStream? {
+        try await resolve(query, quality: quality)
+    }
 }
 
 enum AudioSourceProviderError: LocalizedError {
@@ -190,6 +295,9 @@ enum AudioSourceProviderError: LocalizedError {
     case invalidURL
     case missingBitrate
     case missingStreamURL
+    /// The address was probed and turned out dead, a trial fragment,
+    /// or a fake low-bitrate file; the race moves to the next source.
+    case rejectedStream
 
     var errorDescription: String? {
         switch self {
@@ -197,6 +305,7 @@ enum AudioSourceProviderError: LocalizedError {
         case .invalidURL: return "音源链接无效"
         case .missingBitrate: return "音源没有返回码率"
         case .missingStreamURL: return "音源没有返回播放链接"
+        case .rejectedStream: return "音源地址探活未通过（试听或失效地址）"
         }
     }
 }

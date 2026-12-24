@@ -1,23 +1,36 @@
 import Foundation
 
-/// The user's imported custom sources, as one unblock source. Enabled
-/// scripts are tried in speed-test order (fastest node first, untested
-/// in list order, unreachable last), capped at the first few; within a
-/// script, the track's own platform
-/// goes first (with its own song ID), then NetEase, QQ Music and KuGou, whose
-/// song IDs Coda can find by search.
+/// The user's imported custom sources, raced as one unblock source.
+///
+/// Every enabled script × every platform it declares is a job; jobs
+/// run in rounds (each script's best platform first, then the next
+/// platform, and so on) with bounded concurrency and one in-flight
+/// job per script. Nothing is truncated: ranking — speed test,
+/// learned success rate, last success — only decides launch order,
+/// so a working script deep in the list is still reached when the
+/// favourites fail (the 《一半一半》 failure mode, where only the
+/// first few scripts were ever tried). A stream meeting the
+/// requested tier stops the sweep at once; a below-tier stream
+/// opens the catch-up window for a better tier, then the best
+/// stream in hand wins. Every returned address is Range-probed
+/// first, and trial fragments / fake low-bitrate files are refused
+/// so the sweep moves on to the next script.
+///
+/// Platforms Coda can supply a song ID for: NetEase (wy), QQ (tx),
+/// KuGou (kg), Kuwo (kw), Migu (mg) and Qishui (qs; scripts may
+/// declare it as qsvip, normalised to qs), each searched once per
+/// track and shared by every script. Qishui goes last: its search
+/// needs a signed-in account unless the track itself is Qishui's,
+/// and its streams are the ones most likely to come back encrypted.
 struct CustomUnblockSource: UnblockSource {
     let id = AudioSourceID.custom
 
     /// Platforms Coda can supply a song ID for, in fallback order.
-    static let searchablePlatforms = ["wy", "tx", "kg"]
+    static let searchablePlatforms = ["wy", "tx", "kg", "kw", "mg", "qs"]
     /// LX quality tokens from lowest to highest.
     static let tokenOrder = ["128k", "320k", "flac", "flac24bit"]
     /// Streams below this are previews or placeholders, not the track.
-    static let minimumBitrate: Double = 96_000
-    /// How many top-ranked scripts one resolve tries before giving
-    /// the remaining platforms their turn.
-    static let maximumScriptsTried = 6
+    static let minimumBitrate: Double = StreamProbe.minimumBitrate
 
     func isAvailable() async -> Bool {
         await CustomSourceStore.shared.hasEnabledSources
@@ -26,82 +39,119 @@ struct CustomUnblockSource: UnblockSource {
     func isSignedIn() async -> Bool { false }
 
     func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
-        // Trial order follows the speed test: fastest node first,
-        // untested scripts in list (import / manual / speed-sorted)
-        // order, unreachable last. Only the first few are tried —
-        // dozens of scripts, each with its own network round trips,
-        // never fit the resolver's per-source budget serially, and
-        // racing all of them ignores the ranking the user asked for.
-        // Small batches in ranked order; first full stream wins and
-        // cancels the rest of its batch.
-        let ids = await CustomSourceStore.shared.rankedEnabledSources
-            .prefix(Self.maximumScriptsTried).map(\.id)
-        guard !ids.isEmpty else { return nil }
-        let concurrency = 2
-        var lastError: Error?
-        var index = 0
-        while index < ids.count {
-            try Task.checkCancellation()
-            let batch = Array(ids[index..<min(index + concurrency, ids.count)])
-            index += batch.count
-            let results = await withTaskGroup(of: (UnblockStream?, Error?).self) { group in
-                for sourceID in batch {
-                    group.addTask { await Self.resolveOne(sourceID, query: query, quality: quality) }
-                }
-                var collected: [(UnblockStream?, Error?)] = []
-                for await result in group {
-                    collected.append(result)
-                    if result.0 != nil { group.cancelAll() }
-                }
-                return collected
-            }
-            for (stream, error) in results {
-                if let stream { return stream }
-                if let error, !(error is CancellationError) { lastError = error }
-            }
-        }
-        // An error means "try again later"; only a clean miss is remembered.
-        if let lastError { throw lastError }
-        return nil
+        try await resolve(query, quality: quality, purpose: .playback)
     }
 
-    private static func resolveOne(_ sourceID: String, query: UnblockQuery,
-                                   quality: AudioQuality) async -> (UnblockStream?, Error?) {
-        let runtime: LXScriptRuntime
-        let capabilities: LXScriptRuntime.Capabilities
-        do {
-            (runtime, capabilities) = try await CustomSourceStore.shared.runtime(for: sourceID)
-        } catch {
-            return (nil, error)
+    func resolve(_ query: UnblockQuery, quality: AudioQuality,
+                 purpose: UnblockPurpose) async throws -> UnblockStream? {
+        // All enabled scripts, ranked for launch order only.
+        let ranked = await CustomSourceStore.shared.rankedEnabledSources
+        guard !ranked.isEmpty else { return nil }
+        let memory = UnblockRaceMemory.shared
+        let remembered = await memory.rememberedSource(query: query)
+        let statKeys = ranked.flatMap { source in
+            [UnblockRaceMemory.scriptKey(source.id)]
+                + Self.searchablePlatforms.map { UnblockRaceMemory.scriptKey(source.id, platform: $0) }
         }
-        var lastError: Error?
-        for platform in platforms(for: query.origin, declared: capabilities) {
-            if Task.isCancelled { return (nil, CancellationError()) }
-            do {
-                guard var info = try await musicInfo(platform: platform, query: query) else { continue }
-                // LX scripts read the declared tiers off musicInfo; an
-                // empty types list makes some refuse the request outright.
-                let declared = capabilities[platform] ?? []
-                info["types"] = declared.map { ["type": $0] }
-                info["_types"] = Dictionary(uniqueKeysWithValues: declared.map { ($0, [String: Any]()) })
-                let token = token(for: quality, declared: declared)
-                let address = try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
-                if let stream = await stream(address, durationMS: query.durationMS) { return (stream, nil) }
-            } catch {
-                lastError = error
+        let stats = await memory.stats(for: statKeys)
+        let scripts = Self.orderedScripts(ranked, stats: stats,
+                                          rememberedScriptID: remembered?.scriptID)
+
+        // Jobs in rounds: round r is every script's r-th platform,
+        // scripts in ranked order inside the round. A script whose
+        // capabilities were never loaded gets a placeholder job that
+        // loads it and expands into its platform jobs.
+        var jobsByRound: [[Job]] = []
+        for (scriptIndex, source) in scripts.enumerated() {
+            let platforms: [String?]
+            if let capabilities = source.capabilities, !capabilities.isEmpty {
+                platforms = Self.orderedPlatforms(for: query.origin, declared: capabilities,
+                                                  scriptID: source.id, stats: stats,
+                                                  rememberedPlatform: remembered?.scriptID == source.id
+                                                      ? remembered?.platform : nil)
+                    .map { Optional($0) }
+            } else {
+                platforms = [nil]
+            }
+            for (round, platform) in platforms.enumerated() {
+                while jobsByRound.count <= round { jobsByRound.append([]) }
+                jobsByRound[round].append(Job(scriptID: source.id, scriptIndex: scriptIndex,
+                                              platform: platform))
             }
         }
-        return (nil, lastError)
+        let pending = jobsByRound.flatMap { $0 }
+        guard !pending.isEmpty else { return nil }
+        return try await sweep(pending: pending, query: query, quality: quality, purpose: purpose)
     }
 
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
         var options: [AudioQualityOption] = []
         for tier: AudioQuality in [.standard, .exhigh, .lossless, .hires] {
-            guard let stream = try? await resolve(query, quality: tier), let served = stream.quality,
+            guard let stream = try? await resolve(query, quality: tier, purpose: .qualityOptions),
+                  let served = stream.quality,
                   !options.contains(where: { $0.quality == served }) else { continue }
             options.append(.init(quality: served, title: stream.title ?? AudioQualityOption.unifiedTitle(quality: served)))
         }
         return options
+    }
+
+    // MARK: - Ranking (order only, never truncation)
+
+    /// Launch order from the speed test, the learned success rate
+    /// and the last success; the script that won this track last
+    /// time goes first. Every script stays in the sweep.
+    static func orderedScripts(_ sources: [CustomSource],
+                               stats: [String: UnblockRaceMemory.Stats],
+                               rememberedScriptID: String?) -> [CustomSource] {
+        func score(_ source: CustomSource) -> Double {
+            let entry = stats[UnblockRaceMemory.scriptKey(source.id)]
+            let successRate = entry?.successRate ?? 0.5
+            let speedScore: Double
+            if let ms = source.speedMilliseconds {
+                speedScore = 1 / (1 + Double(ms) / 600)
+            } else if source.speedTestedAt != nil {
+                speedScore = 0.05 // tested, every node unreachable
+            } else {
+                speedScore = 0.5 // untested: neutral, list order breaks ties
+            }
+            let recency: Double
+            if let last = entry?.lastSuccessAt {
+                let ageDays = Date().timeIntervalSince(last) / 86_400
+                recency = ageDays <= 1 ? 1 : ageDays <= 7 ? 0.75 : ageDays <= 30 ? 0.5 : 0.3
+            } else {
+                recency = (entry?.attempts ?? 0) > 0 ? 0.15 : 0.4
+            }
+            var value = 0.55 * successRate + 0.25 * speedScore + 0.20 * recency
+            if source.id == rememberedScriptID { value += 10 }
+            return value
+        }
+        return sources.enumerated()
+            .sorted { lhs, rhs in
+                let left = score(lhs.element), right = score(rhs.element)
+                return left == right ? lhs.offset < rhs.offset : left > right
+            }
+            .map(\.element)
+    }
+
+    /// Platform order inside one script: the platform that won this
+    /// track, then the track's own platform (its ID is exact), then
+    /// by learned per-platform success rate, then canonical order.
+    static func orderedPlatforms(for origin: MusicProvider,
+                                 declared: LXScriptRuntime.Capabilities,
+                                 scriptID: String,
+                                 stats: [String: UnblockRaceMemory.Stats],
+                                 rememberedPlatform: String?) -> [String] {
+        let canonical = platforms(for: origin, declared: declared)
+        let own = canonical.first
+        return canonical.enumerated().sorted { lhs, rhs in
+            func rank(_ item: (offset: Int, element: String)) -> (Int, Double, Int) {
+                if item.element == rememberedPlatform { return (0, 0, item.offset) }
+                if item.element == own { return (1, 0, item.offset) }
+                let rate = stats[UnblockRaceMemory.scriptKey(scriptID, platform: item.element)]?.successRate ?? 0.5
+                return (2, -rate, item.offset)
+            }
+            return rank(lhs) < rank(rhs)
+        }.map(\.element)
     }
 
     // MARK: - Platforms and tiers
@@ -111,10 +161,14 @@ struct CustomUnblockSource: UnblockSource {
         case .netease: "wy"
         case .qq: "tx"
         case .kugou: "kg"
-        case .qishui, .bodian: nil
+        case .qishui: "qs"
+        case .bodian: nil
         }
+        // Stored capabilities from before the alias was normalised
+        // may still say qsvip; it is the same platform as qs.
+        let declaredPlatforms = Set(declared.keys.map { $0 == "qsvip" ? "qs" : $0 })
         let order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
-        return order.filter { declared[$0] != nil }
+        return order.filter { declaredPlatforms.contains($0) }
     }
 
     /// The highest declared token not above the wanted tier; the lowest when
@@ -132,125 +186,751 @@ struct CustomUnblockSource: UnblockSource {
         return known.last { tokenOrder.firstIndex(of: $0)! <= limit } ?? known[0]
     }
 
-    // MARK: - Song IDs
+    // MARK: - Sweep scheduler
 
-    /// The LX `musicInfo` for one platform, or nil when Coda cannot find the song there.
-    static func musicInfo(platform: String, query: UnblockQuery) async throws -> [String: Any]? {
-        var info: [String: Any] = [
-            "name": query.title,
-            "singer": query.artists.joined(separator: "、"),
-            "albumName": query.album,
-            "interval": interval(query.durationMS),
+    private struct Job: Sendable {
+        let scriptID: String
+        let scriptIndex: Int
+        /// Nil until the script is loaded and declares its platforms.
+        let platform: String?
+    }
+
+    private struct JobOutcome: Sendable {
+        var stream: UnblockStream? = nil
+        var platform: String? = nil
+        var expandedPlatforms: [String]? = nil
+        var failureKind: UnblockFailureKind? = nil
+        var errorMessage: String? = nil
+        var ran = false
+        var scriptBroken = false
+    }
+
+    private enum SweepEvent {
+        case finished(Job, JobOutcome)
+        case catchUpExpired
+        case deadline
+    }
+
+    private struct SweepError: LocalizedError {
+        var errorDescription: String? { "自定义音源竞速超时或全部在失败记忆期内" }
+    }
+
+    private func sweep(pending initialPending: [Job], query: UnblockQuery,
+                       quality: AudioQuality, purpose: UnblockPurpose) async throws -> UnblockStream? {
+        let maxConcurrent = purpose == .playback ? 8 : 6
+        let deadline: TimeInterval = purpose == .playback ? 40 : purpose == .prefetch ? 12 : 10
+        // Playback jobs get the script call budget (20 s) plus
+        // headroom for the song lookup and the address probe;
+        // prefetch and quality-menu sweeps keep their shorter
+        // purpose budgets and cut calls earlier on purpose.
+        let jobTimeout: TimeInterval = purpose == .playback ? 25 : 11
+
+        let (events, continuation) = AsyncStream<SweepEvent>.makeStream()
+        var tasks: [Task<Void, Never>] = []
+        var pending = initialPending
+        var runningScripts = Set<String>()
+        var runningCount = 0
+        var runningPlaceholders = 0
+        var best: (stream: UnblockStream, scriptID: String, platform: String)?
+        var lastErrorMessage: String?
+        var anyRan = false
+        var catchUpArmed = false
+
+        func launchAvailable() {
+            // Script loading is serialised inside the store (batch
+            // imports taught us parallel init just times out), so
+            // placeholder load jobs are capped: they must not occupy
+            // every slot waiting on the load queue while scripts
+            // that are ready to race starve behind them.
+            while runningCount < maxConcurrent,
+                  let index = pending.firstIndex(where: {
+                      !runningScripts.contains($0.scriptID)
+                          && ($0.platform != nil || runningPlaceholders < 2)
+                  }) {
+                let job = pending.remove(at: index)
+                runningScripts.insert(job.scriptID)
+                runningCount += 1
+                if job.platform == nil { runningPlaceholders += 1 }
+                tasks.append(Task {
+                    let outcome: JobOutcome
+                    do {
+                        let timeout = job.platform == nil ? min(deadline, 35) : jobTimeout
+                        outcome = try await UnblockResolver.withTimeout(timeout) {
+                            await Self.execute(job, query: query, quality: quality)
+                        } ?? JobOutcome()
+                    } catch {
+                        // Outer cancellation (a winner elsewhere, a
+                        // track skip) is not this job's failure.
+                        if Task.isCancelled {
+                            continuation.yield(.finished(job, JobOutcome(platform: job.platform)))
+                            return
+                        }
+                        // Job timed out: free the slot, remember the
+                        // failure briefly, keep sweeping the rest.
+                        if let platform = job.platform {
+                            await Self.recordFailure(scriptID: job.scriptID, platform: platform,
+                                                     query: query, quality: quality, kind: .noStream)
+                        }
+                        outcome = JobOutcome(platform: job.platform, failureKind: .noStream,
+                                             errorMessage: error.localizedDescription, ran: true)
+                    }
+                    continuation.yield(.finished(job, outcome))
+                })
+            }
+        }
+        func armCatchUp() {
+            guard !catchUpArmed else { return }
+            catchUpArmed = true
+            let window = quality.unblockCatchUpWindow
+            tasks.append(Task {
+                try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
+                continuation.yield(.catchUpExpired)
+            })
+        }
+        func finishBest() async -> UnblockStream? {
+            guard var winner = best else { return nil }
+            if !winner.stream.meetsTarget(quality) { winner.stream.catchUpExhausted = true }
+            await UnblockRaceMemory.shared.recordWin(
+                query: query, sourceID: .custom, stream: winner.stream,
+                scriptID: winner.scriptID, platform: winner.platform)
+            return winner.stream
+        }
+
+        launchAvailable()
+        tasks.append(Task {
+            try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+            continuation.yield(.deadline)
+        })
+        defer {
+            tasks.forEach { $0.cancel() }
+            continuation.finish()
+        }
+
+        for await event in events {
+            switch event {
+            case .deadline:
+                if best != nil { return await finishBest() }
+                throw SweepError()
+            case .catchUpExpired:
+                if best != nil { return await finishBest() }
+            case .finished(let job, let outcome):
+                runningScripts.remove(job.scriptID)
+                runningCount -= 1
+                if job.platform == nil { runningPlaceholders -= 1 }
+                if outcome.ran { anyRan = true }
+                if let message = outcome.errorMessage { lastErrorMessage = message }
+                if outcome.scriptBroken {
+                    // A script that will not even load should not be
+                    // retried once per platform inside this sweep.
+                    pending.removeAll { $0.scriptID == job.scriptID }
+                }
+                if let expanded = outcome.expandedPlatforms {
+                    let jobs = expanded.map {
+                        Job(scriptID: job.scriptID, scriptIndex: job.scriptIndex, platform: $0)
+                    }
+                    pending.insert(contentsOf: jobs, at: 0)
+                }
+                if let stream = outcome.stream, let platform = outcome.platform {
+                    if stream.meetsTarget(quality) {
+                        best = (stream, job.scriptID, platform)
+                        return await finishBest()
+                    }
+                    if best == nil || Self.isBetter(stream, than: best!.stream) {
+                        best = (stream, job.scriptID, platform)
+                    }
+                    armCatchUp()
+                }
+                if pending.isEmpty, runningCount == 0 {
+                    if best != nil { return await finishBest() }
+                    // Clean misses everywhere read as 无此歌; any real
+                    // error makes the sweep 无流, retried in a minute.
+                    if let lastErrorMessage {
+                        throw LXScriptRuntime.RuntimeError.script(lastErrorMessage)
+                    }
+                    if anyRan { return nil }
+                    throw SweepError()
+                }
+                launchAvailable()
+            }
+        }
+        if best != nil { return await finishBest() }
+        throw SweepError()
+    }
+
+    private static func isBetter(_ lhs: UnblockStream, than rhs: UnblockStream) -> Bool {
+        if lhs.unverified != rhs.unverified { return !lhs.unverified }
+        let leftRank = lhs.quality?.unblockRank ?? -1
+        let rightRank = rhs.quality?.unblockRank ?? -1
+        if leftRank != rightRank { return leftRank > rightRank }
+        return (lhs.bitrate ?? 0) > (rhs.bitrate ?? 0)
+    }
+
+    // MARK: - One job: script × platform
+
+    private static func execute(_ job: Job, query: UnblockQuery,
+                                quality: AudioQuality) async -> JobOutcome {
+        let memory = UnblockRaceMemory.shared
+        guard let platform = job.platform else {
+            // Placeholder: load the script, expand into platform jobs.
+            if await memory.failureRemembered(scriptID: job.scriptID, platform: "",
+                                              query: query, quality: quality) {
+                return JobOutcome()
+            }
+            do {
+                let (_, capabilities) = try await CustomSourceStore.shared.runtime(for: job.scriptID)
+                let platforms = orderedPlatforms(for: query.origin, declared: capabilities,
+                                                 scriptID: job.scriptID, stats: [:],
+                                                 rememberedPlatform: nil)
+                return JobOutcome(expandedPlatforms: platforms, ran: true)
+            } catch {
+                if Task.isCancelled { return JobOutcome() }
+                await recordFailure(scriptID: job.scriptID, platform: "",
+                                    query: query, quality: quality, kind: .noStream)
+                return JobOutcome(failureKind: .noStream,
+                                  errorMessage: error.localizedDescription,
+                                  ran: true, scriptBroken: true)
+            }
+        }
+
+        if await memory.failureRemembered(scriptID: job.scriptID, platform: platform,
+                                          query: query, quality: quality) {
+            return JobOutcome(platform: platform)
+        }
+        let started = Date()
+        do {
+            let (runtime, capabilities) = try await CustomSourceStore.shared.runtime(for: job.scriptID)
+            guard let declared = capabilities[platform]
+                    ?? (platform == "qs" ? capabilities["qsvip"] : nil) else {
+                // Stored capabilities were stale; not this song's fault.
+                return JobOutcome(platform: platform)
+            }
+            guard let song = try await PlatformSongLookup.shared.song(platform: platform, query: query) else {
+                await recordFailure(scriptID: job.scriptID, platform: platform,
+                                    query: query, quality: quality, kind: .noSong)
+                return JobOutcome(platform: platform, failureKind: .noSong, ran: true)
+            }
+            var info = song.info
+            // LX scripts read the declared tiers off musicInfo; an
+            // empty types list makes some refuse outright, and a
+            // types list the song does not actually have makes others
+            // fail instead of falling back. Offer the intersection of
+            // the song's own tiers (with sizes) and the script's.
+            let songTokens = tokenOrder.filter { song.typeSizes[$0] != nil }
+            let usable = songTokens.isEmpty
+                ? declared
+                : tokenOrder.filter { songTokens.contains($0) && declared.contains($0) }
+            let offered = usable.isEmpty ? declared : usable
+            info["types"] = offered.map { token -> [String: Any] in
+                if let size = song.typeSizes[token] { return ["type": token, "size": size] }
+                return ["type": token]
+            }
+            info["_types"] = Dictionary(uniqueKeysWithValues: offered.map { token in
+                (token, song.typeSizes[token].map { ["size": $0] } ?? [String: String]())
+            })
+            let token = token(for: quality, declared: offered)
+            // The runtime's own call timeout governs; an outer cap
+            // below it would silently cut slow-but-working scripts.
+            let result = try await UnblockResolver.withTimeout(LXScriptRuntime.callTimeout) {
+                try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
+            }
+            guard let result, !result.url.isEmpty, let url = URL(string: result.url) else {
+                throw AudioSourceProviderError.missingStreamURL
+            }
+            if let marker = result.encryptionMarker {
+                // The script returned an encrypted stream (QQ ekey /
+                // Qishui spade_a). The custom chain has no decryption
+                // layer for script streams — the official Qishui
+                // decryptor is tied to its account session — so the
+                // marker is passed through into this refusal instead
+                // of the address being probed and played as if it
+                // were plain audio. The sweep moves on to the next
+                // script/platform.
+                throw LXScriptRuntime.RuntimeError.script(
+                    String(localized: "脚本返回加密流（\(marker)），自定义音源暂无解密层，未当作明文播放"))
+            }
+            let claimed = AudioQuality(lxType: token)
+            let stream = UnblockStream(url: url, quality: claimed)
+            switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
+            case .accepted(let verified):
+                await recordSuccess(scriptID: job.scriptID, platform: platform,
+                                    latencyMS: Date().timeIntervalSince(started) * 1000)
+                return JobOutcome(stream: verified, platform: platform, ran: true)
+            case .rejected:
+                // Trial fragment or fake address: refuse and let the
+                // sweep move on to the next script/platform.
+                await recordFailure(scriptID: job.scriptID, platform: platform,
+                                    query: query, quality: quality, kind: .noStream)
+                return JobOutcome(platform: platform, failureKind: .noStream,
+                                  errorMessage: AudioSourceProviderError.rejectedStream.localizedDescription,
+                                  ran: true)
+            }
+        } catch {
+            if Task.isCancelled { return JobOutcome(platform: platform) }
+            await recordFailure(scriptID: job.scriptID, platform: platform,
+                                query: query, quality: quality, kind: .noStream)
+            return JobOutcome(platform: platform, failureKind: .noStream,
+                              errorMessage: error.localizedDescription, ran: true)
+        }
+    }
+
+    private static func recordSuccess(scriptID: String, platform: String, latencyMS: Double) async {
+        let memory = UnblockRaceMemory.shared
+        await memory.recordAttempt(key: UnblockRaceMemory.scriptKey(scriptID, platform: platform),
+                                   success: true, latencyMS: latencyMS)
+        await memory.recordAttempt(key: UnblockRaceMemory.scriptKey(scriptID),
+                                   success: true, latencyMS: latencyMS)
+    }
+
+    private static func recordFailure(scriptID: String, platform: String, query: UnblockQuery,
+                                      quality: AudioQuality, kind: UnblockFailureKind) async {
+        let memory = UnblockRaceMemory.shared
+        await memory.rememberFailure(scriptID: scriptID, platform: platform,
+                                     query: query, quality: quality, kind: kind)
+        await memory.recordAttempt(key: UnblockRaceMemory.scriptKey(scriptID, platform: platform),
+                                   success: false, latencyMS: nil)
+        await memory.recordAttempt(key: UnblockRaceMemory.scriptKey(scriptID),
+                                   success: false, latencyMS: nil)
+    }
+
+    static func interval(_ durationMS: Int) -> String {
+        let seconds = max(0, durationMS / 1000)
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+// MARK: - Per-platform song lookup (shared by every script)
+
+/// The LX `musicInfo` base for one platform, plus the tiers the
+/// song itself offers there. Searched once per track per platform
+/// and shared by all scripts in the sweep — twenty-eight scripts
+/// asking for the Kuwo ID must not mean twenty-eight Kuwo searches.
+actor PlatformSongLookup {
+    static let shared = PlatformSongLookup()
+
+    struct Song: Sendable {
+        /// JSON-encoded musicInfo base (types/_types added per script).
+        let infoJSON: Data
+        /// LX token → file size string, for tiers the song offers.
+        let typeSizes: [String: String]
+
+        var info: [String: Any] {
+            (try? JSONSerialization.jsonObject(with: infoJSON)) as? [String: Any] ?? [:]
+        }
+    }
+
+    private struct Entry {
+        var expiry: Date
+        var song: Song?
+        var failed: Bool
+    }
+
+    private var cache: [String: Entry] = [:]
+    private var inFlight: [String: Task<Song?, Error>] = [:]
+
+    func song(platform: String, query: UnblockQuery) async throws -> Song? {
+        let key = "\(platform)|\(query.raceKey)"
+        if let entry = cache[key], entry.expiry > Date() {
+            if entry.failed { throw AudioSourceProviderError.invalidResponse }
+            return entry.song
+        }
+        if let task = inFlight[key] {
+            return try await task.value
+        }
+        let task = Task { try await Self.search(platform: platform, query: query) }
+        inFlight[key] = task
+        do {
+            let song = try await task.value
+            inFlight[key] = nil
+            // 无此歌 rests ten minutes; a found song is reused for ten.
+            cache[key] = Entry(expiry: Date().addingTimeInterval(10 * 60), song: song, failed: false)
+            prune()
+            return song
+        } catch {
+            inFlight[key] = nil
+            // Search errors rest sixty seconds, not ten minutes.
+            cache[key] = Entry(expiry: Date().addingTimeInterval(60), song: nil, failed: true)
+            throw error
+        }
+    }
+
+    private func prune() {
+        guard cache.count > 300 else { return }
+        let now = Date()
+        cache = cache.filter { $0.value.expiry > now }
+    }
+
+    // MARK: Search per platform
+
+    private static func search(platform: String, query: UnblockQuery) async throws -> Song? {
+        switch platform {
+        case "wy": return try await neteaseSong(query)
+        case "tx": return try await qqSong(query)
+        case "kg": return try await kugouSong(query)
+        case "kw": return try await kuwoSong(query)
+        case "mg": return try await miguSong(query)
+        case "qs": return try await qishuiSong(query)
+        default: return nil
+        }
+    }
+
+    private static func baseInfo(platform: String, query: UnblockQuery,
+                                 name: String? = nil, singer: String? = nil,
+                                 albumName: String? = nil, albumID: String = "",
+                                 durationMS: Int? = nil, img: String = "") -> [String: Any] {
+        [
+            "name": name ?? query.title,
+            "singer": singer ?? query.artists.joined(separator: "、"),
+            "albumName": albumName ?? query.album,
+            "albumId": albumID,
+            "interval": CustomUnblockSource.interval(durationMS ?? query.durationMS),
             "source": platform,
-            "img": "",
-            "albumId": "",
+            "img": img,
             "types": [] as [Any],
             "_types": [:] as [String: Any],
             "typeUrl": [:] as [String: Any],
         ]
-        switch platform {
-        case "wy":
-            guard let id = try await NeteaseSongLookup.shared.songID(for: query) else { return nil }
-            info["songmid"] = String(id)
-        case "tx":
-            var mid = query.origin == .qq ? query.qqMid : nil
-            var mediaMid = query.origin == .qq ? query.qqMediaMid : nil
-            var songID = query.origin == .qq ? query.platformSongID : nil
-            if mid == nil {
-                let api = await UnblockSessionPool.shared.qqAPI()
-                let song = try await UnblockMatchCache.shared.song(.qq, query) {
-                    try await api.searchSongs(keyword: query.keyword, limit: 10)
-                }
-                mid = song?.qqMid
-                mediaMid = song?.qqMediaMid
-                songID = song?.id
+    }
+
+    private static func makeSong(info: [String: Any], typeSizes: [String: String] = [:]) -> Song? {
+        guard let data = try? JSONSerialization.data(withJSONObject: info) else { return nil }
+        return Song(infoJSON: data, typeSizes: typeSizes)
+    }
+
+    private static func neteaseSong(_ query: UnblockQuery) async throws -> Song? {
+        guard let id = try await NeteaseSongLookup.shared.songID(for: query) else { return nil }
+        var info = baseInfo(platform: "wy", query: query)
+        info["songmid"] = String(id)
+        info["id"] = "wy_\(id)"
+        return makeSong(info: info)
+    }
+
+    private static func qqSong(_ query: UnblockQuery) async throws -> Song? {
+        var mid = query.origin == .qq ? query.qqMid : nil
+        var mediaMid = query.origin == .qq ? query.qqMediaMid : nil
+        var songID = query.origin == .qq ? query.platformSongID : nil
+        var matched: ProviderSong?
+        if mid == nil {
+            let api = await UnblockSessionPool.shared.qqAPI()
+            matched = try await UnblockMatchCache.shared.song(.qq, query) {
+                try await api.searchSongs(keyword: query.keyword, limit: 10)
             }
-            guard let mid else { return nil }
-            info["songmid"] = mid
-            info["strMediaMid"] = mediaMid ?? mid
-            info["songId"] = songID ?? 0
-        case "kg":
-            var hash = query.origin == .kugou ? query.kugouHash : nil
-            var albumAudioID = query.origin == .kugou ? query.kugouAlbumAudioID : nil
-            if hash == nil {
-                let api = await UnblockSessionPool.shared.kugouAPI()
-                let song = try await UnblockMatchCache.shared.song(.kugou, query) {
-                    try await api.searchSongs(keyword: query.keyword, limit: 10)
-                }
-                hash = song?.kugouHash
-                albumAudioID = song?.kugouAlbumAudioId
+            mid = matched?.qqMid
+            mediaMid = matched?.qqMediaMid
+            songID = matched?.id
+        }
+        guard let mid else { return nil }
+        var info = baseInfo(platform: "tx", query: query,
+                            name: matched?.name, singer: matched?.artists,
+                            albumName: matched?.album, albumID: matched?.qqAlbumMID ?? "",
+                            durationMS: matched.map { Int($0.duration * 1000) },
+                            img: matched?.coverURL?.absoluteString ?? "")
+        info["songmid"] = mid
+        info["strMediaMid"] = mediaMid ?? mid
+        info["songId"] = songID ?? 0
+        info["albumMid"] = matched?.qqAlbumMID ?? ""
+        info["id"] = "tx_\(mid)"
+        return makeSong(info: info)
+    }
+
+    private static func kugouSong(_ query: UnblockQuery) async throws -> Song? {
+        var hash = query.origin == .kugou ? query.kugouHash : nil
+        var albumAudioID = query.origin == .kugou ? query.kugouAlbumAudioID : nil
+        var matched: ProviderSong?
+        if hash == nil {
+            let api = await UnblockSessionPool.shared.kugouAPI()
+            matched = try await UnblockMatchCache.shared.song(.kugou, query) {
+                try await api.searchSongs(keyword: query.keyword, limit: 10)
             }
-            guard let hash else { return nil }
-            info["hash"] = hash.uppercased()
-            info["songmid"] = albumAudioID ?? hash.uppercased()
-            info["albumAudioId"] = albumAudioID ?? ""
-        default:
-            return nil
+            hash = matched?.kugouHash
+            albumAudioID = matched?.kugouAlbumAudioId
         }
-        return info
+        guard let hash else { return nil }
+        var info = baseInfo(platform: "kg", query: query,
+                            name: matched?.name, singer: matched?.artists,
+                            albumName: matched?.album, albumID: matched?.kugouAlbumId ?? "",
+                            durationMS: matched.map { Int($0.duration * 1000) },
+                            img: matched?.coverURL?.absoluteString ?? "")
+        info["hash"] = hash.uppercased()
+        info["songmid"] = albumAudioID ?? hash.uppercased()
+        info["albumAudioId"] = albumAudioID ?? ""
+        info["id"] = "kg_\(albumAudioID ?? hash.uppercased())"
+        let typeSizes = Dictionary(uniqueKeysWithValues:
+            (matched?.kugouQualityHashes ?? [:]).keys
+                .filter(CustomUnblockSource.tokenOrder.contains)
+                .map { ($0, "") })
+        return makeSong(info: info, typeSizes: typeSizes)
     }
 
-    private static func interval(_ durationMS: Int) -> String {
-        let seconds = max(0, durationMS / 1000)
-        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
-    }
+    // MARK: Qishui (qs)
 
-    // MARK: - Stream check
-
-    private static let probeSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 6
-        return URLSession(configuration: configuration)
-    }()
-
-    /// Reads the first bytes of the address to learn its format and size, and
-    /// drops previews: a short file over a full-length track reads as a very
-    /// low bitrate. Servers that refuse the probe still get to play.
-    static func stream(_ address: String, durationMS: Int) async -> UnblockStream? {
-        guard let url = URL(string: address) else { return nil }
-        guard let probe = await probe(url) else { return UnblockStream(url: url, quality: nil) }
-        let seconds = Double(durationMS) / 1000
-        let bitrate = AudioQualityOption.estimatedBitrate(byteCount: probe.byteCount, durationSeconds: seconds)
-        if let bitrate, bitrate < minimumBitrate { return nil }
-        let served = AudioQualityCheck.flacTier(header: probe.header)
-            ?? AudioQualityCheck.lossyTier(bitrate: bitrate.map { $0 * 0.95 })
-        let title = served.map {
-            AudioQualityOption.unifiedTitle(quality: $0, reportedBitrate: nil,
-                                            byteCount: probe.byteCount, durationSeconds: seconds)
+    private static func qishuiSong(_ query: UnblockQuery) async throws -> Song? {
+        // The track's own Qishui ID is exact and needs no account:
+        // a qs script can work even when Qishui itself is signed out.
+        if let trackID = query.qishuiTrackID, !trackID.isEmpty {
+            var info = baseInfo(platform: "qs", query: query)
+            info["songmid"] = trackID
+            info["trackId"] = trackID
+            info["id"] = "qs_\(trackID)"
+            return makeSong(info: info)
         }
-        return UnblockStream(url: url, quality: served, bitrate: bitrate.map { Int($0) }, title: title)
+        // Cross-platform matching reuses the signed-in Qishui search
+        // and the shared match cache; without an account there is no
+        // honest way to learn the track ID, so report no song.
+        let matched: ProviderSong? = try await Task { @MainActor in
+            guard let api = UnblockSessionPool.shared.qishuiAPI() else { return nil }
+            return try await UnblockMatchCache.shared.song(.qishui, query) {
+                try await api.search(keyword: query.keyword, type: .songs, limit: 10, offset: 0).songs
+            }
+        }.value
+        guard let matched, let trackID = matched.qishui?.trackID, !trackID.isEmpty else { return nil }
+        var info = baseInfo(platform: "qs", query: query,
+                            name: matched.name, singer: matched.artists,
+                            albumName: matched.album, albumID: matched.qishui?.albumID ?? "",
+                            durationMS: Int(matched.duration * 1000),
+                            img: matched.coverURL?.absoluteString ?? "")
+        info["songmid"] = trackID
+        info["trackId"] = trackID
+        info["id"] = "qs_\(trackID)"
+        return makeSong(info: info)
     }
 
-    private struct Probe {
-        let header: Data
-        let byteCount: Double?
-    }
+    // MARK: Kuwo (kw)
 
-    private static func probe(_ url: URL) async -> Probe? {
-        var request = URLRequest(url: url, timeoutInterval: 6)
-        request.setValue("bytes=0-41", forHTTPHeaderField: "Range")
+    private static func kuwoSong(_ query: UnblockQuery) async throws -> Song? {
+        var components = URLComponents(string: "https://search.kuwo.cn/r.s")
+        components?.queryItems = [
+            URLQueryItem(name: "client", value: "kt"),
+            URLQueryItem(name: "all", value: query.keyword),
+            URLQueryItem(name: "pn", value: "0"),
+            URLQueryItem(name: "rn", value: "10"),
+            URLQueryItem(name: "uid", value: "794762570"),
+            URLQueryItem(name: "ver", value: "kwplayer_ar_9.2.2.1"),
+            URLQueryItem(name: "vipver", value: "1"),
+            URLQueryItem(name: "show_copyright_off", value: "1"),
+            URLQueryItem(name: "newver", value: "1"),
+            URLQueryItem(name: "ft", value: "music"),
+            URLQueryItem(name: "cluster", value: "0"),
+            URLQueryItem(name: "strategy", value: "2012"),
+            URLQueryItem(name: "encoding", value: "utf8"),
+            URLQueryItem(name: "rformat", value: "json"),
+            URLQueryItem(name: "vermerge", value: "1"),
+            URLQueryItem(name: "mobi", value: "1"),
+            URLQueryItem(name: "issubtitle", value: "1"),
+        ]
+        guard let url = components?.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        guard let (bytes, response) = try? await probeSession.bytes(for: request),
-              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
-        var header = Data()
-        do {
-            for try await byte in bytes {
-                header.append(byte)
-                if header.count == 42 { break }
-            }
-        } catch { return nil }
-        let total: Double?
-        if http.statusCode == 206,
-           let range = http.value(forHTTPHeaderField: "Content-Range"),
-           let size = range.split(separator: "/").last.flatMap({ Double($0) }) {
-            total = size
-        } else if http.statusCode == 200, http.expectedContentLength > 0 {
-            total = Double(http.expectedContentLength)
-        } else {
-            total = nil
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw AudioSourceProviderError.invalidResponse
         }
-        return Probe(header: header, byteCount: total)
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let list = root["abslist"] as? [[String: Any]] else {
+            throw AudioSourceProviderError.invalidResponse
+        }
+        struct Hit {
+            var songmid: String
+            var name: String
+            var singer: String
+            var album: String
+            var albumID: String
+            var durationMS: Int
+            var img: String
+            var typeSizes: [String: String]
+        }
+        let hits: [Hit] = list.compactMap { item in
+            guard let rid = stringValue(item["MUSICRID"]) else { return nil }
+            let songmid = rid.hasPrefix("MUSIC_") ? String(rid.dropFirst(6)) : rid
+            guard !songmid.isEmpty else { return nil }
+            let duration = intValue(item["DURATION"]) ?? 0
+            var img = stringValue(item["web_albumpic_short"]) ?? ""
+            if !img.isEmpty, !img.hasPrefix("http") {
+                img = "https://img1.kuwo.cn/star/albumcover/\(img)"
+            }
+            return Hit(songmid: songmid,
+                       name: decodeEntities(stringValue(item["SONGNAME"]) ?? ""),
+                       singer: decodeEntities(stringValue(item["ARTIST"]) ?? ""),
+                       album: decodeEntities(stringValue(item["ALBUM"]) ?? ""),
+                       albumID: stringValue(item["ALBUMID"]) ?? "",
+                       durationMS: duration * 1000,
+                       img: img,
+                       typeSizes: kuwoTypeSizes(stringValue(item["N_MINFO"]) ?? ""))
+        }
+        guard let hit = AudioSourceTrackMatcher.best(query, in: hits.map {
+            UnblockCandidate(title: $0.name, artist: $0.singer, album: $0.album,
+                             durationMS: $0.durationMS, payload: $0)
+        }) else { return nil }
+        var info = baseInfo(platform: "kw", query: query, name: hit.name, singer: hit.singer,
+                            albumName: hit.album, albumID: hit.albumID,
+                            durationMS: hit.durationMS, img: hit.img)
+        info["songmid"] = hit.songmid
+        info["id"] = "kw_\(hit.songmid)"
+        return makeSong(info: info, typeSizes: hit.typeSizes)
+    }
+
+    /// Kuwo's N_MINFO tier list, e.g.
+    /// `level:pp,bitrate:128,format:mp3,size:3.5Mb;level:zp,bitrate:2000,format:flac,size:25Mb`.
+    private static func kuwoTypeSizes(_ minfo: String) -> [String: String] {
+        var sizes: [String: String] = [:]
+        for part in minfo.split(separator: ";") {
+            var bitrate: Int?
+            var size = ""
+            for field in part.split(separator: ",") {
+                let pair = field.split(separator: ":", maxSplits: 1)
+                guard pair.count == 2 else { continue }
+                if pair[0] == "bitrate" { bitrate = Int(pair[1]) }
+                if pair[0] == "size" { size = String(pair[1]) }
+            }
+            guard let bitrate else { continue }
+            let token: String
+            switch bitrate {
+            case ...128: token = "128k"
+            case ...320: token = "320k"
+            case ..<4000: token = "flac"
+            default: token = "flac24bit"
+            }
+            if sizes[token] == nil { sizes[token] = size }
+        }
+        return sizes
+    }
+
+    // MARK: Migu (mg)
+
+    private static func miguSong(_ query: UnblockQuery) async throws -> Song? {
+        var components = URLComponents(string: "https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do")
+        components?.queryItems = [
+            URLQueryItem(name: "isCopyright", value: "1"),
+            URLQueryItem(name: "isCorrect", value: "1"),
+            URLQueryItem(name: "ua", value: "Android_migu"),
+            URLQueryItem(name: "version", value: "5.0.1"),
+            URLQueryItem(name: "text", value: query.keyword),
+            URLQueryItem(name: "pageNo", value: "1"),
+            URLQueryItem(name: "pageSize", value: "10"),
+            URLQueryItem(name: "searchSwitch",
+                         value: #"{"song":1,"album":0,"singer":0,"tagSong":0,"mvSong":0,"songlist":0,"bestShow":1}"#),
+        ]
+        guard let url = components?.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
+        request.setValue("https://music.migu.cn/", forHTTPHeaderField: "Referer")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw AudioSourceProviderError.invalidResponse
+        }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let resultData = root["songResultData"] as? [String: Any],
+              let list = resultData["result"] as? [[String: Any]] else {
+            throw AudioSourceProviderError.invalidResponse
+        }
+        struct Hit {
+            var songmid: String
+            var copyrightID: String
+            var contentID: String
+            var name: String
+            var singer: String
+            var album: String
+            var albumID: String
+            var durationMS: Int
+            var img: String
+            var typeSizes: [String: String]
+            var lrcURL: String
+        }
+        let hits: [Hit] = list.compactMap { item in
+            guard let copyrightID = stringValue(item["copyrightId"]), !copyrightID.isEmpty else { return nil }
+            let songID = stringValue(item["songId"]) ?? stringValue(item["id"]) ?? ""
+            let singers = (item["singers"] as? [[String: Any]] ?? [])
+                .compactMap { stringValue($0["name"]) }
+            let albums = item["albums"] as? [[String: Any]] ?? []
+            let images = item["imgItems"] as? [[String: Any]] ?? []
+            var img = images.compactMap { stringValue($0["img"]) }.first ?? ""
+            if img.hasPrefix("//") { img = "https:" + img }
+            return Hit(songmid: songID.isEmpty ? copyrightID : songID,
+                       copyrightID: copyrightID,
+                       contentID: stringValue(item["contentId"]) ?? "",
+                       name: stringValue(item["name"]) ?? stringValue(item["songName"]) ?? "",
+                       singer: singers.joined(separator: "、"),
+                       album: albums.compactMap { stringValue($0["name"]) }.first ?? "",
+                       albumID: albums.compactMap { stringValue($0["id"]) }.first ?? "",
+                       durationMS: miguDurationMS(item),
+                       img: img,
+                       typeSizes: miguTypeSizes(item),
+                       lrcURL: stringValue(item["lrcUrl"]) ?? "")
+        }
+        // Migu search usually carries no duration; the matcher then
+        // demands exact title/artist and no album conflict instead.
+        guard let hit = AudioSourceTrackMatcher.bestAllowingUnknownDuration(query, in: hits.map {
+            UnblockCandidate(title: $0.name, artist: $0.singer, album: $0.album,
+                             durationMS: $0.durationMS, payload: $0)
+        }) else { return nil }
+        var info = baseInfo(platform: "mg", query: query, name: hit.name, singer: hit.singer,
+                            albumName: hit.album, albumID: hit.albumID,
+                            durationMS: hit.durationMS > 0 ? hit.durationMS : nil, img: hit.img)
+        info["songmid"] = hit.songmid
+        info["copyrightId"] = hit.copyrightID
+        info["contentId"] = hit.contentID
+        info["id"] = "mg_\(hit.songmid)"
+        if !hit.lrcURL.isEmpty { info["lrcUrl"] = hit.lrcURL }
+        return makeSong(info: info, typeSizes: hit.typeSizes)
+    }
+
+    private static func miguDurationMS(_ item: [String: Any]) -> Int {
+        if let seconds = intValue(item["duration"]), seconds > 0 {
+            return seconds > 10_000 ? seconds : seconds * 1000
+        }
+        if let text = stringValue(item["length"]) {
+            let parts = text.split(separator: ":").compactMap { Int($0) }
+            if parts.count == 2 { return (parts[0] * 60 + parts[1]) * 1000 }
+            if parts.count == 3 { return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000 }
+        }
+        return 0
+    }
+
+    /// Migu rate formats: PQ 128k, HQ 320k, SQ FLAC, ZQ hi-res FLAC.
+    private static func miguTypeSizes(_ item: [String: Any]) -> [String: String] {
+        let formats = (item["newRateFormats"] as? [[String: Any]])
+            ?? (item["rateFormats"] as? [[String: Any]]) ?? []
+        var sizes: [String: String] = [:]
+        for format in formats {
+            guard let type = stringValue(format["formatType"])?.uppercased() else { continue }
+            let token: String
+            switch type {
+            case "LQ", "PQ": token = "128k"
+            case "HQ": token = "320k"
+            case "SQ": token = "flac"
+            case "ZQ": token = "flac24bit"
+            default: continue
+            }
+            let size = stringValue(format["size"]) ?? stringValue(format["androidSize"]) ?? ""
+            if sizes[token] == nil { sizes[token] = size }
+        }
+        return sizes
+    }
+
+    // MARK: JSON helpers
+
+    private static func stringValue(_ value: Any?) -> String? {
+        switch value {
+        case let text as String: return text.isEmpty ? nil : text
+        case let number as NSNumber: return number.stringValue
+        default: return nil
+        }
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        switch value {
+        case let number as NSNumber: return number.intValue
+        case let text as String: return Int(text) ?? Double(text).map(Int.init)
+        default: return nil
+        }
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        var result = text
+        for (entity, replacement) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
+                                      ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"),
+                                      ("&apos;", "'")] {
+            result = result.replacingOccurrences(of: entity, with: replacement)
+        }
+        return result.trimmingCharacters(in: .whitespaces)
     }
 }

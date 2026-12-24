@@ -1507,9 +1507,53 @@ final class PlayerService: ObservableObject {
         var url: URL?
         var unblock: ResolvedAudioSource?
         var attempted = Set<AudioSourceID>()
-        if !settings.enableOfficialSource {
-            // Custom sources first; the logged-in account's platform is
-            // the fallback when they have nothing for this track.
+        var officialQuality: AudioQuality?
+        if settings.enableOfficialSource {
+            // Official and third-party sources race in parallel
+            // (chain order only sets who starts first): a full
+            // stream meeting the requested tier wins at once, a
+            // below-tier stream opens the catch-up window, and a
+            // trial fragment plays only when nothing full exists.
+            let preferred = settings.preferredPlaybackQuality
+            let alwaysHighest = settings.alwaysHighestAudioQuality
+            let race = await UnblockResolver.raceWithOfficial(
+                track, quality: preferred, excluding: excludedSources, purpose: purpose
+            ) {
+                var fetched: SongURLData?
+                if track.platformSong?.source == .qishui {
+                    fetched = try await NeteaseAPI.songURL(
+                        ids: [track.id], level: preferred.rawValue).first
+                } else if isNetease || alwaysHighest {
+                    fetched = try? await NeteaseAPI.preferredSongURL(
+                        id: track.id, quality: preferred, alwaysHighest: alwaysHighest)
+                } else {
+                    fetched = try? await NeteaseAPI.songURL(ids: [track.id], level: quality).first
+                }
+                if !isNetease, fetched?.url == nil, quality != AudioQuality.standard.rawValue {
+                    fetched = try? await NeteaseAPI.songURL(
+                        ids: [track.id], level: AudioQuality.standard.rawValue).first
+                }
+                return fetched
+            }
+            attempted = race.attemptedSources
+            if let officialError = race.officialError {
+                onFailure?(officialError)
+                // A Qishui refusal that does not invite unblocking
+                // stays a refusal when nothing else could play.
+                if track.platformSong?.source == .qishui,
+                   (officialError as? QishuiError)?.invitesUnblock != true,
+                   race.unblock == nil, race.data == nil {
+                    return nil
+                }
+            }
+            data = race.data
+            url = race.url
+            unblock = race.unblock
+            officialQuality = race.officialQuality
+        } else {
+            // Official sources off: custom sources first; the
+            // logged-in account's platform is the fallback when they
+            // have nothing for this track, trial last of all.
             let resolution = await UnblockResolver.resolve(
                 track,
                 quality: settings.preferredPlaybackQuality,
@@ -1521,46 +1565,29 @@ final class PlayerService: ObservableObject {
                 url = unblocked.url
                 unblock = unblocked
             }
-        }
-        if url == nil {
-            if track.platformSong?.source == .qishui {
-                do { data = try await NeteaseAPI.songURL(ids: [track.id], level: settings.preferredPlaybackQuality.rawValue).first }
-                catch {
-                    onFailure?(error)
-                    // Without membership or rights, look for the song elsewhere.
-                    guard (error as? QishuiError)?.invitesUnblock == true else { return nil }
+            if url == nil {
+                if track.platformSong?.source == .qishui {
+                    do { data = try await NeteaseAPI.songURL(ids: [track.id], level: settings.preferredPlaybackQuality.rawValue).first }
+                    catch {
+                        onFailure?(error)
+                        guard (error as? QishuiError)?.invitesUnblock == true else { return nil }
+                    }
+                } else if isNetease || settings.alwaysHighestAudioQuality {
+                    data = try? await NeteaseAPI.preferredSongURL(id: track.id,
+                        quality: settings.preferredPlaybackQuality, alwaysHighest: settings.alwaysHighestAudioQuality)
+                } else {
+                    data = try? await NeteaseAPI.songURL(ids: [track.id], level: quality).first
                 }
-            } else if isNetease || settings.alwaysHighestAudioQuality {
-                data = try? await NeteaseAPI.preferredSongURL(id: track.id,
-                    quality: settings.preferredPlaybackQuality, alwaysHighest: settings.alwaysHighestAudioQuality)
-            } else {
-                data = try? await NeteaseAPI.songURL(ids: [track.id], level: quality).first
-            }
-            if !isNetease, data?.url == nil, quality != AudioQuality.standard.rawValue {
-                data = try? await NeteaseAPI.songURL(ids: [track.id], level: AudioQuality.standard.rawValue).first
-            }
-            if let urlString = data?.url {
-                url = track.playbackURL(urlString)
-            }
-        }
-        // The platform refused the song or offers only a preview: look for
-        // the same recording elsewhere.
-        if url == nil || data?.freeTrialInfo != nil {
-            let resolution = await UnblockResolver.resolve(
-                track,
-                quality: settings.preferredPlaybackQuality,
-                excluding: excludedSources.union(attempted),
-                purpose: purpose
-            )
-            attempted.formUnion(resolution.attemptedSources)
-            if let unblocked = resolution.source {
-                url = unblocked.url
-                unblock = unblocked
-                data = nil
+                if !isNetease, data?.url == nil, quality != AudioQuality.standard.rawValue {
+                    data = try? await NeteaseAPI.songURL(ids: [track.id], level: AudioQuality.standard.rawValue).first
+                }
+                if let urlString = data?.url {
+                    url = track.playbackURL(urlString)
+                }
             }
         }
         guard let url else { return nil }
-        let level = data?.resolvedAudioQuality?.rawValue ?? data?.level ?? unblock?.quality?.rawValue
+        let level = officialQuality?.rawValue ?? data?.resolvedAudioQuality?.rawValue ?? data?.level ?? unblock?.quality?.rawValue
         let ext = url.pathExtension.isEmpty ? "mp3" : url.pathExtension.lowercased()
         return ResolvedSource(
             url: url,

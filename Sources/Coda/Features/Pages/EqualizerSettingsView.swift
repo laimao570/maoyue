@@ -75,6 +75,7 @@ struct EqualizerSettingsView: View {
             .disabled(!equalizer.isEnabled)
         }
         .navigationTitle("均衡器")
+        .tint(Theme.accent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

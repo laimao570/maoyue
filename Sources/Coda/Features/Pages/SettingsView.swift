@@ -1,14 +1,23 @@
 import SwiftUI
 
+/// 设置页形态（洋洋视频对照）：分组大卡片（账号管理 / 外观、歌词与交互 /
+/// 播放、音效与歌单 / 车载、耳机与锁屏 / 音源、存储与系统）、猫乐蓝
+/// #1A6EE0 图标、右侧状态值 + 箭头、开关行带说明、左上快捷插件面板入口、
+/// 顶部「完成」由呈现方（Home/Library/Search 的 sheet）提供。
+/// 只重排呈现：原有设置项一项不丢，视频里猫乐没有的功能不放假入口。
 struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsManager
     @EnvironmentObject private var account: AccountStore
     @StateObject private var accountsPresentation = MusicAccountsPresentation()
     @Environment(\.openDestination) private var openDestination
     @StateObject private var storageModel = StorageSpaceModel()
+    @ObservedObject private var customSources = CustomSourceStore.shared
     @State private var pendingStorageDeletion: StorageItem?
     @State private var automaticCacheLimitMB: Int?
     @State private var showsDisclaimer = false
+    #if os(iOS)
+    @State private var showsQuickPanel = false
+    #endif
     #if DEBUG
     @State private var showsOnboardingPreview = false
     #endif
@@ -40,27 +49,24 @@ struct SettingsView: View {
     var body: some View {
         settingsForm
             .accessibilityIdentifier("settingsForm")
-            // The iPhone settings sheet is hosted by its own view
-            // controller, so the root `.preferredColorScheme` (IOSMainWindow)
-            // does not reach it live: switching the theme changed the pages
-            // behind the sheet, but the sheet itself stayed on the scheme
-            // it opened with until it was closed and reopened. Applying it
-            // here makes the sheet own the override and follow theme
-            // changes immediately. Harmless on Mac/iPad, where the window
-            // already applies the same value.
             .preferredColorScheme(settings.appearance.preferredColorScheme)
             #if os(iOS)
-            // The modifier above still doesn't reliably *clear* the
-            // override when the value goes back to `nil` (follow system):
-            // switching from a fixed theme to follow-system leaves the
-            // sheet on the scheme it opened with. Same class of bug as
-            // macOS #94, where the native chrome is driven via
-            // `NSApp.appearance` instead — so drive the sheet host's
-            // `overrideUserInterfaceStyle` explicitly as well. The two
-            // agree on the value, so they can't fight; this one just
-            // guarantees the reset to `.unspecified` actually lands.
             .background {
                 SettingsAppearanceOverride(colorScheme: settings.appearance.preferredColorScheme)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showsQuickPanel = true
+                    } label: {
+                        Image(systemName: "puzzlepiece.extension")
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .accessibilityLabel("快捷插件面板")
+                }
+            }
+            .sheet(isPresented: $showsQuickPanel) {
+                SettingsQuickPanelView()
             }
             #endif
     }
@@ -68,150 +74,128 @@ struct SettingsView: View {
     private var settingsForm: some View {
         Form {
             Group {
+                // 账号管理（卡片 + 添加/导出/导入，原样保留）
                 MusicAccountsSection(presentation: accountsPresentation)
                 #if DEBUG
                 TemporarySettingsSection(showOnboarding: { showsOnboardingPreview = true })
                 #endif
-                #if os(macOS)
 
-                AutoMixSettingsSection()
-                #endif
-
-                Section("音源") {
-                    Toggle("官方源", isOn: $settings.enableOfficialSource)
-                    Text("关闭：使用自定义音源\n开启：使用当前选中帐号的官方源")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                    Text("部分歌曲需官方会员")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                    Picker("音源链顺序", selection: $settings.sourceChainOrder) {
-                        ForEach(AudioSourceChainOrder.allCases) { order in
-                            Text(order.title).tag(order)
-                        }
-                    }
-                    Text("官方、自定义与跨平台三档的尝试顺序；官方源关闭时只用自定义音源。")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                }
-
+                // 外观、歌词与交互
                 Section {
-                    NavigationLink(value: SettingsPage.customSources) {
-                        Label("自定义音源", systemImage: "music.note.list")
-                    }
-                    .pageFormNavigationRow()
-                }
-
-                #if os(macOS)
-                Section("外观") {
-                    Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
-                    if settings.showDesktopLyrics {
-                        Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
-                    }
-                    Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                }
-                #endif
-
-                Section("主题模式") {
-                    Picker("主题模式", selection: $settings.appearance) {
+                    Picker(selection: $settings.appearance) {
                         ForEach(AppAppearance.allCases) { mode in
                             Label(mode.title, systemImage: mode.systemImage)
                                 .tag(mode)
                         }
+                    } label: {
+                        SettingsRowLabel(icon: "paintbrush", title: "主题模式",
+                                         subtitle: "跟随系统会根据设备外观自动切换浅色和深色主题。")
                     }
-                    Text("跟随系统会根据设备外观自动切换浅色和深色主题。")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                    Toggle("主界面环境背景", isOn: $settings.showMainWindowAmbientBackground)
-                    Text("主界面背景随封面颜色变化。")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsToggleRow(icon: "sparkles", title: "主界面环境背景",
+                                      subtitle: "主界面背景随封面颜色变化。",
+                                      isOn: $settings.showMainWindowAmbientBackground)
+                    #if os(macOS)
+                    SettingsToggleRow(icon: "text.bubble", title: "桌面歌词",
+                                      subtitle: "在屏幕上悬浮显示当前歌词，可拖动调整位置",
+                                      isOn: $settings.showDesktopLyrics)
+                    if settings.showDesktopLyrics {
+                        Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
+                            .tint(Theme.accent)
+                    }
+                    #endif
+                    #if os(iOS)
+                    navRow(.playerAppearance, icon: "play.rectangle",
+                           title: "播放器界面", value: settings.playerBackgroundStyle.title)
+                    navRow(.skylineLyrics, icon: "rectangle.landscape.rotate",
+                           title: "全屏天际歌词", value: nil)
+                    SettingsToggleRow(icon: "textformat", title: "歌词逐字跳动",
+                                      subtitle: "关闭后歌词将整句提亮。",
+                                      isOn: $settings.lyricsWordJumpEnabled)
+                    SettingsToggleRow(icon: "play.tv", title: "播放页官方 MV 完整播放",
+                                      subtitle: "已开启：播放页静音完整播放官方 MV，点按全屏可开声；关闭后播放页只显示封面，不加载 MV。锁屏不挂 MV。",
+                                      isOn: $settings.mvCoverEnabled)
+                    #endif
+                    navRow(.coverFlow, icon: "rectangle.stack",
+                           title: "Cover Flow", value: nil)
+                } header: {
+                    SettingsGroupHeader("外观、歌词与交互")
                 }
 
-                #if os(iOS)
-                Section("播放") {
-                    NavigationLink(value: SettingsPage.playbackAudio) {
-                        Label("播放与音频", systemImage: "speaker.wave.2")
-                    }
-                    .pageFormNavigationRow()
-                    NavigationLink(value: SettingsPage.playerAppearance) {
-                        Label("播放器界面", systemImage: "paintbrush")
-                    }
-                    .pageFormNavigationRow()
-                    NavigationLink(value: SettingsPage.skylineLyrics) {
-                        Label("全屏天际歌词", systemImage: "rectangle.landscape.rotate")
-                    }
-                    .pageFormNavigationRow()
-                    Toggle("歌词逐字跳动", isOn: $settings.lyricsWordJumpEnabled)
-                    Text("关闭后歌词将整句提亮。")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                    Toggle("允许与其他应用同时播放", isOn: $settings.allowMixWithOtherApps)
-                    Text("开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
+                // 播放、音效与歌单
+                Section {
+                    #if os(iOS)
+                    navRow(.playbackAudio, icon: "speaker.wave.2",
+                           title: "播放与音频", value: settings.audioQuality.displayName)
+                    #endif
+                    navRow(.listeningReport, icon: "chart.bar.xaxis",
+                           title: "听歌报告", value: nil)
+                    navRow(.localSources, icon: "externaldrive",
+                           title: "本地与服务器", value: nil)
+                } header: {
+                    SettingsGroupHeader("播放、音效与歌单")
                 }
+                #if os(macOS)
+                AutoMixSettingsSection()
                 #endif
 
+                // 车载、耳机与锁屏
                 Section {
-                    NavigationLink(value: SettingsPage.listeningReport) {
-                        Label("听歌报告", systemImage: "chart.bar.xaxis")
-                    }
-                    .pageFormNavigationRow()
-                    NavigationLink(value: SettingsPage.localSources) {
-                        Label("本地与服务器", systemImage: "externaldrive")
-                    }
-                    .pageFormNavigationRow()
-                    NavigationLink(value: SettingsPage.coverFlow) {
-                        Label("Cover Flow", systemImage: "rectangle.stack")
-                    }
-                    .pageFormNavigationRow()
                     #if os(iOS)
+                    SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
+                                      subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。",
+                                      isOn: $settings.allowMixWithOtherApps)
                     LabeledContent {
                         Text(WidgetPublisher.isAvailable ? "可用" : "当前签名下不可用")
                             .foregroundStyle(.secondary)
                     } label: {
-                        Label("桌面与锁屏小组件", systemImage: "rectangle.on.rectangle")
+                        SettingsRowLabel(icon: "rectangle.on.rectangle", title: "桌面与锁屏小组件",
+                                         subtitle: "长按桌面或锁屏添加「猫乐正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
                     }
-                    Text("长按桌面或锁屏添加「猫乐正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
+                    SettingsInfoRow(icon: "car", title: "车载 CarPlay",
+                                    subtitle: "连接 CarPlay 后可在车机屏幕上浏览与播放；锁屏与灵动岛显示在「播放器界面」里设置。")
                     Text("一键更新：设置 › 关于 › 检查更新。装有巨魔时自动安装新版；否则下载 IPA 后导入签名工具。")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
-                    #endif
                     Text("iCloud 播放接力：在下方 iCloud 区开启同步并在各设备选同一个 iCloud Drive 文件夹，即可在设备间接续播放（需登录网易云）。")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
+                    #else
+                    SettingsInfoRow(icon: "car", title: "车载与锁屏",
+                                    subtitle: "iPhone 上连接 CarPlay 后可在车机屏幕上浏览与播放，锁屏与灵动岛显示在 iPhone 设置里调整。")
+                    #endif
                 } header: {
-                    Text("猫乐")
+                    SettingsGroupHeader("车载、耳机与锁屏")
                 }
 
-                Section("存储空间") {
-                    SongCacheControls(automaticLimitMB: automaticCacheLimitMB)
-
-                    NavigationLink(value: SettingsPage.storage) {
-                        HStack {
-                            Label("存储详情", systemImage: "internaldrive")
-                            Spacer()
-                            Text(storageModel.snapshot.map { ByteCountFormatter.string(fromByteCount: $0.appBytes, countStyle: .file) } ?? "—")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
+                // 音源、存储与系统
+                Section {
+                    SettingsToggleRow(icon: "antenna.radiowaves.left.and.right", title: "官方源",
+                                      subtitle: "关闭：使用自定义音源\n开启：使用当前选中帐号的官方源。部分歌曲需官方会员。",
+                                      isOn: $settings.enableOfficialSource)
+                    Picker(selection: $settings.sourceChainOrder) {
+                        ForEach(AudioSourceChainOrder.allCases) { order in
+                            Text(order.title).tag(order)
                         }
+                    } label: {
+                        SettingsRowLabel(icon: "arrow.triangle.swap", title: "音源链顺序",
+                                         subtitle: "官方、自定义与跨平台三档的尝试顺序；官方源关闭时只用自定义音源。")
                     }
-                    .pageFormNavigationRow()
-                }
-
-                #if os(macOS)
-                Section("通用") {
+                    navRow(.customSources, icon: "music.note.list",
+                           title: "自定义音源", value: "\(customSources.sources.count) 个")
+                    SongCacheControls(automaticLimitMB: automaticCacheLimitMB)
+                    navRow(.storage, icon: "internaldrive", title: "存储详情",
+                           value: storageModel.snapshot.map {
+                               ByteCountFormatter.string(fromByteCount: $0.appBytes, countStyle: .file)
+                           } ?? "—")
+                    #if os(macOS)
                     NavigationLink(value: Destination.shortcuts) {
-                        Label("快捷键", systemImage: "keyboard")
+                        SettingsRowLabel(icon: "keyboard", title: "快捷键", subtitle: nil)
                     }
                     .pageFormNavigationRow()
+                    #endif
+                } header: {
+                    SettingsGroupHeader("音源、存储与系统")
                 }
-                #endif
 
                 if account.provider == .netease { SyncSettingsSection() }
 
@@ -224,6 +208,7 @@ struct SettingsView: View {
             .pageFormRows()
         }
         .pageFormStyle()
+        .tint(Theme.accent)
         .nativeTabBarScrolling()
         // Host presentations on the Form, never on a Section: iOS dismisses them when the List re-renders.
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
@@ -231,7 +216,6 @@ struct SettingsView: View {
         .sheet(isPresented: $showsDisclaimer) { DisclaimerView() }
         #if DEBUG
         .sheet(isPresented: $showsOnboardingPreview) {
-            // Preview: never changes the accepted disclaimer version or completion state.
             OnboardingView(onDeclineDisclaimer: { showsOnboardingPreview = false },
                            onFinish: { showsOnboardingPreview = false })
         }
@@ -249,7 +233,6 @@ struct SettingsView: View {
             case .customSources:
                 CustomSourcesView()
             case .storage:
-                // On iPhone the sheet's openDestination closes settings first.
                 StorageSpaceDetailView(model: storageModel, pendingDeletion: $pendingStorageDeletion) {
                     openDestination(.downloaded)
                 }
@@ -265,7 +248,305 @@ struct SettingsView: View {
         }
     }
 
+    private func navRow(_ page: SettingsPage, icon: String, title: String, value: String?) -> some View {
+        NavigationLink(value: page) {
+            HStack(spacing: 12) {
+                SettingsRowLabel(icon: icon, title: title, subtitle: nil)
+                Spacer(minLength: 8)
+                if let value {
+                    Text(value)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .pageFormNavigationRow()
+    }
 }
+
+// MARK: - 视频形态行组件（猫乐蓝图标、标题+说明、右侧状态值）
+
+struct SettingsGroupHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        Text(title)
+            .font(.system(size: 19, weight: .bold))
+            .foregroundStyle(.primary)
+            .textCase(nil)
+            .padding(.top, 10)
+    }
+}
+
+struct SettingsRowLabel: View {
+    let icon: String
+    let title: String
+    let subtitle: String?
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 28, alignment: .center)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .foregroundStyle(.primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+struct SettingsToggleRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String?
+    @Binding var isOn: Bool
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            SettingsRowLabel(icon: icon, title: title, subtitle: subtitle)
+        }
+        .tint(Theme.accent)
+    }
+}
+
+struct SettingsInfoRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String?
+    var body: some View {
+        SettingsRowLabel(icon: icon, title: title, subtitle: subtitle)
+    }
+}
+
+#if os(iOS)
+/// 快捷插件面板（视频形态）：常用快捷入口 / 锁屏、灵动岛与车机 /
+/// 快捷工具箱双列彩色小卡 / 维护与诊断。只放猫乐真实已有的功能与诊断，
+/// 视频里没有对应功能的（K 歌、升降调、投屏、聚合漫游等）不放假入口。
+struct SettingsQuickPanelView: View {
+    @EnvironmentObject private var settings: SettingsManager
+    @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var equalizer = SettingsManager.shared.equalizer
+    @ObservedObject private var autoMix = SettingsManager.shared.autoMix
+    @ObservedObject private var customSources = CustomSourceStore.shared
+    @State private var ownershipDiagnostic = ""
+    @State private var coverDiagnostic = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    NavigationLink {
+                        SkylineLyricsSettingsView()
+                    } label: {
+                        SettingsRowLabel(icon: "rectangle.landscape.rotate",
+                                         title: "全屏天际歌词",
+                                         subtitle: "横屏全屏歌词舞台，字号、常亮与背景在这里调。")
+                    }
+                    NavigationLink {
+                        PlayerAppearanceSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsRowLabel(icon: "play.rectangle", title: "播放器界面", subtitle: nil)
+                            Spacer(minLength: 8)
+                            Text(settings.playerBackgroundStyle.title)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if account.provider == .netease {
+                        Button {
+                            dismiss()
+                            openDestination(.songRecognition)
+                        } label: {
+                            SettingsRowLabel(icon: "waveform", title: "听歌识曲", subtitle: nil)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    HStack(spacing: 12) {
+                        Image(systemName: "moon.zzz")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 28, alignment: .center)
+                        SleepTimerMenu(player: PlayerService.shared)
+                    }
+                } header: {
+                    SettingsGroupHeader("常用快捷入口")
+                } footer: {
+                    Text("完整外观、播放、音源与锁屏设置均已统一归口至「设置」，这里仅保留高频随手开关与工具。")
+                }
+
+                Section {
+                    SettingsToggleRow(icon: "text.bubble", title: "锁屏与灵动岛文字歌词",
+                                      subtitle: "系统卡歌手行逐句显示当前歌词，歌名行不变；关闭则恢复显示歌手。",
+                                      isOn: $settings.lockScreenLyricArtistEnabled)
+                    SettingsToggleRow(icon: "photo.on.rectangle.angled", title: "锁屏封面歌词",
+                                      subtitle: "没有官方动态封面的歌，锁屏原封面虚化暗化加歌词列；官方动态优先。",
+                                      isOn: $settings.lyricCoverEnabled)
+                    SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
+                                      subtitle: "混音开启时系统不会把灵动岛和锁屏卡给猫乐；想要岛归猫乐请关闭。",
+                                      isOn: $settings.allowMixWithOtherApps)
+                    Button {
+                        PlayerService.shared.reactivatePlaybackSession()
+                        NowPlayingManager.shared.reassertOwnership(
+                            elapsed: PlayerService.shared.progress,
+                            rate: PlayerService.shared.isPlaying ? 1 : 0)
+                        refreshDiagnostics()
+                        ToastCenter.shared.show("已重新声明锁屏 / 灵动岛归属")
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 28, alignment: .center)
+                            Text("立即恢复锁屏 / 灵动岛播放显示")
+                                .foregroundStyle(Theme.accent)
+                                .fontWeight(.medium)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } header: {
+                    SettingsGroupHeader("锁屏、灵动岛与车机")
+                }
+
+                Section {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                        GridItem(.flexible(), spacing: 12)],
+                              spacing: 12) {
+                        toolboxCard(icon: "slider.horizontal.3", title: "专业音效",
+                                    subtitle: equalizer.summary, tint: .purple) {
+                            EqualizerSettingsView()
+                        }
+                        toolboxCard(icon: "arrow.triangle.swap", title: "自动混音",
+                                    subtitle: autoMix.summary, tint: .orange) {
+                            AutoMixSettingsView()
+                        }
+                        toolboxCard(icon: "music.note.list", title: "自定义音源",
+                                    subtitle: "\(customSources.sources.count) 个 · 测速排序", tint: .teal) {
+                            CustomSourcesView()
+                        }
+                        toolboxCard(icon: "speaker.wave.2", title: "播放与音频",
+                                    subtitle: settings.audioQuality.displayName, tint: Theme.accent) {
+                            PlaybackAudioSettingsView()
+                        }
+                        toolboxCard(icon: "chart.bar.xaxis", title: "听歌报告",
+                                    subtitle: "时长统计", tint: .indigo) {
+                            ListeningReportView()
+                        }
+                        toolboxCard(icon: "externaldrive", title: "本地与服务器",
+                                    subtitle: "本地歌曲与服务器", tint: .green) {
+                            LocalSourcesView()
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                } header: {
+                    SettingsGroupHeader("快捷工具箱")
+                }
+
+                Section {
+                    Button {
+                        IOSUpdater.shared.check(interactive: true)
+                    } label: {
+                        SettingsRowLabel(icon: "arrow.down.circle", title: "检查更新", subtitle: nil)
+                    }
+                    .buttonStyle(.plain)
+                    NavigationLink {
+                        CustomSourcesView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsRowLabel(icon: "gauge.with.dots.needle.33percent",
+                                             title: "自定义音源测速与排序", subtitle: nil)
+                            Spacer(minLength: 8)
+                            Text("\(customSources.sources.count) 个")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !ownershipDiagnostic.isEmpty {
+                        SettingsInfoRow(icon: "capsule", title: "灵动岛归属诊断",
+                                        subtitle: ownershipDiagnostic)
+                    }
+                    if !coverDiagnostic.isEmpty {
+                        SettingsInfoRow(icon: "magnifyingglass", title: "动态封面最近查找结果",
+                                        subtitle: coverDiagnostic)
+                    }
+                } header: {
+                    SettingsGroupHeader("维护与诊断")
+                }
+            }
+            .formStyle(.grouped)
+            .tint(Theme.accent)
+            .navigationTitle("快捷插件面板")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(Theme.accent)
+                        .fontWeight(.semibold)
+                }
+            }
+            .onAppear { refreshDiagnostics() }
+        }
+        .preferredColorScheme(settings.appearance.preferredColorScheme)
+    }
+
+    private func refreshDiagnostics() {
+        let ownership = NowPlayingManager.lastOwnershipDiagnostic
+        let snapshot = NowPlayingManager.ownershipSnapshot()
+        ownershipDiagnostic = [ownership, snapshot.isEmpty ? "" : "当前：\(snapshot)"]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        coverDiagnostic = [MotionCoverStore.shared.lastDiagnostic,
+                           OfficialDynamicCoverStore.shared.lastDiagnostic,
+                           NowPlayingManager.lastLockDiagnostic]
+            .filter { !$0.isEmpty && $0 != "暂无记录" }
+            .joined(separator: "\n")
+    }
+
+    private func toolboxCard<Destination: View>(
+        icon: String, title: String, subtitle: String, tint: Color,
+        @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 36, height: 36)
+                    .background(tint.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+#endif
 
 #if os(iOS)
 /// Drives the Settings sheet host's `overrideUserInterfaceStyle` directly.
@@ -290,11 +571,6 @@ private struct SettingsAppearanceOverride: UIViewControllerRepresentable {
         } else {
             style = .unspecified
         }
-        // The representable's controller is a child of the sheet's page
-        // host; walk up to the presented controller so the whole sheet,
-        // navigation bar included, follows the setting. A presented
-        // controller has no `parent`, so the walk stops at the sheet host
-        // and never reaches the app's main window.
         var controller: UIViewController? = uiViewController.parent ?? uiViewController
         while let current = controller {
             current.overrideUserInterfaceStyle = style

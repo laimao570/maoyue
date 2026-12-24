@@ -127,7 +127,10 @@ struct NeteaseUnblockSource: UnblockSource {
         guard let stream = streams.first(where: { $0.id == songID }),
               stream.code == nil || stream.code == 200
         else { throw AudioSourceProviderError.invalidResponse }
-        guard stream.freeTrialInfo == nil else { return nil }
+        // Matched but trial-only is 无流, not 无此歌: it rests sixty
+        // seconds in the failure memory, not ten minutes, so signing
+        // in unblocks the retry almost immediately.
+        guard stream.freeTrialInfo == nil else { throw AudioSourceProviderError.missingStreamURL }
         guard let address = stream.url else { throw AudioSourceProviderError.missingStreamURL }
         guard !address.isEmpty else { throw AudioSourceProviderError.missingStreamURL }
         let secureAddress = address.replacingOccurrences(of: "http://", with: "https://")
@@ -250,7 +253,7 @@ struct QishuiUnblockSource: UnblockSource {
         do {
             resource = try await api.playback(trackID: trackID, quality: basicQuality(quality))
         } catch QishuiError.previewOnly {
-            return nil
+            throw AudioSourceProviderError.missingStreamURL
         } catch QishuiError.unavailable {
             return nil
         }

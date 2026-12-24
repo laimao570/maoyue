@@ -72,6 +72,7 @@ struct PlaybackAudioSettingsView: View {
             }
         }
         .navigationTitle("播放与音频")
+        .tint(Theme.accent)
         .navigationBarTitleDisplayMode(.inline)
     }
 
