@@ -2176,7 +2176,7 @@ final class PlayerService: ObservableObject {
         // prefetch budget; a trial fragment never crossfades.
         let alwaysHighest = settings.alwaysHighestAudioQuality
         let race = await UnblockResolver.raceWithOfficial(
-            track, quality: quality, excluding: [], purpose: .prefetch
+            track: track, quality: quality, excluding: [], purpose: .prefetch
         ) {
             try await NeteaseAPI.preferredSongURL(
                 id: track.id, quality: quality, alwaysHighest: alwaysHighest)
@@ -2614,7 +2614,7 @@ final class PlayerService: ObservableObject {
             let alwaysHighest = SettingsManager.shared.alwaysHighestAudioQuality
             let prefetched = highestSource
             let race = await UnblockResolver.raceWithOfficial(
-                track, quality: preferred, excluding: attemptedUnblockSources
+                track: track, quality: preferred, excluding: attemptedUnblockSources
             ) {
                 if let prefetched { return prefetched }
                 return try await NeteaseAPI.preferredSongURL(

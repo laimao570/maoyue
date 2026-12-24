@@ -1517,7 +1517,7 @@ final class PlayerService: ObservableObject {
             let preferred = settings.preferredPlaybackQuality
             let alwaysHighest = settings.alwaysHighestAudioQuality
             let race = await UnblockResolver.raceWithOfficial(
-                track, quality: preferred, excluding: excludedSources, purpose: purpose
+                track: track, quality: preferred, excluding: excludedSources, purpose: purpose
             ) {
                 var fetched: SongURLData?
                 if track.platformSong?.source == .qishui {

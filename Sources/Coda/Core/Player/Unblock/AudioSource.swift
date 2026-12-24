@@ -138,7 +138,7 @@ extension AudioQuality {
 /// A playable stream and the tier it actually serves, when known.
 struct UnblockStream: Sendable, Equatable {
     let url: URL
-    let quality: AudioQuality?
+    var quality: AudioQuality?
     /// Bits per second, when the source reports it.
     var bitrate: Int? = nil
     /// The unified quality title, with the reported or estimated bitrate.

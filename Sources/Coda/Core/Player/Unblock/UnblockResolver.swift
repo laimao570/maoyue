@@ -486,7 +486,7 @@ enum UnblockResolver {
             tasks.append(Task {
                 do {
                     let data = try await fetchOfficial()
-                    continuation.yield(.official(await officialCandidate(data, track: track, query: query), nil))
+                    continuation.yield(.official(await makeOfficialCandidate(data, track: track, query: query), nil))
                 } catch {
                     continuation.yield(.official(nil, error))
                 }
@@ -620,7 +620,7 @@ enum UnblockResolver {
     /// fake-low-bitrate official address must not beat a working
     /// third-party stream. Trial fragments skip the probe — they
     /// are already known to be fragments and only play last.
-    private static func officialCandidate(_ data: SongURLData?, track: Track,
+    private static func makeOfficialCandidate(_ data: SongURLData?, track: Track,
                                           query: UnblockQuery) async -> OfficialCandidate? {
         guard let data, let address = data.url, let url = track.playbackURL(address) else {
             if let origin = AudioSourceID(platform: query.origin) {
