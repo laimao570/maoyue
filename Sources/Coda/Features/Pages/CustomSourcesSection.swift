@@ -181,9 +181,31 @@ private final class ResumeGuard: @unchecked Sendable {
     }
 }
 
-/// Settings → 自定义音源: scripts the user imports in the LX Music custom-source
-/// format. 猫乐 ships none; enabled scripts are tried, top to bottom, before
-/// the platform accounts when a track cannot play on its own platform.
+/// Settings → 自定义音源 (second-level page; settings home keeps
+/// only one entry row): scripts the user imports in the LX Music
+/// custom-source format. 猫乐 ships none; enabled scripts are
+/// tried, top to bottom, before the platform accounts when a
+/// track cannot play on its own platform. Presentations are
+/// hosted on this page's Form, never on a Section.
+struct CustomSourcesView: View {
+    @StateObject private var presentation = CustomSourcesPresentation()
+    #if os(iOS)
+    @State private var editMode: EditMode = .inactive
+    #endif
+
+    var body: some View {
+        Form {
+            CustomSourcesSection(presentation: presentation)
+        }
+        .modifier(CustomSourcesPresenter(presentation: presentation))
+        #if os(iOS)
+        .environment(\.editMode, $editMode)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .navigationTitle(String(localized: "自定义音源"))
+    }
+}
+
 struct CustomSourcesSection: View {
     @ObservedObject private var store = CustomSourceStore.shared
     @ObservedObject var presentation: CustomSourcesPresentation
@@ -205,9 +227,27 @@ struct CustomSourcesSection: View {
     @State private var rowFrames: [String: CGRect] = [:]
     @State private var speedResults: [String: [SourceNodeSpeed]] = [:]
     @State private var speedTesting: Set<String> = []
+    @State private var isTestingAll = false
+    @State private var allSpeedSummary: String?
 
     var body: some View {
         Section {
+            Button { testAllNodes() } label: {
+                HStack(spacing: 8) {
+                    Label(isTestingAll ? "正在测全部节点…" : "全部节点测速",
+                          systemImage: "gauge.with.needle")
+                    if isTestingAll { ProgressView().controlSize(.small) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .modifier(AccountActionStyle())
+            .disabled(isTestingAll || !store.sources.contains { $0.isEnabled })
+            if let allSpeedSummary {
+                Text(allSpeedSummary)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
             ForEach(store.sources) { source in
                 row(source)
                     .background {
@@ -268,6 +308,45 @@ struct CustomSourcesSection: View {
             if count < 2 { setReordering(false) }
         }
         #endif
+    }
+
+    /// One tap tests every enabled source's nodes concurrently;
+    /// per-row results land in the same rows as the single-source
+    /// test, plus one summary line. No per-source tapping needed.
+    private func testAllNodes() {
+        let enabled = store.sources.filter { $0.isEnabled }
+        guard !enabled.isEmpty, !isTestingAll else { return }
+        isTestingAll = true
+        allSpeedSummary = nil
+        speedTesting.formUnion(enabled.map { $0.id })
+        Task {
+            var reachable = 0
+            var total = 0
+            var fastest: (name: String, ms: Int)?
+            await withTaskGroup(of: (CustomSource, [SourceNodeSpeed]).self) { group in
+                for source in enabled {
+                    group.addTask { (source, await SourceSpeedTester.test(script: source.script)) }
+                }
+                for await (source, results) in group {
+                    speedResults[source.id] = results
+                    speedTesting.remove(source.id)
+                    total += results.count
+                    reachable += results.filter { $0.milliseconds != nil }.count
+                    if let best = results.compactMap({ $0.milliseconds }).min(),
+                       fastest == nil || best < fastest!.ms {
+                        fastest = (source.name, best)
+                    }
+                }
+            }
+            isTestingAll = false
+            if total == 0 {
+                allSpeedSummary = String(localized: "已启用音源里没有可测速的节点地址")
+            } else if let fastest {
+                allSpeedSummary = String(localized: "测完 \(enabled.count) 个音源：\(reachable)/\(total) 个节点可达，最快「\(fastest.name)」\(fastest.ms) ms")
+            } else {
+                allSpeedSummary = String(localized: "测完 \(enabled.count) 个音源：\(total) 个节点全部不可达")
+            }
+        }
     }
 
     private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {

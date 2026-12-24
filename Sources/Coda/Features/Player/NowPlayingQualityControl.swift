@@ -9,6 +9,7 @@ struct NowPlayingQualityControl: View {
     @State private var externalQualities: [AudioQualityOption] = []
     @State private var loading = false
     @State private var failed = false
+    @State private var showsPanel = false
 
     private var currentQuality: AudioQuality? {
         player.servedQuality.flatMap(AudioQuality.init(rawValue:))
@@ -16,7 +17,7 @@ struct NowPlayingQualityControl: View {
 
     private var title: String {
         // KuGou can resolve a playable stream without reporting its encoding.
-        // Keep the menu available without presenting the preference as fact.
+        // Keep the badge available without presenting the preference as fact.
         if player.audioQualityBadgeState == nil, player.currentTrack != nil {
             return String(localized: "音质")
         }
@@ -83,8 +84,8 @@ struct NowPlayingQualityControl: View {
     }
 
     private var qualityMenu: some View {
-        Menu {
-            qualityOptions
+        Button {
+            showsPanel.toggle()
         } label: {
             HStack(spacing: 5) {
                 if player.isSwitchingAudioQuality {
@@ -113,64 +114,40 @@ struct NowPlayingQualityControl: View {
         .accessibilityValue(title)
         .accessibilityHint("选择当前歌曲音质或总是最高")
         .accessibilityIdentifier("nowPlayingAudioQuality")
-        .menuOrder(.fixed)
+        .qualityFloatingPanel(isPresented: showsPanel, rows: panelRows,
+                              statusText: panelStatus,
+                              retryTitle: failed && !playsExternalSource ? "重新获取音质列表" : nil,
+                              retryAction: failed && !playsExternalSource
+                                  ? { Task { await loadQualities() } } : nil)
+        .onChange(of: player.currentTrack?.id) { _ in showsPanel = false }
     }
 
-    @ViewBuilder
-    private var qualityOptions: some View {
-        // Same on-screen order as the portrait menu: "总是最高" first,
-        // then tiers high-to-low. The portrait menu renders its rows in
-        // reverse of code order (observed on device: it declares tiers
-        // low-to-high with "总是最高" last, yet shows "总是最高" first
-        // with tiers high-to-low), while this menu renders in code
-        // order, so it declares the on-screen order directly.
-        // Buttons, not Toggles: a Toggle in a Menu neither dismisses
-        // the Menu nor live-updates its checkmark, so a tap showed
-        // nothing for 1-3s (until the probe rebuilt the rows) and the
-        // repeats were dropped by the switching guard — the same
-        // "tap many times" bug as the portrait menu. A Button
-        // dismisses the Menu at once, so one tap switches and closes;
-        // the checkmark is correct on reopen.
-        Button {
-            let newValue = !settings.alwaysHighestAudioQuality
-            Task { await player.switchAudioQuality(to: newValue ? nil : settings.audioQuality, alwaysHighest: newValue) }
-        } label: {
-            Label {
-                Text("总是最高")
-            } icon: {
-                // Menu ignores .opacity() on a Label's icon, so an
-                // opacity-0 checkmark still shows — only draw it when on.
-                if settings.alwaysHighestAudioQuality { Image(systemName: "checkmark") }
-            }
-        }
-        ForEach(options.reversed()) { option in
-            let isSelected = currentQuality == option.quality
-            Button {
-                // Tapping the tier already playing does nothing
-                // (the Toggle's guard did the same).
-                guard !isSelected else { return }
-                Task { await player.switchAudioQuality(to: option.quality, alwaysHighest: false) }
-            } label: {
-                Label {
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text(option.title)
-                    }
-                } icon: {
-                    // Menu ignores .opacity() on a Label's icon, so an
-                    // opacity-0 checkmark still shows — only draw it
-                    // when selected.
-                    if isSelected { Image(systemName: "checkmark") }
+    /// 总是最高 first, then tiers high-to-low — same order the
+    /// portrait panel shows.
+    private var panelRows: [QualityPanelRow] {
+        var rows = [QualityPanelRow(
+            id: "always-highest", title: String(localized: "总是最高"),
+            isSelected: settings.alwaysHighestAudioQuality) {
+                showsPanel = false
+                let newValue = !settings.alwaysHighestAudioQuality
+                Task { await player.switchAudioQuality(to: newValue ? nil : settings.audioQuality, alwaysHighest: newValue) }
+            }]
+        rows += options.reversed().map { option in
+            QualityPanelRow(
+                id: option.quality.rawValue, title: option.title,
+                isSelected: currentQuality == option.quality) {
+                    showsPanel = false
+                    guard currentQuality != option.quality else { return }
+                    Task { await player.switchAudioQuality(to: option.quality, alwaysHighest: false) }
                 }
-            }
         }
-        if loading { Text("正在获取音质…") }
-        if failed && !playsExternalSource {
-            Button("重新获取音质列表") { Task { await loadQualities() } }
-        } else if !loading && options.isEmpty {
-            Text("当前音源暂无可切换音质")
-        }
+        return rows
+    }
+
+    private var panelStatus: String? {
+        if loading { return String(localized: "正在获取音质…") }
+        if !failed, options.isEmpty { return String(localized: "当前音源暂无可切换音质") }
+        return nil
     }
 
     @MainActor

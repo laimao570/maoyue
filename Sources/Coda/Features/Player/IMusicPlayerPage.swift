@@ -309,7 +309,7 @@ enum IMusicPlaybackPositionPolicy {
 /// Portrait iPhone only; iPad/macOS keep Coda's own layouts.
 /// The "…" menu is Coda's `NowPlayingTrackMoreMenu` (kept as-is per the
 /// user's instruction), not iMusic's menu. The quality picker sheet is
-/// iMusic's `QualityPickerSheet` (kept as-is).
+/// Quality switching uses an in-page 快捷浮层 (QualityFloatingPanel).
 struct IMusicPlayerPage: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
@@ -1270,17 +1270,6 @@ struct IMusicPlayerPage: View {
             }
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay {
-                if size > 120, settings.rainbowMarqueeEnabled {
-                    RainbowMarqueeBorder(
-                        isPlaying: player.isPlaying, style: .thin,
-                        cornerRadius: cornerRadius + 4,
-                        position: { player.livePlaybackTime },
-                        duration: player.duration)
-                        .padding(-7)
-                        .allowsHitTesting(false)
-                }
-            }
             // Shadow on a static background shape, not on the artwork
             // stack: with a dynamic-cover video inside, .shadow on the
             // stack forces an offscreen shadow pass every video frame.
@@ -1700,88 +1689,12 @@ struct IMusicScrubber: View {
             HStack(alignment: .center, spacing: 8) {
                 Text(Formatters.duration(isDragging ? dragProgress : position))
                 Spacer()
-                Menu {
-                    ForEach(availableQualities) { option in
-                        // Button, not Toggle: a Toggle in a Menu neither
-                        // dismisses the Menu nor live-updates its
-                        // checkmark, so a tap showed nothing for 1-3s
-                        // (until the probe rebuilt the rows) and the
-                        // repeats were dropped by the switching guard —
-                        // the "tap many times" bug. A Button dismisses
-                        // the Menu at once, so one tap switches and
-                        // closes; the checkmark is correct on reopen.
-                        let isSelected = player.servedQuality.flatMap(AudioQuality.init(rawValue:)) == option.quality
-                        Button {
-                            // Any tap dismisses the Menu, so report it
-                            // closed first — including tapping the tier
-                            // already playing, which returns early below
-                            // without switching. The lifetime observer's
-                            // deinit does not fire on Menu dismissal, so
-                            // without this the menu-open flag would latch
-                            // and the lyrics auto-hide would never re-arm.
-                            isMenuOpen = false
-                            // Tapping the tier already playing does
-                            // nothing (the Toggle's guard did the same).
-                            guard !isSelected else { return }
-                            player.imusicSelectQuality(option.quality)
-                        } label: {
-                            Label {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 9, weight: .semibold))
-                                    Text(option.title)
-                                }
-                            } icon: {
-                                // Menu ignores .opacity() on a Label's
-                                // icon, so an opacity-0 checkmark still
-                                // shows — only draw it when selected.
-                                if isSelected { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                    if isLoadingQualities {
-                        Text("正在获取音质…")
-                    } else if availableQualities.isEmpty {
-                        Text("当前音源暂无可切换音质")
-                    }
-                    // Same "总是最高" row as Coda's NowPlayingQualityControl:
-                    // one shared alwaysHighestAudioQuality setting, so the
-                    // portrait and landscape menus stay in sync. On: this
-                    // row is checked and each new song plays at its highest
-                    // available tier, so the highest tier row is checked
-                    // too. Off: only the selected tier row is checked.
-                    Button {
-                        // Button, not Toggle: same reason as the tier
-                        // rows — a Toggle neither dismisses the Menu nor
-                        // moves its checkmark, so taps looked dead.
-                        let newValue = !settings.alwaysHighestAudioQuality
-                        // Toggling dismisses the Menu: report it closed
-                        // so the lyrics page re-arms the 3s auto-hide.
-                        isMenuOpen = false
-                        Task { await player.switchAudioQuality(to: newValue ? nil : settings.audioQuality, alwaysHighest: newValue) }
-                    } label: {
-                        Label {
-                            Text("总是最高")
-                        } icon: {
-                            // Same as the tier rows: only draw the
-                            // checkmark when on (Menu ignores .opacity()).
-                            if settings.alwaysHighestAudioQuality { Image(systemName: "checkmark") }
-                        }
-                    }
-                    // Zero-size lifetime observer: SwiftUI Menu exposes no
-                    // isPresented binding, and the earlier UIKit-based detector
-                    // (didMoveToWindow) never fired — Menu content is not
-                    // hosted in a UIWindow, so the flag never became true
-                    // and the 3s timer hid the controls UNDER the open Menu.
-                    // onAppear fires when the Menu is presented; the
-                    // @StateObject's deinit fires when its content is torn
-                    // down on dismissal. It sits as a direct child so probe
-                    // re-renders of the tier rows cannot recreate it.
-                    MenuLifetimeView(
-                        onAppear: { isMenuOpen = true },
-                        onDismiss: { isMenuOpen = false }
-                    )
-                        .frame(width: 0, height: 0)
+                Button {
+                    // 快捷浮层: floats up in place over the player
+                    // page, no sheet and no system Menu. isMenuOpen
+                    // keeps its old meaning (hold the bottom
+                    // controls while choosing).
+                    isMenuOpen.toggle()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "waveform")
@@ -1798,14 +1711,17 @@ struct IMusicScrubber: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                // During a handover the pill takes this slot (see the
-                // overlay below): hide the menu instead of removing it,
-                // so an open menu is not force-dismissed and the
-                // lifetime observer is not torn down mid-presentation.
                 .opacity(player.isAutoMixTransitioning ? 0 : 1)
                 .accessibilityHidden(player.isAutoMixTransitioning)
                 .disabled(player.isAutoMixTransitioning)
                 .accessibilityLabel("选择播放音质，当前为\(qualityDisplayName)")
+                .qualityFloatingPanel(
+                    isPresented: isMenuOpen && !player.isAutoMixTransitioning,
+                    rows: qualityPanelRows,
+                    statusText: isLoadingQualities
+                        ? String(localized: "正在获取音质…")
+                        : (availableQualities.isEmpty
+                            ? String(localized: "当前音源暂无可切换音质") : nil))
                 Spacer()
                 Text(showsRemainingTime
                      ? "−\(Formatters.duration(max(player.duration - (isDragging ? dragProgress : position), 0)))"
@@ -1827,6 +1743,28 @@ struct IMusicScrubber: View {
             .font(.caption.weight(.medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.56))
         }
+    }
+
+    /// Rows for the quality 快捷浮层: tiers in probe order, then
+    /// 总是最高 (shared setting with the other player layout).
+    private var qualityPanelRows: [QualityPanelRow] {
+        var rows = availableQualities.map { option in
+            let isSelected = player.servedQuality.flatMap(AudioQuality.init(rawValue:)) == option.quality
+            return QualityPanelRow(id: option.id, title: option.title,
+                                   isSelected: isSelected) {
+                isMenuOpen = false
+                guard !isSelected else { return }
+                player.imusicSelectQuality(option.quality)
+            }
+        }
+        rows.append(QualityPanelRow(
+            id: "always-highest", title: String(localized: "总是最高"),
+            isSelected: settings.alwaysHighestAudioQuality) {
+                isMenuOpen = false
+                let newValue = !settings.alwaysHighestAudioQuality
+                Task { await player.switchAudioQuality(to: newValue ? nil : settings.audioQuality, alwaysHighest: newValue) }
+            })
+        return rows
     }
 
     private var qualityBadgeText: String {

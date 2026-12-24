@@ -134,5 +134,7 @@
 | Heartbeat | 猫乐的基底，保留其全部功能 | 二次开发 |
 | Neiro | 听歌报告与小组件的思路 | 借鉴 |
 | Aloha | 皮肤主题与 Cover Flow 的思路 | 借鉴 |
+| [mihua17/Coda](https://github.com/mihua17/Coda) | 锁屏系统卡歌手行显示当前歌词句的思路（未复制源码） | 借鉴 |
+| [zhay1/Coda-Public](https://github.com/zhay1/Coda-Public) | 切换音质用快捷浮层的操作体验（未复制源码） | 借鉴 |
 
 猫乐 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。

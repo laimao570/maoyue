@@ -134,7 +134,7 @@ enum LyricCoverTiming {
 /// loops on its own clock — there is no API to seek it or sync it
 /// to playback. A fixed loop therefore drifts away from the song
 /// within seconds. Instead this renders short segments aligned to
-/// the real playback timeline (720x960, 24 fps, H.264): each
+/// the real playback timeline (720x720 square, 24 fps, H.264): each
 /// segment starts at an exact song position, the caller pre-renders
 /// the next segment while the current one plays and mounts it at
 /// the boundary, and a seek/pause/resume renders a fresh segment
@@ -149,10 +149,11 @@ enum LyricCoverTiming {
 enum LyricCoverRenderer {
     private static let log = Logger(subsystem: "com.maoyue.app", category: "lyric-cover")
     private static let ciContext = CIContext()
-    /// Segment length on the song timeline. Long enough that the
-    /// next segment can pre-render inside it, short enough that a
-    /// missed refresh cannot drift far.
-    static let segmentSeconds: TimeInterval = 16
+    /// Segment length on the song timeline: 8 s (was 16 s). The
+    /// next segment pre-renders inside the current one, and a
+    /// shorter segment bounds how far a missed/late mount can
+    /// drift from the song before the next exact boundary.
+    static let segmentSeconds: TimeInterval = 8
     private static let framesPerSecond: Int32 = 24
     /// Cache growth guard: segments are per-position files.
     private static let maximumCachedFiles = 24
@@ -183,7 +184,7 @@ enum LyricCoverRenderer {
         let startMS = Int((max(start, 0) * 1000).rounded())
         let durationMS = Int((max(duration, 0) * 1000).rounded())
         return directory.appendingPathComponent(
-            "lyric-v2-\(stableHash(key))-\(startMS)-\(durationMS)-3x4.mp4")
+            "lyric-v3-\(stableHash(key))-\(startMS)-\(durationMS)-1x1.mp4")
     }
 
     private static func usable(_ url: URL) -> Bool {
@@ -291,7 +292,7 @@ enum LyricCoverRenderer {
         var result: URL?
         do {
             try await render(segment: segment, cover: cover,
-                             size: CGSize(width: 720, height: 960),
+                             size: CGSize(width: 720, height: 720),
                              to: url, token: token)
             if usable(url) { result = url }
         } catch {
@@ -517,7 +518,7 @@ enum LyricCoverRenderer {
 
     // MARK: - Background
 
-    /// The blurred, darkened cover (or black card), rasterised once
+    /// The blurred, darkened cover (or dark backdrop), rasterised once
     /// per cut: re-running a full-frame Gaussian on every one of the
     /// 192 frames is what made earlier cover renders expensive.
     private static func backgroundImage(cover: UIImage?, size: CGSize) -> CGImage? {
@@ -531,7 +532,7 @@ enum LyricCoverRenderer {
                 // would land upside down.
                 UIImage(cgImage: blurred).draw(in: rect)
             } else {
-                // Black card: a near-black diagonal, not flat black,
+                // Dark backdrop: a near-black diagonal, not flat black,
                 // so the card still reads as artwork on the lock screen.
                 let colors = [UIColor(red: 0.10, green: 0.11, blue: 0.14, alpha: 1).cgColor,
                               UIColor.black.cgColor] as CFArray
@@ -603,7 +604,7 @@ enum LyricCoverRenderer {
     private enum RenderError: Error { case writerSetup }
 
     /// One segment at 24 fps, H.264 high profile at 3.5 Mbps on a
-    /// 720-wide canvas (16 s = 384 frames for a full segment).
+    /// 720x720 canvas (8 s = 192 frames for a full segment).
     /// Frames are drawn with CoreGraphics into the writer's pixel
     /// buffers; the token is checked every frame because this loop
     /// runs on a dispatch queue where `Task.isCancelled` is false.

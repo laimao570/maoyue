@@ -20,10 +20,6 @@
 // When nothing is granted, every entry point returns nil/false and callers
 // degrade to a placeholder instead of crashing or showing stale data.
 import Foundation
-#if os(iOS)
-import ActivityKit
-import AppIntents
-#endif
 
 /// One future lyric line, pre-scheduled by the app so the widget timeline
 /// can advance lyrics on its own without burning reload budget per line.
@@ -207,88 +203,3 @@ enum WidgetSharedStore {
         return (snapshot, artwork ?? nil)
     }
 }
-
-#if os(iOS)
-/// Live Activity attributes shared by the app and the widget extension.
-/// Payload stays tiny (well under the 4 KB system limit): no artwork
-/// data crosses here, the extension reads the cover from the App Group.
-@available(iOS 16.1, *)
-struct MaoyueActivityAttributes: ActivityAttributes {
-    struct ContentState: Codable, Hashable {
-        var title: String
-        var artist: String
-        var isPlaying: Bool
-        /// Marquee phase in degrees, advanced by the app on each update.
-        /// The ring is a progress ring: played arc = progress/duration
-        /// (progress extrapolated from updatedAt while playing), marquee
-        /// dots ride this phase. Live Activities cannot run a continuous
-        /// animation (system cap: 2 s per transition), so updates are a
-        /// relay and may be throttled by the system.
-        var ringDegrees: Double
-        var progress: TimeInterval
-        var duration: TimeInterval
-        var updatedAt: Date
-        /// Current lyric line (whole line, no per-word wipe). Optional
-        /// so activities started by an older build still decode.
-        /// Payload stays far under the 4 KB limit.
-        var lyricLine: String?
-        /// Spin the circular cover like a record (black card + island).
-        /// Optional so activities started by an older build still decode;
-        /// nil means on (the default).
-        var discSpinEnabled: Bool?
-    }
-
-    var trackID: Int
-}
-#endif
-
-#if os(iOS)
-/// Black-card playback buttons. Interactive Live Activity buttons
-/// (iOS 17+) run their intent in the app process without opening the
-/// app; the intent types must be visible to the widget extension,
-/// which is why they live in this shared file. They cannot reference
-/// the player (extension compile), so they post a notification the
-/// app observes in NowPlayingManager.attach. Below iOS 17 the card
-/// simply shows no buttons. Taps can lag a beat — the system
-/// delivers the intent, it is not a direct call.
-enum MaoyuePlaybackIntentNotification {
-    static let togglePlayPause =
-        Notification.Name("maoyue.liveActivity.togglePlayPause")
-    static let next = Notification.Name("maoyue.liveActivity.next")
-    static let previous = Notification.Name("maoyue.liveActivity.previous")
-}
-
-@available(iOS 17.0, *)
-struct MaoyueTogglePlayPauseIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "播放/暂停"
-    static var openAppWhenRun: Bool = false
-    func perform() async throws -> some IntentResult {
-        NotificationCenter.default.post(
-            name: MaoyuePlaybackIntentNotification.togglePlayPause,
-            object: nil)
-        return .result()
-    }
-}
-
-@available(iOS 17.0, *)
-struct MaoyueNextTrackIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "下一首"
-    static var openAppWhenRun: Bool = false
-    func perform() async throws -> some IntentResult {
-        NotificationCenter.default.post(
-            name: MaoyuePlaybackIntentNotification.next, object: nil)
-        return .result()
-    }
-}
-
-@available(iOS 17.0, *)
-struct MaoyuePreviousTrackIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "上一首"
-    static var openAppWhenRun: Bool = false
-    func perform() async throws -> some IntentResult {
-        NotificationCenter.default.post(
-            name: MaoyuePlaybackIntentNotification.previous, object: nil)
-        return .result()
-    }
-}
-#endif

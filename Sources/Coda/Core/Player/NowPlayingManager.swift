@@ -22,10 +22,13 @@ final class NowPlayingManager {
     /// Shared dynamic-cover gate token for the current track (see
     /// CoverWorkGate): a skip cancels renders/lookups per frame.
     private var coverToken: CoverWorkToken?
-    /// Whether a 3:4 animated artwork is mounted for the current track.
-    /// The lock-screen fullscreen page needs the tall key; a square-only
-    /// placeholder must not count as "dynamic cover done".
-    private var hasTallAnimatedArtwork = false
+    /// Artist name of the current track, restored whenever the
+    /// system-card lyric line is not showing.
+    private var baseArtist = ""
+    /// What the artist row currently shows (lyric line or artist).
+    private var displayedArtist = ""
+    private var lyricLineTask: Task<Void, Never>?
+    private var lastLyricLinePush: Date?
     /// Artwork IDs currently mounted, by now-playing key: re-applying
     /// the same layer (settings toggle, tall-ready notification,
     /// duplicate metadata) must not rewrite nowPlayingInfo and make
@@ -41,20 +44,6 @@ final class NowPlayingManager {
     private var lyricContext: (track: Track, cover: UIImage,
                                generation: Int, token: CoverWorkToken)?
     #endif
-
-    /// 「锁屏只显示黑卡」: while on, nothing is written to
-    /// MPNowPlayingInfoCenter, so the system lock-screen card (and with
-    /// it the fullscreen dynamic cover, system controls and scrubbing)
-    /// disappears and only the black Live Activity card remains.
-    /// Remote commands stay registered, but without now-playing info
-    /// the system may not route headphone / CarPlay commands to us.
-    private var suppressSystemCard: Bool {
-        #if os(iOS)
-        SettingsManager.shared.lockScreenBlackCardOnlyEnabled
-        #else
-        false
-        #endif
-    }
 
     private init() {}
 
@@ -107,7 +96,7 @@ final class NowPlayingManager {
 
         // NB: we deliberately do NOT register skipForward/skipBackward (±15s).
         // Enabling those commands makes iOS show "back 15s / forward 15s" on the
-        // lock screen and Dynamic Island *instead of* previous/next track — a
+        // lock screen *instead of* previous/next track — a
         // podcast-style layout that's wrong for a music player and hid the
         // skip-track buttons (#83, #87). Previous/next above stay the system
         // media buttons everywhere, including CarPlay.
@@ -173,51 +162,14 @@ final class NowPlayingManager {
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
             .store(in: &playbackStateCancellables)
-        // 「锁屏只显示黑卡」 toggled: suppress or restore the system card
-        // for the current song immediately.
-        settings.$lockScreenBlackCardOnlyEnabled.dropFirst()
-            .sink { [weak self] blackCardOnly in
-                guard let self else { return }
-                if blackCardOnly {
-#if os(iOS)
-                    self.cancelLyricSegments()
-                    self.lyricContext = nil
-#endif
-                    self.dynamicArtworkGeneration += 1
-                    self.artworkTask?.cancel()
-                    self.artworkTask = nil
-                    self.hasTallAnimatedArtwork = false
-                    self.mountedArtworkIDs = [:]
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-                } else if let track = self.currentTrack {
-                    self.currentKey = nil
-                    self.info = [:]
-                    self.updateMetadata(
-                        for: track,
-                        duration: self.player?.duration ?? track.duration)
-                    if let player = self.player {
-                        self.updateElapsed(player.livePlaybackTime,
-                                           rate: player.isPlaying ? 1 : 0)
-                    }
-                }
-            }
+        // System-card lyric line: toggling the switch or lyrics
+        // arriving after metadata re-evaluates the artist row at once.
+        settings.$lockScreenLyricArtistEnabled.dropFirst()
+            .sink { [weak self] _ in self?.refreshSystemCardLyric(force: true) }
             .store(in: &playbackStateCancellables)
-        // Black-card buttons (Live Activity intents run in this process
-        // and post these notifications; see WidgetSharedStore).
-        #if os(iOS)
-        for (name, action) in [
-            (MaoyuePlaybackIntentNotification.togglePlayPause,
-             { [weak player] in player?.togglePlayPause() }),
-            (MaoyuePlaybackIntentNotification.next,
-             { [weak player] in player?.next() }),
-            (MaoyuePlaybackIntentNotification.previous,
-             { [weak player] in player?.previous() }),
-        ] {
-            NotificationCenter.default.publisher(for: name)
-                .sink { _ in action() }
-                .store(in: &playbackStateCancellables)
-        }
-        #endif
+        player.$lyrics.dropFirst()
+            .sink { [weak self] _ in self?.refreshSystemCardLyric(force: true) }
+            .store(in: &playbackStateCancellables)
     }
 
     private func reapplyDynamicArtwork() {
@@ -260,17 +212,22 @@ final class NowPlayingManager {
         // Same song reported again (seek, quality switch, session restore):
         // refresh the fields but never reset the dictionary or cancel the
         // artwork work — that dropped the animated artwork every time.
-        if suppressSystemCard {
-            currentTrack = track
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            return
-        }
         if key == currentKey, !info.isEmpty {
-            info[MPMediaItemPropertyTitle] = track.name
-            info[MPMediaItemPropertyArtist] = track.artistNames
-            info[MPMediaItemPropertyAlbumTitle] = track.album.name
-            info[MPMediaItemPropertyPlaybackDuration] = duration
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            // Only write when a field really changed: rewriting the
+            // whole dictionary for an identical report makes the
+            // system re-read the artwork and can restart the
+            // animated cover off the song timeline.
+            baseArtist = track.artistNames
+            var changed = false
+            for (field, value) in [(MPMediaItemPropertyTitle, track.name),
+                                   (MPMediaItemPropertyAlbumTitle, track.album.name)] {
+                if info[field] as? String != value { info[field] = value; changed = true }
+            }
+            if info[MPMediaItemPropertyPlaybackDuration] as? TimeInterval != duration {
+                info[MPMediaItemPropertyPlaybackDuration] = duration; changed = true
+            }
+            if changed { publishInfo() }
+            refreshSystemCardLyric(force: true)
             refreshLikeState()
             return
         }
@@ -281,18 +238,8 @@ final class NowPlayingManager {
         currentKey = key
         currentTrack = track
         currentCover = nil
-        if suppressSystemCard {
-            // Black-card-only: remember the track for restore, write
-            // nothing to the system, skip artwork/dynamic-cover work.
-            artworkTask?.cancel()
-            dynamicArtworkGeneration += 1
-            hasTallAnimatedArtwork = false
-            info = [:]
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            refreshLikeState()
-            return
-        }
-        hasTallAnimatedArtwork = false
+        baseArtist = track.artistNames
+        displayedArtist = track.artistNames
         mountedArtworkIDs = [:]
         lastWrittenElapsed = nil
         lastWrittenRate = nil
@@ -319,32 +266,30 @@ final class NowPlayingManager {
         let generation = dynamicArtworkGeneration
         artworkTask = Task { [weak self] in
             guard let self else { return }
-            // 1024px: the lock screen's tap-to-fullscreen artwork
-            // presentation needs high-resolution art to engage.
-            var url = track.album.picUrl?.resizedImageURL(1024)
+            // 512px square static art for the system card. Larger
+            // art (1024px) is what engaged the system's fullscreen
+            // lock-screen presentation, which is not wanted: the
+            // lock screen stays a normal card with square cover.
+            var url = track.album.picUrl?.resizedImageURL(512)
             if url == nil {
                 // No cover URL on the track: search one, like the player.
                 let query = [track.name, track.artistNames]
                     .filter { !$0.isEmpty }.joined(separator: " ")
                 if let result = try? await NeteaseAPI.search(query, type: .songs, limit: 6),
                    let match = result.songs?.first(where: { $0.name == track.name }) ?? result.songs?.first {
-                    url = match.album.picUrl?.resizedImageURL(1024)
+                    url = match.album.picUrl?.resizedImageURL(512)
                 }
             }
             var cover: PlatformImage?
             if let url {
                 let apply: ImageCache.CachedImageHandler = { [weak self] image in
-                    guard let self, !Task.isCancelled, generation == self.dynamicArtworkGeneration,
-                          !self.suppressSystemCard else { return }
+                    guard let self, !Task.isCancelled, generation == self.dynamicArtworkGeneration
+                    else { return }
                     self.currentCover = image
-                    // Static artwork handed to the system is bounded
-                    // to 1024px: some platform covers decode at
-                    // original size, and the system re-reads this
-                    // image on every now-playing write.
-                    let bounded = Self.boundedArtwork(image, maxSide: 1024)
+                    let bounded = Self.boundedArtwork(image, maxSide: 512)
                     let artwork = MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
                     self.info[MPMediaItemPropertyArtwork] = artwork
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                    self.publishInfo()
                 }
                 if let image = await ImageCache.shared.image(for: url, onCachedImage: apply) {
                     apply(image)
@@ -356,11 +301,11 @@ final class NowPlayingManager {
             if cover == nil { cover = Self.generatedCover(for: track) }
             if let cover {
                 currentCover = cover
-                if info[MPMediaItemPropertyArtwork] == nil, !suppressSystemCard {
-                    let bounded = Self.boundedArtwork(cover, maxSide: 1024)
+                if info[MPMediaItemPropertyArtwork] == nil {
+                    let bounded = Self.boundedArtwork(cover, maxSide: 512)
                     info[MPMediaItemPropertyArtwork] =
                         MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+                    publishInfo()
                 }
                 await applyDynamicArtwork(for: track, cover: cover,
                                           generation: generation, token: token)
@@ -395,20 +340,20 @@ final class NowPlayingManager {
     /// Blue placeholder cover so even a track with no artwork anywhere
     /// still gets a valid animated lock-screen video.
     private static func generatedCover(for track: Track) -> UIImage {
-        let size = CGSize(width: 1024, height: 1024)
+        let size = CGSize(width: 512, height: 512)
         return UIGraphicsImageRenderer(size: size).image { context in
             UIColor(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255, alpha: 1).setFill()
             context.fill(CGRect(origin: .zero, size: size))
             let note = UIImage(systemName: "music.note",
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 420, weight: .semibold))?
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 210, weight: .semibold))?
                 .withTintColor(.white, renderingMode: .alwaysOriginal)
-            note?.draw(in: CGRect(x: 302, y: 302, width: 420, height: 420))
+            note?.draw(in: CGRect(x: 151, y: 151, width: 210, height: 210))
         }
     }
 
-    /// Lock-screen dynamic cover (iOS 26+). Every song must end up with a
-    /// valid local animated video on the 3x4 key — that is what makes the
-    /// lock screen go fullscreen and move. Only three layers exist:
+    /// Lock-screen dynamic cover (iOS 26+): a square animated video
+    /// on the 1x1 key inside the normal system card — never the
+    /// tall key, never fullscreen. Only three layers exist:
     /// 1. official motion (Apple -> NetEase -> QQ), 2. official MV
     /// highlight on the lock screen, 3. animated lyric cover.
     ///
@@ -454,7 +399,7 @@ final class NowPlayingManager {
             let position = lyricPosition()
             let length = LyricCoverRenderer.segmentSeconds
             var boundary = (position / length).rounded(.up) * length
-            if boundary - position < 6 { boundary += length }
+            if boundary - position < 3 { boundary += length }
             if LyricCoverRenderer.cachedSegment(
                 for: track, lyrics: lyrics.synchronizedLines,
                 start: boundary, duration: length) != nil {
@@ -543,7 +488,6 @@ final class NowPlayingManager {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self,
                   self.lyricContext?.generation == context.generation,
-                  !self.suppressSystemCard,
                   SettingsManager.shared.lyricCoverEnabled else { return }
             self.startLyricSegments(track: context.track, cover: context.cover,
                                     generation: context.generation,
@@ -561,7 +505,7 @@ final class NowPlayingManager {
         let segmentLength = LyricCoverRenderer.segmentSeconds
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
-                && !token.isCancelled && !suppressSystemCard
+                && !token.isCancelled
                 && SettingsManager.shared.lyricCoverEnabled
                 && currentTrack?.id == track.id
         }
@@ -588,11 +532,11 @@ final class NowPlayingManager {
             if let segmentStart {
                 start = segmentStart
             } else {
-                // Next aligned boundary, at least ~6 s out so the
+                // Next aligned boundary, at least ~3 s out so the
                 // render can finish before it; otherwise the one
                 // after.
                 var boundary = (position / segmentLength).rounded(.up) * segmentLength
-                if boundary - position < 6 { boundary += segmentLength }
+                if boundary - position < 3 { boundary += segmentLength }
                 start = boundary
             }
             let duration = segmentLength
@@ -610,12 +554,19 @@ final class NowPlayingManager {
                 try? await Task.sleep(for: .seconds(2))
                 continue
             }
+            // Pre-extract the preview frame while waiting: doing it
+            // after the boundary (the old order) mounted every
+            // segment late by the decode time, so the lyric cover
+            // ran behind the song and jumped at each boundary.
+            _ = await Self.previewImage(for: url, fallback: cover)
             // Wait for the boundary, watching for seek drift. The
             // previous segment (if any) keeps playing meanwhile.
+            // Poll tightens near the boundary so the mount lands
+            // within a frame or two of it, not up to 200 ms late.
             var drifted = false
             while current(), player?.isPlaying == true {
                 let now = lyricPosition()
-                if now >= start - 0.03 { break }
+                if now >= start - 0.02 { break }
                 if let mountedEnd, now > mountedEnd + 2 {
                     drifted = true
                     break
@@ -624,11 +575,12 @@ final class NowPlayingManager {
                     drifted = true
                     break
                 }
-                try? await Task.sleep(for: .milliseconds(200))
+                let remaining = start - now
+                try? await Task.sleep(for: .milliseconds(remaining > 1 ? 200 : 20))
             }
             guard current() else { return }
             let mountPosition = lyricPosition()
-            if drifted || mountPosition > start + 0.75 {
+            if drifted || mountPosition > start + 0.25 {
                 // Missed the boundary (seek, stall, slow render):
                 // discard and schedule a fresh exact segment.
                 segmentStart = nil
@@ -640,7 +592,7 @@ final class NowPlayingManager {
                 continue
             }
             await setAnimatedArtwork(
-                tall: url, square: nil,
+                square: url,
                 source: "lyric-\(Int((start * 1000).rounded()))",
                 key: MotionCoverStore.artworkKey(track), cover: cover,
                 generation: generation)
@@ -677,69 +629,119 @@ final class NowPlayingManager {
         }
     }
 
-    /// Mounts one video on the key matching its real aspect ratio: a
-    /// square-only motion cover goes on 1x1 only, never forced onto 3x4.
+    /// Mounts one video as square animated artwork on the 1x1 key
+    /// only. The tall key is never used: it is what turned the lock
+    /// screen into a fullscreen cover page. A tall official/MV
+    /// video is centre-cropped to a cached square file first; the
+    /// player page keeps using the original tall video untouched.
     private func setAnimatedArtwork(video: URL, source: String, key: String, cover: UIImage, generation: Int) async {
         let ratio = await Self.aspectRatio(of: video)
-        if ratio < 0.9 {
-            await setAnimatedArtwork(tall: video, square: nil, source: source, key: key, cover: cover, generation: generation)
-        } else {
-            await setAnimatedArtwork(tall: nil, square: video, source: source, key: key, cover: cover, generation: generation)
+        if ratio >= 0.9 && ratio <= 1.1 {
+            await setAnimatedArtwork(square: video, source: source, key: key, cover: cover, generation: generation)
+        } else if let square = await Self.squareVersion(of: video) {
+            await setAnimatedArtwork(square: square, source: source, key: key, cover: cover, generation: generation)
         }
+        // Crop failed: leave the static square cover rather than
+        // mounting a tall video that would go fullscreen.
     }
 
-    private func setAnimatedArtwork(tall: URL?, square: URL?, source: String,
+    private func setAnimatedArtwork(square: URL, source: String,
                                     key: String, cover: UIImage, generation: Int) async {
         guard #available(iOS 26, *) else { return }
-        // Stale-result guard: a render/download for the previous track
-        // must never mount over the current one. Checked again after
-        // every await below, right before writing nowPlayingInfo.
         func stillCurrent() -> Bool {
             generation == dynamicArtworkGeneration && key == currentKey
-                && !Task.isCancelled && !suppressSystemCard
+                && !Task.isCancelled
         }
         guard stillCurrent() else { return }
-        let keys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-        let tallID = tall.map { "\(key)-\(source)-\($0.lastPathComponent)" }
-        let squareID = square.map { "\(key)-\(source)-\($0.lastPathComponent)" }
+        let artworkKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
+        guard MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(artworkKey)
+        else { return }
+        let artworkID = "\(key)-\(source)-\(square.lastPathComponent)"
         // Already mounted exactly this: no preview extraction, no
         // now-playing rewrite, no system artwork re-read.
-        let tallDone = tall == nil
-            || !keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork)
-            || mountedArtworkIDs[MPNowPlayingInfoProperty3x4AnimatedArtwork] == tallID
-        let squareDone = square == nil
-            || !keys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork)
-            || mountedArtworkIDs[MPNowPlayingInfoProperty1x1AnimatedArtwork] == squareID
-        if tallDone, squareDone { return }
-        var changed = false
-        if let tall, let tallID, !tallDone {
-            let preview = await Self.previewImage(for: tall, fallback: cover)
-            guard stillCurrent() else { return }
-            info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = MPMediaItemAnimatedArtwork(
-                artworkID: tallID,
-                previewImageRequestHandler: { _ in preview },
-                videoAssetFileURLRequestHandler: { _ in tall }
-            )
-            mountedArtworkIDs[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallID
-            changed = true
+        if mountedArtworkIDs[artworkKey] == artworkID { return }
+        let preview = await Self.previewImage(for: square, fallback: cover)
+        guard stillCurrent() else { return }
+        info[artworkKey] = MPMediaItemAnimatedArtwork(
+            artworkID: artworkID,
+            previewImageRequestHandler: { _ in preview },
+            videoAssetFileURLRequestHandler: { _ in square }
+        )
+        mountedArtworkIDs[artworkKey] = artworkID
+        publishInfo()
+    }
+
+    /// Centre-cropped square copy of a tall/wide video, cached by
+    /// file identity so each official cover is cropped once.
+    private static func squareVersion(of url: URL) async -> URL? {
+        let identity = fileIdentity(url)
+        var hash: UInt64 = 1469598103934665603
+        for byte in identity.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("square-artwork", isDirectory: true)
+        let output = directory.appendingPathComponent("square-\(String(hash, radix: 16)).mp4")
+        if FileManager.default.fileExists(atPath: output.path) { return output }
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let naturalSize = try? await track.load(.naturalSize),
+              let preferred = try? await track.load(.preferredTransform),
+              let duration = try? await asset.load(.duration),
+              duration.seconds > 0 else { return nil }
+        let displayRect = CGRect(origin: .zero, size: naturalSize).applying(preferred)
+        let displayWidth = abs(displayRect.width)
+        let displayHeight = abs(displayRect.height)
+        guard displayWidth > 0, displayHeight > 0 else { return nil }
+        let side = min(720, min(displayWidth, displayHeight))
+        let scale = side / min(displayWidth, displayHeight)
+        let composition = AVMutableComposition()
+        guard let compositionTrack = composition.addMutableTrack(
+            withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { return nil }
+        do {
+            try compositionTrack.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration), of: track, at: .zero)
+        } catch { return nil }
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionTrack)
+        // Display space first (preferred transform), then scale to
+        // fill the square and centre: the overflow is cropped.
+        let transform = preferred
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+            .concatenating(CGAffineTransform(
+                translationX: (side - displayWidth * scale) / 2
+                    - displayRect.origin.x * scale,
+                y: (side - displayHeight * scale) / 2
+                    - displayRect.origin.y * scale))
+        layer.setTransform(transform, at: .zero)
+        instruction.layerInstructions = [layer]
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = CGSize(width: side, height: side)
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
+        videoComposition.instructions = [instruction]
+        guard let exporter = AVAssetExportSession(
+            asset: composition, presetName: AVAssetExportPresetHighestQuality)
+        else { return nil }
+        exporter.videoComposition = videoComposition
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".\(output.lastPathComponent).tmp.mp4")
+        try? FileManager.default.removeItem(at: temporary)
+        exporter.outputURL = temporary
+        exporter.outputFileType = .mp4
+        await withCheckedContinuation { continuation in
+            exporter.exportAsynchronously { continuation.resume() }
         }
-        if let square, let squareID, !squareDone {
-            let preview = await Self.previewImage(for: square, fallback: cover)
-            guard stillCurrent() else { return }
-            info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = MPMediaItemAnimatedArtwork(
-                artworkID: squareID,
-                previewImageRequestHandler: { _ in preview },
-                videoAssetFileURLRequestHandler: { _ in square }
-            )
-            mountedArtworkIDs[MPNowPlayingInfoProperty1x1AnimatedArtwork] = squareID
-            changed = true
+        guard exporter.status == .completed else {
+            try? FileManager.default.removeItem(at: temporary)
+            return nil
         }
-        if changed, stillCurrent() {
-            if tall != nil,
-               info[MPNowPlayingInfoProperty3x4AnimatedArtwork] != nil {
-                hasTallAnimatedArtwork = true
-            }
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        do {
+            try FileManager.default.moveItem(at: temporary, to: output)
+            return output
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            return nil
         }
     }
 
@@ -779,7 +781,7 @@ final class NowPlayingManager {
         generator.appliesPreferredTrackTransform = true
         // Bounded decode: the preview never needs more than the
         // 720-wide video frame itself.
-        generator.maximumSize = CGSize(width: 720, height: 960)
+        generator.maximumSize = CGSize(width: 720, height: 720)
         if let cgImage = try? await generator.image(at: .zero).image {
             let preview = UIImage(cgImage: cgImage)
             if previewCache.count > 24 { previewCache.removeAll() }
@@ -790,32 +792,96 @@ final class NowPlayingManager {
     }
     #endif
 
+    /// Writes the info dictionary with elapsed/rate stamped fresh
+    /// from the player. Every write goes through here: a write
+    /// carrying a stale elapsed makes the system card's progress
+    /// (and the animated artwork clock) jump backwards.
+    private func publishInfo() {
+        guard currentKey != nil, !info.isEmpty else { return }
+        if let player {
+            let elapsed = player.livePlaybackTime
+            let rate = player.isPlaying ? 1.0 : 0.0
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+            info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+            lastWrittenElapsed = elapsed
+            lastWrittenRate = rate
+            lastElapsedWriteDate = Date()
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    // MARK: - System-card lyric line (artist row)
+
+    /// Current lyric line in the artist row, title untouched;
+    /// paused / no lyric / switch off restores the artist name.
+    /// Borrowed idea from mihua17/Coda (see README thanks): push
+    /// ~0.18 s early to compensate system paint latency, change
+    /// only the text, and stamp fresh elapsed/rate so progress
+    /// never snaps back. Debounced so rapid lines cannot spam
+    /// whole-dictionary writes (which disturb the artwork).
+    func refreshSystemCardLyric(force: Bool = false) {
+        guard currentKey != nil, !info.isEmpty else { return }
+        let target: String
+        if SettingsManager.shared.lockScreenLyricArtistEnabled,
+           player?.isPlaying == true,
+           let lines = player?.lyrics?.synchronizedLines, !lines.isEmpty {
+            let position = (player?.livePlaybackTime ?? 0)
+                + (player?.lyricsTimeOffset ?? 0) + 0.18
+            let line = lines.last { $0.time <= position }?.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            target = (line?.isEmpty == false) ? line! : baseArtist
+        } else {
+            target = baseArtist
+        }
+        ensureLyricLineTask()
+        guard target != displayedArtist else { return }
+        if !force, let last = lastLyricLinePush,
+           Date().timeIntervalSince(last) < 0.3 { return }
+        displayedArtist = target
+        lastLyricLinePush = Date()
+        info[MPMediaItemPropertyArtist] = target
+        publishInfo()
+    }
+
+    /// Polls the lyric line while playing; the check itself is
+    /// cheap and writes only on an actual line change.
+    private func ensureLyricLineTask() {
+        guard lyricLineTask == nil else { return }
+        lyricLineTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, self.currentKey != nil else { break }
+                if self.player?.isPlaying == true {
+                    self.refreshSystemCardLyric()
+                }
+            }
+            self?.lyricLineTask = nil
+        }
+    }
+
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
-        // Throttled: rewriting the whole nowPlayingInfo dictionary at
-        // sample rate makes the system re-read (and can drop/reset) the
-        // animated artwork. Write at most once a second, on rate change,
-        // or on a seek jump; the system extrapolates between writes.
-        // Never write an elapsed-only dictionary before metadata: that
-        // would replace the system card with a blank one.
-        guard !suppressSystemCard, currentKey != nil, !info.isEmpty else { return }
+        // No periodic writes: the system extrapolates progress from
+        // the last elapsed+rate on its own. Rewriting the whole
+        // dictionary every second (the old behaviour) made the
+        // system re-read the artwork each time and restarted /
+        // re-synced the animated lyric cover off the song timeline
+        // — the visible jumping. Write only on a rate change
+        // (pause/resume must land at once) or a real seek jump.
+        guard currentKey != nil, !info.isEmpty else { return }
         let rateChanged = lastWrittenRate == nil || abs((lastWrittenRate ?? 0) - rate) > 0.001
         let elapsedDelta = lastWrittenElapsed.map { abs(elapsed - $0) } ?? .infinity
-        // Wall-clock floor as well as elapsed delta: callers on a
-        // fast tick (engine state, clock sampling) could otherwise
-        // rewrite the whole dictionary — artwork included — many
-        // times a second whenever elapsed jumped around. At most
-        // one write per second, except a rate change (pause must
-        // land at once) or a real seek jump.
-        let wallDue = lastElapsedWriteDate.map {
-            Date().timeIntervalSince($0) >= 0.95
-        } ?? true
-        let due = elapsedDelta >= 1.0 && wallDue
-        let seekJump = elapsedDelta > 2.5
-        guard rateChanged || due || seekJump else { return }
-        #if os(iOS)
-        if rateChanged || seekJump {
-            scheduleLyricSegmentRestart()
+        // Expected position if playback simply continued: a seek is
+        // a deviation from extrapolation, not merely elapsed time.
+        var expectedDelta = elapsedDelta
+        if let lastElapsed = lastWrittenElapsed, let lastRate = lastWrittenRate,
+           let lastDate = lastElapsedWriteDate {
+            let expected = lastElapsed + Date().timeIntervalSince(lastDate) * lastRate
+            expectedDelta = abs(elapsed - expected)
         }
+        let seekJump = expectedDelta > 2.5
+        guard rateChanged || seekJump else { return }
+        #if os(iOS)
+        scheduleLyricSegmentRestart()
         #endif
         lastWrittenElapsed = elapsed
         lastWrittenRate = rate
@@ -826,6 +892,7 @@ final class NowPlayingManager {
         if rateChanged {
             MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
         }
+        refreshSystemCardLyric(force: true)
     }
 
     func clear() {
@@ -841,7 +908,10 @@ final class NowPlayingManager {
         currentKey = nil
         currentTrack = nil
         currentCover = nil
-        hasTallAnimatedArtwork = false
+        lyricLineTask?.cancel()
+        lyricLineTask = nil
+        baseArtist = ""
+        displayedArtist = ""
         mountedArtworkIDs = [:]
         lastWrittenElapsed = nil
         lastWrittenRate = nil

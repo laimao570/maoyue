@@ -9,11 +9,6 @@ struct SettingsView: View {
     @State private var pendingStorageDeletion: StorageItem?
     @State private var automaticCacheLimitMB: Int?
     @State private var showsDisclaimer = false
-    @StateObject private var customSourcesPresentation = CustomSourcesPresentation()
-    #if os(iOS)
-    /// Edit mode for the whole Form; only the custom-source section turns it on, to reorder.
-    @State private var editMode: EditMode = .inactive
-    #endif
     #if DEBUG
     @State private var showsOnboardingPreview = false
     #endif
@@ -26,6 +21,7 @@ struct SettingsView: View {
         case listeningReport
         case localSources
         case coverFlow
+        case customSources
         #if os(iOS)
         case playbackAudio
         case playerAppearance
@@ -91,7 +87,12 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                CustomSourcesSection(presentation: customSourcesPresentation)
+                Section {
+                    NavigationLink(value: SettingsPage.customSources) {
+                        Label("自定义音源", systemImage: "music.note.list")
+                    }
+                    .pageFormNavigationRow()
+                }
 
                 #if os(macOS)
                 Section("外观") {
@@ -218,11 +219,6 @@ struct SettingsView: View {
         .nativeTabBarScrolling()
         // Host presentations on the Form, never on a Section: iOS dismisses them when the List re-renders.
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
-        .modifier(CustomSourcesPresenter(presentation: customSourcesPresentation))
-        #if os(iOS)
-        // Only while reordering custom sources: native grips, as in the play queue.
-        .environment(\.editMode, $editMode)
-        #endif
         .storageSpaceHost(model: storageModel, automaticLimitMB: $automaticCacheLimitMB)
         .sheet(isPresented: $showsDisclaimer) { DisclaimerView() }
         #if DEBUG
@@ -242,6 +238,8 @@ struct SettingsView: View {
                 LocalSourcesView()
             case .coverFlow:
                 CoverFlowView()
+            case .customSources:
+                CustomSourcesView()
             case .storage:
                 // On iPhone the sheet's openDestination closes settings first.
                 StorageSpaceDetailView(model: storageModel, pendingDeletion: $pendingStorageDeletion) {

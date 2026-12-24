@@ -57,14 +57,6 @@ struct NowPlayingPortraitArtwork: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            if isArtworkPage, settings.rainbowMarqueeEnabled {
-                RainbowMarqueeBorder(isPlaying: isPlaying, style: .thin, cornerRadius: 16,
-                                     position: position, duration: duration)
-                    .padding(-7)
-                    .allowsHitTesting(false)
-            }
-        }
         .playerSkin(PlayerSkin(rawValue: skinRaw) ?? .classic,
                     isPlaying: isPlaying,
                     accent: (PlayerColorTheme(rawValue: themeRaw) ?? .classicBlue).accent)

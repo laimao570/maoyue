@@ -12,12 +12,6 @@
          devices (e.g. iPhone 15 Pro Max) fell back to letterboxed
          compatibility mode (#71). The generation setting is removed in
          Shared.xcconfig in favour of this flat, correct declaration. -->
-    <!-- Live Activity rainbow ring in the Dynamic Island (inside the
-         island regions only; the island edge itself is system-owned). -->
-    <key>NSSupportsLiveActivities</key>
-    <true/>
-    <key>NSSupportsLiveActivitiesFrequentUpdates</key>
-    <true/>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UIBackgroundModes</key>

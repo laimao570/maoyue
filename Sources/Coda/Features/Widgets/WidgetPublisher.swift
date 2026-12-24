@@ -27,7 +27,6 @@ enum WidgetPublisher {
         guard let track = player.currentTrack else {
             lastPublishedSignature = nil
             lastPublishedProgress = nil
-            LiveActivityPublisher.stop()
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
             }
@@ -70,13 +69,6 @@ enum WidgetPublisher {
                 expected += now.timeIntervalSince(last.updatedAt)
             }
             if abs(position - expected) <= 1.5 {
-                LiveActivityPublisher.publish(snapshot: WidgetNowPlayingSnapshot(
-                    trackID: track.id, title: track.name, artist: track.artistNames,
-                    album: track.album.name, lyricLine: currentLine, nextLyricLine: nextLine,
-                    nextLyricDate: upcoming.first?.date,
-                    isPlaying: player.isPlaying, progress: position,
-                    duration: player.duration > 0 ? player.duration : track.duration,
-                    updatedAt: now, hasArtwork: true, upcomingLyrics: upcoming))
                 return
             }
         }
@@ -90,7 +82,6 @@ enum WidgetPublisher {
             duration: player.duration > 0 ? player.duration : track.duration,
             updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming
         )
-        LiveActivityPublisher.publish(snapshot: snapshot)
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
         if trackChanged {
