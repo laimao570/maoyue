@@ -198,6 +198,16 @@ extension View {
         if #available(iOS 17.0, macOS 14.0, *) { scrollClipDisabled() } else { self }
     }
 
+    /// `listSectionSpacing` / `contentMargins` are iOS 17 / macOS 14;
+    /// iOS 16 keeps the default list spacing and margins.
+    @ViewBuilder
+    func compatListSpacing(section: CGFloat, horizontalContentMargin: CGFloat) -> some View {
+        if #available(iOS 17.0, macOS 14.0, *) {
+            listSectionSpacing(section)
+                .contentMargins(.horizontal, horizontalContentMargin, for: .scrollContent)
+        } else { self }
+    }
+
     /// Hides the toolbar background; `toolbarBackgroundVisibility` is
     /// macOS 15+/iOS 18+, so iOS 17 falls back to `toolbarBackground`.
     @ViewBuilder

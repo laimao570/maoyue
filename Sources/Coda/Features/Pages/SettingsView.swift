@@ -225,8 +225,7 @@ struct SettingsView: View {
         .pageFormStyle()
         .tint(Theme.accent)
         #if os(iOS)
-        .listSectionSpacing(20)
-        .contentMargins(.horizontal, 4, for: .scrollContent)
+        .compatListSpacing(section: 20, horizontalContentMargin: 4)
         #endif
         .nativeTabBarScrolling()
         // Host presentations on the Form, never on a Section: iOS dismisses them when the List re-renders.
