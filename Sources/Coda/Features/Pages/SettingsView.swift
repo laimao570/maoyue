@@ -31,6 +31,7 @@ struct SettingsView: View {
         case localSources
         case coverFlow
         case customSources
+        case about
         #if os(iOS)
         case playbackAudio
         case playerAppearance
@@ -210,16 +211,23 @@ struct SettingsView: View {
 
                 if account.provider == .netease { SyncSettingsSection() }
 
-                if usesMainColumn {
-                    AboutSections(licensesRoute: Destination.openSourceLicenses, showsDisclaimer: $showsDisclaimer)
-                } else {
-                    AboutSections(licensesRoute: SettingsPage.licenses, showsDisclaimer: $showsDisclaimer)
+                // 关于收进二级页（洋洋定版）：主页只留一行入口，
+                // 版本/更新/链接/致谢/许可证/免责声明都在二级页。
+                Section {
+                    navRow(.about, icon: "info.circle", title: "关于猫乐",
+                           value: AppAboutInfo().version)
+                } header: {
+                    SettingsGroupHeader("关于")
                 }
             }
             .pageFormRows()
         }
         .pageFormStyle()
         .tint(Theme.accent)
+        #if os(iOS)
+        .listSectionSpacing(20)
+        .contentMargins(.horizontal, 4, for: .scrollContent)
+        #endif
         .nativeTabBarScrolling()
         // Host presentations on the Form, never on a Section: iOS dismisses them when the List re-renders.
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
@@ -233,6 +241,20 @@ struct SettingsView: View {
         #endif
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
+            case .about:
+                Form {
+                    if usesMainColumn {
+                        AboutSections(licensesRoute: Destination.openSourceLicenses,
+                                      showsDisclaimer: $showsDisclaimer)
+                    } else {
+                        AboutSections(licensesRoute: SettingsPage.licenses,
+                                      showsDisclaimer: $showsDisclaimer)
+                    }
+                }
+                .pageFormStyle()
+                .tint(Theme.accent)
+                .navigationTitle("关于猫乐")
+                .sheet(isPresented: $showsDisclaimer) { DisclaimerView() }
             case .licenses:
                 OpenSourceLicensesView()
             case .listeningReport:
@@ -281,11 +303,17 @@ struct SettingsGroupHeader: View {
     let title: String
     init(_ title: String) { self.title = title }
     var body: some View {
-        Text(title)
-            .font(.system(size: 19, weight: .bold))
-            .foregroundStyle(.primary)
-            .textCase(nil)
-            .padding(.top, 10)
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Theme.accentGradient)
+                .frame(width: 4, height: 20)
+            Text(title)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.primary)
+        }
+        .textCase(nil)
+        .padding(.top, 14)
+        .padding(.bottom, 2)
     }
 }
 
@@ -294,23 +322,29 @@ struct SettingsRowLabel: View {
     let title: String
     let subtitle: String?
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 13) {
             Image(systemName: icon)
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 28, alignment: .center)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Theme.accentGradient,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .shadow(color: Theme.accent.opacity(0.35), radius: 4, y: 2)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
+                    .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
+        .padding(.vertical, 3)
     }
 }
 

@@ -139,15 +139,32 @@ enum CoverWorkGate {
 
     private actor HeavySlot {
         private var busy = false
-        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
-        func acquire() async {
+        func acquire(timeout: TimeInterval?) async -> Bool {
             if !busy {
                 busy = true
-                return
+                return true
             }
-            await withCheckedContinuation { waiters.append($0) }
+            let id = UUID()
+            if let timeout {
+                Task {
+                    try? await Task.sleep(for: .seconds(timeout))
+                    await self.timeoutWaiter(id)
+                }
+            }
             // Ownership transferred by release(); busy stays true.
+            // A timed-out waiter is removed and resumed false, so
+            // it can never later receive (and leak) the slot.
+            return await withCheckedContinuation {
+                waiters.append((id, $0))
+            }
+        }
+
+        private func timeoutWaiter(_ id: UUID) {
+            guard let index = waiters.firstIndex(where: { $0.id == id })
+            else { return }
+            waiters.remove(at: index).continuation.resume(returning: false)
         }
 
         func tryAcquire() -> Bool {
@@ -160,7 +177,7 @@ enum CoverWorkGate {
             if waiters.isEmpty {
                 busy = false
             } else {
-                waiters.removeFirst().resume()
+                waiters.removeFirst().continuation.resume(returning: true)
             }
         }
     }
@@ -170,9 +187,18 @@ enum CoverWorkGate {
     /// Waits for the single heavy-work slot. False when the token
     /// was cancelled while waiting (the slot is handed on, no CPU
     /// was spent). Every true return must pair with `releaseHeavy`.
-    static func acquireHeavy(_ token: CoverWorkToken) async -> Bool {
+    /// With `timeout`, returns false when the slot stayed busy
+    /// that long (holder hung or a long MV export): the caller
+    /// decides whether to proceed without the slot instead of
+    /// queueing forever behind it — a queued lyric segment
+    /// never mounts and the lock screen keeps looping the
+    /// first segment. False also on token cancellation.
+    static func acquireHeavy(_ token: CoverWorkToken,
+                             timeout: TimeInterval? = nil) async -> Bool {
         if token.isCancelled { return false }
-        await heavySlot.acquire()
+        guard await heavySlot.acquire(timeout: timeout) else {
+            return false
+        }
         if token.isCancelled {
             await heavySlot.release()
             return false

@@ -100,6 +100,12 @@ nonisolated struct AutoMixTrackAnalysis: Sendable {
         fallback: Float = 0
     ) -> Float {
         let relativeTime = absoluteTime - regionStart
+        // A NaN/infinite/huge position (bogus stream metadata)
+        // traps in Int(...) conversion; treat it as no data.
+        guard relativeTime.isFinite,
+              abs(relativeTime) < 86_400 else {
+            return fallback
+        }
         let frame = Int(
             (relativeTime * 50).rounded()
         )
@@ -231,11 +237,22 @@ actor AutoMixAudioAnalyzer {
     private var cachedAnalyses: [CacheKey: AutoMixTrackAnalysis] = [:]
     private var cachedFullTrackAnalyses:
         [FullTrackCacheKey: AutoMixTrackAnalysis] = [:]
+    /// FIFO eviction order for the two caches. They were
+    /// unbounded and clearCache() has no caller: every song
+    /// ever analyzed kept its segment + merged arrays
+    /// (~0.6 MB per song) for the whole session — a slow
+    /// memory climb across a long queue. The transition only
+    /// ever needs the current pair.
+    private var cachedOrder: [CacheKey] = []
+    private var cachedFullTrackOrder: [FullTrackCacheKey] = []
     private var model: MLModel?
-    private let featureExtractor: BeatNetFeatureExtractor
+    private let featureExtractor: BeatNetFeatureExtractor?
 
     init() {
-        featureExtractor = try! BeatNetFeatureExtractor()
+        // FFT setup failure must degrade to the fixed-crossfade
+        // fallback (the coordinator treats a thrown analysis as
+        // no analysis), never crash playback via try!.
+        featureExtractor = try? BeatNetFeatureExtractor()
     }
 
     /// Analyze one local audio file end to end: 32-second segments in
@@ -250,7 +267,14 @@ actor AutoMixAudioAnalyzer {
         fileURL: URL,
         duration: TimeInterval
     ) async throws -> AutoMixTrackAnalysis {
-        let duration = max(duration, 0)
+        // Metadata durations can be NaN/infinite (live streams,
+        // bogus packet counts): Int(duration * 1000) below traps
+        // on those. Cap at one hour — beyond that the segment
+        // sweep and merged arrays are a memory/CPU peak for a
+        // transition plan that only needs the seam regions.
+        let duration = duration.isFinite
+            ? min(max(duration, 0), 3_600)
+            : 0
         let cacheKey = FullTrackCacheKey(
             fileURL: fileURL,
             durationMilliseconds: Int(
@@ -305,6 +329,11 @@ actor AutoMixAudioAnalyzer {
         )
         cachedFullTrackAnalyses[cacheKey] =
             analysis
+        cachedFullTrackOrder.append(cacheKey)
+        while cachedFullTrackOrder.count > 6 {
+            cachedFullTrackAnalyses[
+                cachedFullTrackOrder.removeFirst()] = nil
+        }
         return analysis
     }
 
@@ -332,6 +361,8 @@ actor AutoMixAudioAnalyzer {
     func clearCache() {
         cachedAnalyses.removeAll()
         cachedFullTrackAnalyses.removeAll()
+        cachedOrder.removeAll()
+        cachedFullTrackOrder.removeAll()
     }
 
     private func analyze(
@@ -371,6 +402,9 @@ actor AutoMixAudioAnalyzer {
             )
         )
         try Task.checkCancellation()
+        guard let featureExtractor else {
+            throw AutoMixAnalysisError.invalidAudioBuffer
+        }
         let features = featureExtractor.extract(from: samples)
         // No weights / unusable model output: fall back to the
         // envelope tier instead of failing the whole analysis. The
@@ -396,7 +430,7 @@ actor AutoMixAudioAnalyzer {
                 analyzedSegmentCount: 1,
                 source: .envelope
             )
-            cachedAnalyses[cacheKey] = analysis
+            storeSegment(analysis, for: cacheKey)
             return analysis
         }
         let analysis = BeatNetTemporalDecoder.decode(
@@ -423,8 +457,21 @@ actor AutoMixAudioAnalyzer {
             analyzedSegmentCount: 1,
             regionStart: regionStart
         )
-        cachedAnalyses[cacheKey] = analysis
+        storeSegment(analysis, for: cacheKey)
         return analysis
+    }
+
+    private func storeSegment(
+        _ analysis: AutoMixTrackAnalysis,
+        for cacheKey: CacheKey
+    ) {
+        if cachedAnalyses[cacheKey] == nil {
+            cachedOrder.append(cacheKey)
+        }
+        cachedAnalyses[cacheKey] = analysis
+        while cachedOrder.count > 24 {
+            cachedAnalyses[cachedOrder.removeFirst()] = nil
+        }
     }
 
     private func mergeFullTrackSegments(
@@ -788,11 +835,14 @@ actor AutoMixAudioAnalyzer {
                 output.copyNextSampleBuffer() else {
                 break
             }
-            defer {
-                CMSampleBufferInvalidate(sampleBuffer)
-            }
+            // Invalidate per iteration, not via defer: defer in a
+            // loop body runs at function exit, so every sample
+            // buffer of the 32 s window stayed alive (and the
+            // reader's buffer pool stayed checked out) until the
+            // whole decode finished.
             guard let blockBuffer =
                 CMSampleBufferGetDataBuffer(sampleBuffer) else {
+                CMSampleBufferInvalidate(sampleBuffer)
                 continue
             }
             var lengthAtOffset = 0
@@ -807,10 +857,16 @@ actor AutoMixAudioAnalyzer {
             )
             guard status == kCMBlockBufferNoErr,
                   let dataPointer else {
+                CMSampleBufferInvalidate(sampleBuffer)
                 throw AutoMixAnalysisError.invalidAudioBuffer
             }
+            // lengthAtOffset is the contiguous run at dataPointer;
+            // totalLength can exceed it for a non-contiguous
+            // block buffer, and reading totalLength floats from
+            // dataPointer walks off the end of the chunk.
             let availableCount =
-                totalLength / MemoryLayout<Float>.stride
+                min(lengthAtOffset, totalLength)
+                / MemoryLayout<Float>.stride
             let remainingCount =
                 maximumSampleCount - samples.count
             let count = min(availableCount, remainingCount)
@@ -822,6 +878,7 @@ actor AutoMixAudioAnalyzer {
                     count: count
                 )
             )
+            CMSampleBufferInvalidate(sampleBuffer)
         }
         try Task.checkCancellation()
         if reader.status == .cancelled {

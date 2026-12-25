@@ -307,6 +307,11 @@ enum LyricCoverRenderer {
                                          token: CoverWorkToken) async -> Outcome {
         if start < 0.35 { return .success(whole) }
         guard !token.isCancelled else { return .cancelled }
+        // NaN/infinite start (bogus position metadata) traps
+        // in Int(...); refuse the trim instead.
+        guard start.isFinite, start < 86_400 else {
+            return .failure("裁剪位置无效")
+        }
         let startMS = Int((start * 1000).rounded())
         let output = directory.appendingPathComponent(
             "lyric-trim-\(stableHash(whole.lastPathComponent))-\(startMS).mp4")
@@ -423,8 +428,15 @@ enum LyricCoverRenderer {
                                    ambience: LyricAmbience?,
                                    duetSides: [String: LyricDuetSide]) -> URL {
         let key = MotionCoverStore.artworkKey(track) + "|" + lyricsHash(lyrics)
-        let startMS = Int((max(start, 0) * 1000).rounded())
-        let durationMS = Int((max(duration, 0) * 1000).rounded())
+        // Clamp before Int(...): a NaN/infinite start or
+        // duration from track metadata traps the conversion.
+        // cachedSegment() reaches here before any duration
+        // validation in the render entry point.
+        func millis(_ value: TimeInterval) -> Int {
+            value.isFinite ? Int((min(max(value, 0), 86_400) * 1000).rounded()) : 0
+        }
+        let startMS = millis(start)
+        let durationMS = millis(duration)
         // Translation, ambience and duet layout are part of the
         // identity: toggling any of them must never reuse a file
         // rendered the other way. v10: whole-song render, sparse
@@ -437,7 +449,7 @@ enum LyricCoverRenderer {
             case .cool: "c"
             case .neutral: "n"
             }
-            ambienceTag = "a\(mood)\(Int((ambience.intensity * 10).rounded()))"
+            ambienceTag = "a\(mood)\(ambience.intensity.isFinite ? Int((min(max(ambience.intensity, 0), 10) * 10).rounded()) : 0)"
         } else {
             ambienceTag = "a0"
         }
@@ -502,7 +514,9 @@ enum LyricCoverRenderer {
             return .success(cached)
         }
         guard !token.isCancelled else { return .cancelled }
-        guard duration > 0.5 else { return .failure("渲染时长过短") }
+        guard duration.isFinite, start.isFinite, duration > 0.5 else {
+            return .failure("渲染时长过短")
+        }
         let url = segmentURL(for: track, lyrics: lyrics,
                              start: start, duration: duration,
                              showTranslation: showTranslation,
@@ -610,17 +624,23 @@ enum LyricCoverRenderer {
         // `foregroundRenderPending` instead of queueing here.
         var holdsHeavySlot = false
         if !lowPriority {
-            guard await CoverWorkGate.acquireHeavy(token) else {
+            // Bounded wait: if another render (MV export, a hung
+            // writer) holds the slot past 8 s, render anyway
+            // without it. Queueing unboundedly meant the second
+            // lyric segment never rendered while the first 8 s
+            // segment looped on the lock screen (device diag
+            // 2026-12-25: one lyric mount, then nothing).
+            holdsHeavySlot = await CoverWorkGate.acquireHeavy(
+                token, timeout: 8)
+            if !holdsHeavySlot, token.isCancelled {
                 if let cached = cachedSegment(
                     for: track, lyrics: lyrics, start: start,
                     duration: duration, showTranslation: showTranslation,
                     ambience: ambience, duetSides: duetSides) {
                     return .success(cached)
                 }
-                return token.isCancelled
-                    ? .cancelled : .failure("等待重活槽时被取消")
+                return .cancelled
             }
-            holdsHeavySlot = true
         }
         var segment = makeSegment(sung: sung, start: start, duration: duration)
         segment.showTranslation = showTranslation
@@ -1096,7 +1116,33 @@ enum LyricCoverRenderer {
         var index = 0
         var appendFailed = false
         var finished = false
+        // Resume-once across the writer queue and token
+        // cancellation: if the writer stalls (failed status,
+        // never ready again) the ready-callback may never run
+        // again, and checking the token only inside it left
+        // this continuation — and with it the heavy-work slot,
+        // the foreground-render count and the in-flight entry —
+        // leaked forever. Cancellation now resumes directly.
+        let resumeLock = NSLock()
+        var resumed = false
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            func resumeOnce() {
+                resumeLock.lock()
+                let first = !resumed
+                resumed = true
+                resumeLock.unlock()
+                if first { continuation.resume() }
+            }
+            token.onCancel {
+                queue.async {
+                    if !finished {
+                        finished = true
+                        input.markAsFinished()
+                        writer.cancelWriting()
+                    }
+                    resumeOnce()
+                }
+            }
             input.requestMediaDataWhenReady(on: queue) {
                 guard !finished else { return }
                 while input.isReadyForMoreMediaData && index < total {
@@ -1116,7 +1162,7 @@ enum LyricCoverRenderer {
                         finished = true
                         input.markAsFinished()
                         writer.cancelWriting()
-                        continuation.resume()
+                        resumeOnce()
                         return
                     }
                     var pixelBuffer: CVPixelBuffer?
@@ -1142,7 +1188,7 @@ enum LyricCoverRenderer {
                 if index >= total || appendFailed {
                     finished = true
                     input.markAsFinished()
-                    writer.finishWriting { continuation.resume() }
+                    writer.finishWriting { resumeOnce() }
                 }
             }
         }
@@ -1176,13 +1222,17 @@ enum LyricCoverRenderer {
         let start = segment.start
         let end = start + segment.duration
         let step = 1.0 / Double(framesPerSecond)
-        guard segment.duration > 30 else {
-            let count = max(1, Int((segment.duration / step).rounded()))
-            return (0..<count).map { start + Double($0) * step }
-        }
+        // Sparse for segments too, not only whole songs: locked
+        // and warm (thermal fair), the app is CPU-throttled in
+        // the background and a uniform 12 fps 20 s segment
+        // (240 frames) did not finish before its boundary —
+        // the first segment looped and no later segment ever
+        // mounted. Picture-change frames capped near 6 fps
+        // roughly halve the work; karaoke steps tolerate it.
         var millis = Set<Int>()
         func add(_ time: TimeInterval) {
-            guard time >= start, time < end else { return }
+            guard time.isFinite, time >= start, time < end,
+                  abs(time) < 86_400 else { return }
             millis.insert(Int((time * 1000).rounded()))
         }
         add(start)
@@ -1214,7 +1264,9 @@ enum LyricCoverRenderer {
             }
         }
         let sorted = millis.sorted().map { Double($0) / 1000 }
-        let cap = Int(segment.duration * 6) + 60
+        let cap = segment.duration.isFinite
+            ? Int(min(max(segment.duration, 0), 86_400) * 6) + 60
+            : 60
         guard sorted.count > cap else { return sorted }
         var thinned: [TimeInterval] = []
         for time in sorted

@@ -84,6 +84,11 @@ final class CustomSourceStore: ObservableObject {
 
     private var runtimes: [String: LXScriptRuntime] = [:]
     private var loading: [String: Task<LXScriptRuntime.Capabilities, Error>] = [:]
+    /// Per-script load generation: an unload/reload while a load
+    /// is in flight must not let the stale load clear the new
+    /// load's entry or overwrite its runtime (two JS contexts
+    /// for one script, the loser never closed).
+    private var loadGenerations: [String: Int] = [:]
     /// Tail of the load queue: scripts initialise one at a time.
     /// LX Music (desktop and mobile) only ever runs one custom
     /// source at once; loading every enabled script concurrently
@@ -535,6 +540,8 @@ final class CustomSourceStore: ObservableObject {
         runtime.onUpdateNotice = { [weak self] notice in
             Task { @MainActor in self?.updateNotices[id] = notice }
         }
+        let generation = (loadGenerations[id] ?? 0) + 1
+        loadGenerations[id] = generation
         let previous = loadTail
         let task = Task { () async throws -> LXScriptRuntime.Capabilities in
             await previous?.value
@@ -544,11 +551,13 @@ final class CustomSourceStore: ObservableObject {
         }
         loading[id] = task
         loadTail = Task { _ = try? await task.value }
-        defer { loading[id] = nil }
+        defer { if loadGenerations[id] == generation { loading[id] = nil } }
         do {
             let capabilities = try await task.value
-            // A newer import or removal replaced this load while it ran.
-            guard sources.first(where: { $0.id == id })?.script == source.script else {
+            // A newer import, removal or reload replaced this
+            // load while it ran.
+            guard loadGenerations[id] == generation,
+                  sources.first(where: { $0.id == id })?.script == source.script else {
                 runtime.close()
                 throw LXScriptRuntime.RuntimeError.notLoaded
             }
@@ -561,7 +570,8 @@ final class CustomSourceStore: ObservableObject {
             return capabilities
         } catch {
             runtime.close()
-            if sources.contains(where: { $0.id == id }), !(error is CancellationError) {
+            if loadGenerations[id] == generation,
+               sources.contains(where: { $0.id == id }), !(error is CancellationError) {
                 statuses[id] = .failed(error.localizedDescription)
             }
             Self.log.error("load script=\(source.name, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
@@ -570,6 +580,7 @@ final class CustomSourceStore: ObservableObject {
     }
 
     private func unload(_ id: String) {
+        loadGenerations[id] = (loadGenerations[id] ?? 0) + 1
         loading[id]?.cancel()
         loading[id] = nil
         runtimes.removeValue(forKey: id)?.close()

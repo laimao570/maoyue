@@ -1729,6 +1729,13 @@ final class PlaybackEngine: @unchecked Sendable {
             let want = AVAudioFramePosition(seconds * format.sampleRate)
             pending.add(stage, url: url)
             opened.append((stage, url))
+            // One tap per bus: a second capture (double-tap on
+            // the debug panel, or a capture whose deck paused
+            // before reaching its frame count) installing over
+            // the previous tap raises NSException and crashes.
+            // Removing first orphans the old capture's file,
+            // which is the right trade against a crash.
+            node.removeTap(onBus: 0)
             let capture = NodeCapture(file: file, want: want) { [weak self] in
                 // On this capture's writer queue: the tap block did nothing
                 // but copy, and reading four files back is far too slow to do

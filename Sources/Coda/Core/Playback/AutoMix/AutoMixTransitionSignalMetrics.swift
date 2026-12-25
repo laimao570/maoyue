@@ -107,10 +107,11 @@ nonisolated enum AutoMixTransitionSignalMetrics {
         duration: TimeInterval,
         analysis: AutoMixTrackAnalysis
     ) -> Float {
-        let sampleCount = max(
-            Int((duration / 0.1).rounded()),
-            1
-        )
+        // Clamp before Int(...): a non-finite/huge duration
+        // traps the conversion and would loop unboundedly.
+        let sampleCount = duration.isFinite
+            ? min(max(Int((min(max(duration, 0), 3_600) / 0.1).rounded()), 1), 36_000)
+            : 1
         let values = (0...sampleCount).map {
             analysis.energy(
                 at:

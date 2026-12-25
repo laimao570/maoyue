@@ -424,9 +424,13 @@ struct CustomUnblockSource: UnblockSource {
                 if let size = song.typeSizes[token] { return ["type": token, "size": size] }
                 return ["type": token]
             }
-            info["_types"] = Dictionary(uniqueKeysWithValues: offered.map { token in
+            // uniquingKeysWith, not uniqueKeysWithValues: `offered`
+            // can be the script's own declared token list, and a
+            // script declaring a token twice must not crash the
+            // race while building musicInfo.
+            info["_types"] = Dictionary(offered.map { token in
                 (token, song.typeSizes[token].map { ["size": $0] } ?? [String: String]())
-            })
+            }, uniquingKeysWith: { first, _ in first })
             let token = token(for: quality, declared: offered)
             // The runtime's own call timeout governs; an outer cap
             // below it would silently cut slow-but-working scripts.

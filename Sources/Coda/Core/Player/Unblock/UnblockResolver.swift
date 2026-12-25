@@ -372,19 +372,91 @@ enum UnblockResolver {
         var errorDescription: String? { "Audio-source lookup timed out" }
     }
 
-    static func withTimeout<T>(
+    /// True race, not a task group: a group waits for every
+    /// child before returning, so an operation that ignores
+    /// cancellation (a script stuck in a synchronous JS loop, a
+    /// stalled socket) made the "timeout" never fire — the race
+    /// hung past its deadline and, on rapid skips, hung tasks
+    /// piled up behind it. Here the deadline resumes the caller
+    /// and cancels the operation without awaiting it; whichever
+    /// side finishes first wins exactly once.
+    static func withTimeout<T: Sendable>(
         _ seconds: TimeInterval,
         _ operation: @escaping @Sendable () async throws -> T?
     ) async throws -> T? {
-        try await withThrowingTaskGroup(of: T?.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw TimeoutError()
+        let state = TimeoutRaceState<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.install(continuation)
+                let operationTask = Task {
+                    do {
+                        state.resume(.success(try await operation()))
+                    } catch {
+                        state.resume(.failure(error))
+                    }
+                }
+                let deadlineTask = Task {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(max(seconds, 0) * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    operationTask.cancel()
+                    state.resume(.failure(TimeoutError()))
+                }
+                state.install(tasks: [operationTask, deadlineTask])
             }
-            defer { group.cancelAll() }
-            guard let result = try await group.next() else { return nil }
-            return result
+        } onCancel: {
+            state.cancel()
+        }
+    }
+
+    /// Resume-once box for `withTimeout`; all entry points are
+    /// lock-guarded because the operation, the deadline and the
+    /// caller's cancellation race on different executors.
+    private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation:
+            CheckedContinuation<T?, Error>?
+        private var tasks: [Task<Void, Never>] = []
+        private var resumed = false
+        private var cancelled = false
+
+        func install(_ continuation: CheckedContinuation<T?, Error>) {
+            lock.lock()
+            self.continuation = continuation
+            let cancelled = self.cancelled
+            lock.unlock()
+            if cancelled { resume(.failure(CancellationError())) }
+        }
+
+        func install(tasks: [Task<Void, Never>]) {
+            lock.lock()
+            self.tasks = tasks
+            let done = resumed || cancelled
+            lock.unlock()
+            if done { tasks.forEach { $0.cancel() } }
+        }
+
+        func resume(_ result: Result<T?, Error>) {
+            lock.lock()
+            guard !resumed, let continuation else {
+                lock.unlock()
+                return
+            }
+            resumed = true
+            self.continuation = nil
+            let tasks = self.tasks
+            lock.unlock()
+            tasks.forEach { $0.cancel() }
+            continuation.resume(with: result)
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let tasks = self.tasks
+            lock.unlock()
+            tasks.forEach { $0.cancel() }
+            resume(.failure(CancellationError()))
         }
     }
 

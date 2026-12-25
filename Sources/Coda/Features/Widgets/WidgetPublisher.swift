@@ -25,6 +25,11 @@ enum WidgetPublisher {
     /// the system then drops the one reload that matters — the track
     /// change — leaving the widget stuck on the previous song.
     private static var pendingReloadTask: Task<Void, Never>?
+    /// Continuation publish scheduled before the 60 pre-scheduled
+    /// lyric entries run out; without it a long song's widget froze
+    /// on the 60th line until some unrelated publish happened.
+    private static var continuationTask: Task<Void, Never>?
+    private static var lastPublishAt: Date?
 
     /// Whether app and widget can exchange data under the current
     /// signing. Surfaced in Settings so a placeholder widget is
@@ -57,6 +62,8 @@ enum WidgetPublisher {
             lastIsPlaying = nil
             pendingReloadTask?.cancel()
             pendingReloadTask = nil
+            continuationTask?.cancel()
+            continuationTask = nil
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
             }
@@ -130,8 +137,15 @@ enum WidgetPublisher {
                 return
             }
         }
+        if critical, signature == lastPublishedSignature,
+           let last = lastPublishedProgress, let lastAt = lastPublishAt,
+           abs(position - last.progress) <= 1,
+           now.timeIntervalSince(lastAt) < 2 {
+            return
+        }
         lastIsPlaying = player.isPlaying
         lastPublishedSignature = signature
+        lastPublishAt = now
         lastPublishedProgress = (position, player.isPlaying, now)
         let snapshot = WidgetNowPlayingSnapshot(
             trackID: track.id, title: track.name, artist: track.artistNames,
@@ -143,8 +157,29 @@ enum WidgetPublisher {
         )
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
         reloadTimelines(critical: critical)
+        scheduleContinuation(upcoming: upcoming, totalLines: lines.count,
+                             scheduledThrough: min(lines.count, (active ?? -1) + 1 + upcoming.count),
+                             isPlaying: player.isPlaying && !player.isBuffering)
         if trackChanged {
             fetchArtwork(for: track, snapshot: snapshot)
+        }
+    }
+
+    private static func scheduleContinuation(upcoming: [WidgetUpcomingLyric],
+                                             totalLines: Int, scheduledThrough: Int,
+                                             isPlaying: Bool) {
+        continuationTask?.cancel()
+        continuationTask = nil
+        guard isPlaying, scheduledThrough < totalLines,
+              let last = upcoming.last else { return }
+        // Republish 10s before the last pre-scheduled line fires so
+        // the next 60 entries are ready; at least 20s out to avoid
+        // a publish loop on dense lyrics.
+        let delay = max(20, last.date.timeIntervalSinceNow - 10)
+        continuationTask = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            publish(player: PlayerService.shared, forceCritical: true)
         }
     }
 

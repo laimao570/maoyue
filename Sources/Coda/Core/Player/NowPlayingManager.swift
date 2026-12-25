@@ -51,6 +51,24 @@ final class NowPlayingManager {
     private nonisolated(unsafe) static var lastHandlerRequest = "系统尚未请求过预览/视频"
     private nonisolated(unsafe) static var lastMountDescription = "尚未挂载动态封面"
     private nonisolated(unsafe) static var publishCounts: [String: Int] = [:]
+    private nonisolated(unsafe) static var segmentRenderCount = 0
+    private nonisolated(unsafe) static var segmentMountCount = 0
+    private nonisolated(unsafe) static var segmentFailureCount = 0
+    private nonisolated(unsafe) static var lastSegmentEvent = "分段尚未推进"
+
+    nonisolated static func noteSegmentEvent(_ text: String,
+                                             render: Bool = false,
+                                             mounted: Bool = false,
+                                             failed: Bool = false) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        diagnosticLock.lock()
+        if render { segmentRenderCount += 1 }
+        if mounted { segmentMountCount += 1 }
+        if failed { segmentFailureCount += 1 }
+        lastSegmentEvent = "\(formatter.string(from: Date())) \(text)"
+        diagnosticLock.unlock()
+    }
     private nonisolated(unsafe) static var recentPublishes: [String] = []
 
     nonisolated static func notePublish(reason: String) {
@@ -78,8 +96,13 @@ final class NowPlayingManager {
         }
         diagnosticLock.lock()
         if kind == "预览" { previewRequestCount += 1 } else { videoRequestCount += 1 }
+        // Size comes from the system handler; clamp before
+        // Int(...) so a non-finite/huge value cannot trap.
+        func dimension(_ value: CGFloat) -> Int {
+            value.isFinite ? Int(min(max(value, 0), 100_000)) : 0
+        }
         lastHandlerRequest = "\(formatter.string(from: Date())) 系统请求\(kind)"
-            + " \(Int(size.width))x\(Int(size.height)) id=\(artworkID)\(fileText)"
+            + " \(dimension(size.width))x\(dimension(size.height)) id=\(artworkID)\(fileText)"
         diagnosticLock.unlock()
         log.info("animated artwork \(kind, privacy: .public) requested id=\(artworkID, privacy: .public)")
     }
@@ -103,8 +126,11 @@ final class NowPlayingManager {
             .map { "\($0.key)×\($0.value)" }
             .joined(separator: " ")
         let recent = recentPublishes.joined(separator: "；")
+        let segmentLine = "分段推进：渲染×\(segmentRenderCount) "
+            + "挂载×\(segmentMountCount) 失败×\(segmentFailureCount)；"
+            + lastSegmentEvent
         diagnosticLock.unlock()
-        var lines = ["挂载：\(mount)",
+        var lines = [segmentLine, "挂载：\(mount)",
                      "系统请求：预览×\(preview) 视频×\(video)；\(handler)",
                      "nowPlayingInfo 写入：\(counts.isEmpty ? "无" : counts)"
                         + (recent.isEmpty ? "" : "；最近：\(recent)")]
@@ -205,6 +231,7 @@ final class NowPlayingManager {
     /// duplicate metadata) must not rewrite nowPlayingInfo and make
     /// the system re-read the animated artwork again.
     private var mountedArtworkIDs: [String: String] = [:]
+    private var lastStaticArtworkIdentity = ""
     #if os(iOS)
     /// Lyric-cover scheduling (lock screen): segments first,
     /// whole song as a background upgrade. `lyricCoverTask` is
@@ -498,6 +525,7 @@ final class NowPlayingManager {
         baseArtist = track.artistNames
         displayedArtist = track.artistNames
         mountedArtworkIDs = [:]
+        lastStaticArtworkIdentity = ""
         lastHeartbeatPublish = nil
         lastReassert = nil
         lastWrittenElapsed = nil
@@ -552,10 +580,23 @@ final class NowPlayingManager {
                     guard let self, !Task.isCancelled, generation == self.dynamicArtworkGeneration
                     else { return }
                     self.currentCover = image
+                    // ImageCache may report the same cover
+                    // repeatedly (cached + fresh); each publish
+                    // rewrites the whole dictionary and can
+                    // restart animated-artwork loading. Publish
+                    // once per cover, and not at all once an
+                    // animated layer is mounted (its preview
+                    // is what the lock screen shows).
+                    let identity = "\(generation)|\(url.absoluteString)"
+                    guard identity != self.lastStaticArtworkIdentity
+                    else { return }
+                    self.lastStaticArtworkIdentity = identity
                     let bounded = Self.boundedArtwork(image, maxSide: 512)
                     let artwork = MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
                     self.info[MPMediaItemPropertyArtwork] = artwork
-                    self.publishInfo(reason: "静态封面")
+                    if self.mountedArtworkIDs.isEmpty {
+                        self.publishInfo(reason: "静态封面")
+                    }
                 }
                 if let image = await ImageCache.shared.image(for: url, onCachedImage: apply) {
                     apply(image)
@@ -961,9 +1002,14 @@ final class NowPlayingManager {
         // Render a few seconds past the end so the system loop
         // restart does not flash the first line before the next
         // track replaces this one.
-        let duration = track.duration > 0
-            ? max(track.duration, lastEnd) + 3
-            : lastEnd + 5
+        // A NaN/infinite track duration must not flow into the
+        // render/cache-key math (Int conversions trap on it);
+        // fall back to the lyrics' own end.
+        let trackDuration = track.duration.isFinite ? track.duration : 0
+        let safeLastEnd = lastEnd.isFinite ? min(max(lastEnd, 0), 86_400) : 0
+        let duration = trackDuration > 0
+            ? max(trackDuration, safeLastEnd) + 3
+            : safeLastEnd + 5
         let settings = SettingsManager.shared
         let ambience = settings.lyricAmbienceEnabled
             ? LyricAmbience.derive(track: track, lyrics: lyrics) : nil
@@ -1248,7 +1294,12 @@ final class NowPlayingManager {
             lyricSegmentToken = segmentToken
             token.onCancel { segmentToken.cancel() }
             let settings = SettingsManager.shared
-            let outcome = await LyricCoverRenderer.renderSegmentDetailed(
+            Self.noteSegmentEvent(
+                "渲染段 \(Int(start))s+\(Int(segmentLength))s", render: true)
+            // Watchdog: a hung writer/heavy-slot wait must not
+            // strand the pipeline on the first segment forever.
+            let renderOutcome = await withTimeout(30) {
+                await LyricCoverRenderer.renderSegmentDetailed(
                 for: track, cover: cover, lyrics: lyrics.synchronizedLines,
                 token: segmentToken, start: start, duration: segmentLength,
                 showTranslation: settings.showLyricsTranslation,
@@ -1261,12 +1312,25 @@ final class NowPlayingManager {
                         for: lyrics.synchronizedLines,
                         artists: track.artists.map(\.name))
                     : [:])
+            }
+            guard let outcome = renderOutcome else {
+                segmentToken.cancel()
+                Self.noteSegmentEvent(
+                    "段 \(Int(start))s 渲染 30s 超时，取消重试", failed: true)
+                recordLyricDiagnostic(
+                    note: "分段渲染超时，已取消并从当前进度重试")
+                segmentStart = nil
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
             guard current(), !segmentToken.isCancelled else { return }
             if case .upgraded = lyricWholeState { return }
             switch outcome {
             case .cancelled:
                 return
             case .failure(let reason):
+                Self.noteSegmentEvent(
+                    "段 \(Int(start))s 渲染失败：\(reason)", failed: true)
                 if lastLyricSegmentFailure != reason {
                     lastLyricSegmentFailure = reason
                     recordLyricDiagnostic(
@@ -1289,18 +1353,22 @@ final class NowPlayingManager {
                 if case .upgraded = lyricWholeState { return }
                 switch result {
                 case .mounted(let note):
-                    let firstMount = lyricMounted != .segment
                     mountedAny = true
                     lyricMounted = .segment
                     segmentStart = start + segmentLength
-                    if firstMount {
-                        recordLyricDiagnostic(
-                            note: note ?? "首段已挂载（段起点 \(Int(start))s）")
-                    }
+                    Self.noteSegmentEvent(
+                        "段 \(Int(start))s 已挂载，下一段 \(Int(segmentStart ?? 0))s",
+                        mounted: true)
+                    recordLyricDiagnostic(
+                        note: note ?? "段已挂载（段起点 \(Int(start))s）")
                 case .retryImmediate:
+                    Self.noteSegmentEvent(
+                        "段 \(Int(start))s 已过时，从当前进度重渲")
                     segmentStart = nil
                     continue
                 case .failed(let reason):
+                    Self.noteSegmentEvent(
+                        "段 \(Int(start))s 挂载失败：\(reason)", failed: true)
                     if lastLyricSegmentFailure != reason {
                         lastLyricSegmentFailure = reason
                         recordLyricDiagnostic(note: reason)
@@ -1672,6 +1740,11 @@ final class NowPlayingManager {
               let transform = try? await track.load(.preferredTransform)
         else { return nil }
         let rect = CGRect(origin: .zero, size: size).applying(transform)
+        // A corrupt track can report an absurd natural size;
+        // Int(...) traps on non-finite/huge values.
+        guard rect.width.isFinite, rect.height.isFinite,
+              abs(rect.width) <= 20_000, abs(rect.height) <= 20_000
+        else { return nil }
         let width = Int(abs(rect.width).rounded())
         let height = Int(abs(rect.height).rounded())
         guard width > 0, height > 0 else { return nil }
@@ -1875,7 +1948,11 @@ final class NowPlayingManager {
             ? Double(preview.size.width / preview.size.height) : 0
         let targetRatio = Double(targetSize.width / targetSize.height)
         guard abs(ratio - targetRatio) <= 0.06 else { return nil }
-        if previewCache.count > 24 { previewCache.removeAll() }
+        // Each preview is a decoded 720x960 frame (~2.6 MB);
+        // the old 24-entry cap retained ~66 MB across segment
+        // mounts during one song. Four covers mount/upgrade/
+        // realign reuse without the standing peak.
+        if previewCache.count >= 4 { previewCache.removeAll() }
         previewCache[identity] = preview
         return preview
     }
@@ -1943,11 +2020,12 @@ final class NowPlayingManager {
         // animated artwork instead of ever settling on it. With
         // animated artwork mounted, rewrite at most once a
         // minute; without it, keep the old 10 s cadence.
-        let animatedMounted = !mountedArtworkIDs.isEmpty
-        if animatedMounted, let last = lastHeartbeatPublish,
-           Date().timeIntervalSince(last) < 60 {
-            return
-        }
+        // Animated artwork mounted: never rewrite the
+        // dictionary from the heartbeat. Session activation
+        // above is the ownership claim; the rewrite only
+        // risks restarting artwork loading (device diag:
+        // heartbeat x26 alongside one lyric mount).
+        if !mountedArtworkIDs.isEmpty { return }
         lastHeartbeatPublish = Date()
         let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
@@ -2008,9 +2086,14 @@ final class NowPlayingManager {
         // line's later segments still appear, just not in a
         // burst that churns the artwork). Without animated
         // artwork keep the snappier 0.3 s debounce.
-        let minimumInterval = mountedArtworkIDs.isEmpty ? 0.3 : 1.5
-        if !force, let last = lastLyricLinePush,
+        // Force (reassert/metadata) used to bypass this, and
+        // the artist row rewrote the dictionary 83 times in
+        // one launch. The 200 ms poll retries, so coalescing
+        // force too only delays a line by the interval.
+        let minimumInterval = mountedArtworkIDs.isEmpty ? 0.3 : 4.0
+        if let last = lastLyricLinePush,
            Date().timeIntervalSince(last) < minimumInterval { return }
+        _ = force
         displayedArtist = target
         lastLyricLinePush = Date()
         info[MPMediaItemPropertyArtist] = target
@@ -2156,6 +2239,14 @@ final class NowPlayingManager {
         // dictionary (and the animated artwork with it).
         if let last = lastReassert, last.rate == rate,
            Date().timeIntervalSince(last.date) < 1 { return }
+        // While animated artwork is mounted and playing, a
+        // reassert rewrite (x22 in the device diag) buys
+        // nothing the heartbeat activation does not, and each
+        // rewrite can restart artwork loading. Pause/resume
+        // (rate change) still writes at once.
+        if !mountedArtworkIDs.isEmpty, rate > 0,
+           let last = lastReassert, last.rate == rate,
+           Date().timeIntervalSince(last.date) < 30 { return }
         lastReassert = (Date(), rate)
         let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed

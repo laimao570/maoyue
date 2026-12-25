@@ -18,33 +18,44 @@ struct MusicAccountsSection: View {
     // switched to. The manager still runs one switch at a time.
     @State private var pendingAccount: MusicAccount?
     @State private var pendingGuest: MusicProvider?
+    /// Stack order, front card first. Empty means "current account first,
+    /// then saved order, then guest cards"; tapping an exposed edge moves
+    /// that card to the front (and switches to it).
+    @State private var stackOrder: [String] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Section("账号管理") {
-            // Shared scrolling keeps iPadOS 16 finger taps on the cards and
-            // their remove buttons near the row's top and bottom edges.
-            ScenePreservingScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(orderedAccounts) { item in accountCard(item) }
-                    ForEach(guestProviders) { provider in guestCard(provider) }
+            // Stacked cards (洋洋定版): the current account sits on top,
+            // the rest peek out from behind on the right edge. Tapping an
+            // exposed edge springs that card to the front and switches to
+            // it; login/remove buttons only act on the front card so an
+            // edge tap can never hit them by accident.
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
+                    stackCard(item, isTop: depth == 0)
+                        .offset(x: CGFloat(depth) * 22, y: CGFloat(depth) * 5)
+                        .scaleEffect(1 - CGFloat(depth) * 0.035, anchor: .topLeading)
+                        .rotationEffect(.degrees(Double(depth) * 1.2), anchor: .topLeading)
+                        .opacity(depth == 0 ? 1 : max(0.55, 1 - Double(depth) * 0.14))
+                        .shadow(color: .black.opacity(depth == 0 ? 0.18 : 0.08), radius: depth == 0 ? 10 : 4, y: 3)
+                        .zIndex(Double(stackedItems.count - depth))
                 }
-                // Seamless switching: nothing on these cards animates, ever.
-                // The cards used to carry `.animation(..., value: isCurrent)`,
-                // which animated their slide to the new slots whenever the
-                // selection flipped, so the old and new first cards crossed
-                // mid-flight and their texts overlapped (ghosting). With the
-                // transaction's animation removed here, a switch snaps the
-                // cards to the new order and the selection state in a single
-                // frame — no slide, no cross-fade, no ghosting. Taps stay
-                // live during a switch so they can be queued (see
-                // requestSwitch/requestGuest); only the remove and login
-                // buttons are disabled while switching.
-                .transaction { $0.animation = nil }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
             }
+            .frame(width: 132 + CGFloat(max(0, stackedItems.count - 1)) * 22, height: 196, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 12)
+            .animation(reduceMotion ? nil : AppAnimation.spring, value: stackOrder)
             .listRowInsets(EdgeInsets())
             .accessibilityIdentifier("musicAccountCards")
+            if stackedItems.count > 1 {
+                Text("点后面露出的卡片边缘，浮到最上面并切换账号")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+            }
             Menu {
                 ForEach(MusicProvider.allCases) { provider in
                     Button(provider.name) {
@@ -113,7 +124,7 @@ struct MusicAccountsSection: View {
             }
         }
     }
-    private func accountCard(_ item: MusicAccount) -> some View {
+    private func accountCard(_ item: MusicAccount, isTop: Bool) -> some View {
         let isCurrent = manager.currentID == item.id
         return VStack(spacing: 8) {
             CachedAsyncImage(url: item.avatarURL.flatMap(URL.init(string:))) {
@@ -156,11 +167,13 @@ struct MusicAccountsSection: View {
             }
             .buttonStyle(.borderless)
             .padding(8)
-            .disabled(manager.isSwitching)
+            .disabled(manager.isSwitching || !isTop)
+            .opacity(isTop ? 1 : 0)
             .accessibilityLabel("移除\(item.nickname)")
         }
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onTapGesture {
+            bringToFront("account:\(item.id)")
             guard !isCurrent else { return }
             requestSwitch(to: item)
         }
@@ -171,10 +184,6 @@ struct MusicAccountsSection: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])
         .accessibilityHint(isCurrent ? "使用中" : "轻点切换到此账号")
-        // No animation on this card at all: the reorder and the selection
-        // state (ring, checkmark, tint) snap in a single frame, so no two
-        // cards can ever overlap mid-switch. (The HStack above also strips
-        // the transaction's animation as a backstop.)
     }
     /// The active account always leads; the rest keep their saved order
     /// (`sorted` is stable). Guest cards are untouched and stay after these.
@@ -185,6 +194,45 @@ struct MusicAccountsSection: View {
         }
     }
 
+    private enum StackItem: Identifiable {
+        case account(MusicAccount)
+        case guest(MusicProvider)
+        var id: String {
+            switch self {
+            case .account(let item): return "account:\(item.id)"
+            case .guest(let provider): return "guest:\(provider.id)"
+            }
+        }
+    }
+
+    /// Front-first stack: explicit tap order wins, new/removed cards fall
+    /// back to current-first saved order so the stack never loses a card.
+    private var stackedItems: [StackItem] {
+        let base: [StackItem] = orderedAccounts.map(StackItem.account) + guestProviders.map(StackItem.guest)
+        guard !stackOrder.isEmpty else { return base }
+        let byID = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
+        let front = stackOrder.compactMap { byID[$0] }
+        let rest = base.filter { !stackOrder.contains($0.id) }
+        return front + rest
+    }
+
+    @ViewBuilder
+    private func stackCard(_ item: StackItem, isTop: Bool) -> some View {
+        switch item {
+        case .account(let account): accountCard(account, isTop: isTop)
+        case .guest(let provider): guestCard(provider, isTop: isTop)
+        }
+    }
+
+    private func bringToFront(_ id: String) {
+        var order = stackedItems.map(\.id)
+        guard order.first != id, let index = order.firstIndex(of: id) else { return }
+        order.remove(at: index)
+        order.insert(id, at: 0)
+        if reduceMotion { stackOrder = order }
+        else { withAnimation(AppAnimation.spring) { stackOrder = order } }
+    }
+
     /// Platforms without a saved account, plus the one currently browsed signed out.
     private var guestProviders: [MusicProvider] {
         let saved = Set(manager.accounts.map(\.provider))
@@ -193,7 +241,7 @@ struct MusicAccountsSection: View {
 
     /// A blank card for a platform with no account: tapping browses it as a guest,
     /// and its login button adds an account for that platform.
-    private func guestCard(_ provider: MusicProvider) -> some View {
+    private func guestCard(_ provider: MusicProvider, isTop: Bool) -> some View {
         let isCurrent = manager.isBrowsingAsGuest(provider)
         return VStack(spacing: 8) {
             ZStack {
@@ -218,7 +266,8 @@ struct MusicAccountsSection: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(.borderless)
-                .disabled(manager.isSwitching)
+                .disabled(manager.isSwitching || !isTop)
+                .opacity(isTop ? 1 : 0)
                 .lineLimit(1)
         }
         .padding(.bottom, 4)
@@ -230,6 +279,7 @@ struct MusicAccountsSection: View {
                           style: StrokeStyle(lineWidth: 1, dash: isCurrent ? [] : [5, 4])))
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onTapGesture {
+            bringToFront("guest:\(provider.id)")
             guard !isCurrent else { return }
             requestGuest(provider)
         }
@@ -245,7 +295,6 @@ struct MusicAccountsSection: View {
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])
         .accessibilityLabel("\(provider.name)，未登录")
         .accessibilityHint(isCurrent ? "正在以游客身份浏览" : "轻点以游客身份浏览")
-        // Same as account cards: no animation at all, the card snaps.
     }
 
     /// The label spans the row so the whole row, not just its text, is tappable.

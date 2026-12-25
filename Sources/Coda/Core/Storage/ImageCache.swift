@@ -141,10 +141,26 @@ actor ImageCache {
     /// path as an on-screen load, so a prefetched cover lands in both caches
     /// before its card appears.
     func prefetch(urls: [URL]) {
-        for url in urls {
-            if cachedImage(for: url) != nil { continue }
-            if inflight[url.absoluteString] != nil { continue }
-            Task.detached(priority: .utility) { _ = await self.image(for: url) }
+        // Bounded batches: spawning one detached load per URL
+        // let a shelf prefetch (hundreds of covers) download
+        // and decode all of them at once — a CPU/memory peak
+        // exactly while playback is running. Six at a time
+        // still fills the shelf ahead of the scroll.
+        let pending = urls.filter {
+            cachedImage(for: $0) == nil && inflight[$0.absoluteString] == nil
+        }
+        guard !pending.isEmpty else { return }
+        Task.detached(priority: .utility) { [self] in
+            var index = 0
+            while index < pending.count {
+                let batch = Array(pending[index..<min(index + 6, pending.count)])
+                index += batch.count
+                await withTaskGroup(of: Void.self) { group in
+                    for url in batch {
+                        group.addTask { _ = await self.image(for: url) }
+                    }
+                }
+            }
         }
     }
 
@@ -233,6 +249,10 @@ actor ImageCache {
     /// variants can contain the original cover. Decode thumbnails on this
     /// actor before SwiftUI displays them, with a bounded pixel allocation.
     private static func decode(_ data: Data, for url: URL) -> PlatformImage? {
+        // A cover URL answering with a huge payload (wrong
+        // resource, hostile CDN) must not be buffered/decoded
+        // whole; real covers are far below this.
+        guard data.count <= 48 * 1024 * 1024 else { return nil }
         guard let source = CGImageSourceCreateWithData(data as CFData, [
             kCGImageSourceShouldCache: false,
         ] as CFDictionary) else { return PlatformImage(data: data) }
@@ -244,12 +264,19 @@ actor ImageCache {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ]
+        // Cap every decode at 2048px (the largest surface asks
+        // for 1536): an original-size cover (8000x8000 from a
+        // platform API) otherwise decodes to a ~256 MB bitmap,
+        // and parallel shelf loads multiply that into a jetsam
+        // kill during playback. A param= hint above the cap is
+        // clamped the same way.
         if let limit = thumbnailLimit(for: url) {
-            options[kCGImageSourceThumbnailMaxPixelSize] = limit
+            options[kCGImageSourceThumbnailMaxPixelSize] = min(limit, 2048)
         } else if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = properties[kCGImagePropertyPixelWidth] as? Int,
                   let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            options[kCGImageSourceThumbnailMaxPixelSize] = max(width, height)
+            options[kCGImageSourceThumbnailMaxPixelSize] =
+                min(max(width, height), 2048)
         } else {
             return PlatformImage(data: data)
         }

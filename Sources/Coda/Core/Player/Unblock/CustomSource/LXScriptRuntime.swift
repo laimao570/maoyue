@@ -71,12 +71,12 @@ final class LXScriptRuntime: @unchecked Sendable {
     var onUpdateNotice: (@Sendable (UpdateNotice) -> Void)?
 
     private let queue = DispatchQueue(label: "com.5suodiaowei.heartbeat.custom-source")
-    private let session: URLSession
+    private let sessionConfiguration: URLSessionConfiguration
     private let key = UUID().uuidString
     private var context: JSContext?
     private var initContinuation: CheckedContinuation<Capabilities, Error>?
     private var calls: [String: CheckedContinuation<MusicURLResult, Error>] = [:]
-    private var tasks: [String: URLSessionTask] = [:]
+    private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var isClosed = false
 
     init(name: String) {
@@ -90,12 +90,9 @@ final class LXScriptRuntime: @unchecked Sendable {
         // timeout above it is what bounds the script as a whole.
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
-        session = URLSession(configuration: configuration)
+        sessionConfiguration = configuration
     }
 
-    deinit {
-        session.invalidateAndCancel()
-    }
 
     /// Evaluates the script and waits for its `inited` event.
     func load(script: String, info: [String: String]) async throws -> Capabilities {
@@ -105,7 +102,10 @@ final class LXScriptRuntime: @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capabilities, Error>) in
             queue.async { [self] in
-                guard !isClosed else {
+                // One runtime loads once. A second load would
+                // overwrite initContinuation and leak the first
+                // caller forever (its continuation never resumes).
+                guard !isClosed, context == nil, initContinuation == nil else {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -173,7 +173,7 @@ final class LXScriptRuntime: @unchecked Sendable {
     func close() {
         queue.async { [self] in
             isClosed = true
-            tasks.values.forEach { $0.cancel() }
+            tasks.values.forEach { $0.task.cancel() }
             tasks.removeAll()
             finishInit(.failure(RuntimeError.notLoaded))
             for id in Array(calls.keys) { finishCall(id, .failure(RuntimeError.notLoaded)) }
@@ -279,8 +279,17 @@ final class LXScriptRuntime: @unchecked Sendable {
                 // the alias can never split into a second platform.
                 let platform = declared == "qsvip" ? "qs" : declared
                 let qualitys = value["qualitys"] as? [String] ?? []
-                capabilities[platform] = (capabilities[platform] ?? [])
-                    + qualitys.filter { !(capabilities[platform] ?? []).contains($0) }
+                // Dedupe against the accumulating list, not the
+                // pre-merge snapshot: a script declaring
+                // ["flac", "flac"] used to keep both, and the
+                // duplicate later crashed Dictionary(
+                // uniqueKeysWithValues:) when musicInfo._types
+                // was built from the declared tokens.
+                var merged = capabilities[platform] ?? []
+                for quality in qualitys where !merged.contains(quality) {
+                    merged.append(quality)
+                }
+                capabilities[platform] = merged
             }
             finishInit(.success(capabilities))
         case "reply":
@@ -302,7 +311,7 @@ final class LXScriptRuntime: @unchecked Sendable {
         case "request":
             perform(data)
         case "cancel":
-            if let id = data["id"] as? String { tasks.removeValue(forKey: id)?.cancel() }
+            if let id = data["id"] as? String { tasks.removeValue(forKey: id)?.task.cancel() }
         case "updateAlert":
             let notice = UpdateNotice(log: data["log"] as? String ?? "",
                                       url: (data["updateUrl"] as? String).flatMap(URL.init(string:)))
@@ -320,12 +329,21 @@ final class LXScriptRuntime: @unchecked Sendable {
             return
         }
         var request = URLRequest(url: url)
+        // Script-supplied method/header names are untrusted: an
+        // invalid header field (colon, newline) can raise an
+        // NSException inside URLRequest and take the app down,
+        // so only token-shaped names and single-line values pass.
         let method = (data["method"] as? String ?? "GET").uppercased()
-        request.httpMethod = method
+        request.httpMethod = method.allSatisfy({ $0.isLetter }) && !method.isEmpty
+            ? method : "GET"
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         if let timeout = data["timeout"] as? Double, timeout > 0 { request.timeoutInterval = min(timeout / 1000, 60) }
         for (field, value) in data["headers"] as? [String: Any] ?? [:] {
-            request.setValue(String(describing: value), forHTTPHeaderField: field)
+            let text = String(describing: value)
+            guard !field.isEmpty,
+                  field.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
+                  !text.contains("\n"), !text.contains("\r") else { continue }
+            request.setValue(text, forHTTPHeaderField: field)
         }
         if let body = data["body"], !(body is NSNull) {
             if let text = body as? String {
@@ -348,35 +366,66 @@ final class LXScriptRuntime: @unchecked Sendable {
             }
         }
         let binary = data["binary"] as? Bool == true
-        let task = session.dataTask(with: request) { [weak self] body, response, error in
-            self?.queue.async { [weak self] in
-                guard let self, self.tasks.removeValue(forKey: id) != nil else { return }
-                if let error {
-                    self.callJS("response", ["id": id, "error": error.localizedDescription])
+        // Stream the body with a hard cap instead of dataTask's
+        // whole-body buffer: lx.request answers are API JSON, but
+        // a script (28 of them race at once) pointing one at an
+        // audio file or a hostile endpoint used to buffer the
+        // entire response in memory per script — a jetsam peak
+        // during playback. 16 MB is far beyond any API answer.
+        // The token also stops a stale completion from removing
+        // a newer request that reused the same id.
+        let token = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            var body = Data()
+            var http: HTTPURLResponse?
+            var failure: Error?
+            do {
+                let collector = CappedResponseCollector(
+                    limit: 16 * 1024 * 1024)
+                let (data, response) = try await collector.load(
+                    configuration: sessionConfiguration, request: request)
+                body = data
+                http = response as? HTTPURLResponse
+            } catch {
+                failure = error
+            }
+            let resultBody = body
+            let resultHTTP = http
+            let resultFailure = failure
+            queue.async { [weak self] in
+                guard let self, self.tasks[id]?.token == token else { return }
+                self.tasks[id] = nil
+                if let resultFailure {
+                    self.callJS("response",
+                                ["id": id, "error": resultFailure.localizedDescription])
                     return
                 }
-                let http = response as? HTTPURLResponse
-                let body = body ?? Data()
                 var payload: [String: Any] = [
-                    "statusCode": http?.statusCode ?? 0,
-                    "statusMessage": HTTPURLResponse.localizedString(forStatusCode: http?.statusCode ?? 0),
-                    "headers": (http?.allHeaderFields ?? [:]).reduce(into: [String: String]()) {
-                        $0[String(describing: $1.key).lowercased()] = String(describing: $1.value)
-                    },
+                    "statusCode": resultHTTP?.statusCode ?? 0,
+                    "statusMessage": HTTPURLResponse.localizedString(
+                        forStatusCode: resultHTTP?.statusCode ?? 0),
+                    "headers": (resultHTTP?.allHeaderFields ?? [:])
+                        .reduce(into: [String: String]()) {
+                            $0[String(describing: $1.key).lowercased()]
+                                = String(describing: $1.value)
+                        },
                 ]
                 if binary {
-                    payload["bodyBase64"] = body.base64EncodedString()
-                } else if let json = try? JSONSerialization.jsonObject(with: body, options: [.fragmentsAllowed]),
+                    payload["bodyBase64"] = resultBody.base64EncodedString()
+                } else if let json = try? JSONSerialization.jsonObject(
+                            with: resultBody, options: [.fragmentsAllowed]),
                           json is [String: Any] || json is [Any] {
                     payload["body"] = json
                 } else {
-                    payload["body"] = String(data: body, encoding: .utf8) ?? String(decoding: body, as: UTF8.self)
+                    payload["body"] = String(data: resultBody, encoding: .utf8)
+                        ?? String(decoding: resultBody, as: UTF8.self)
                 }
                 self.callJS("response", ["id": id, "response": payload])
             }
         }
-        tasks[id] = task
-        task.resume()
+        tasks[id]?.task.cancel()
+        tasks[id] = (token, task)
     }
 
     private static func formEncoded(_ form: [String: Any]) -> String {
@@ -443,7 +492,8 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     /// `aes-128-cbc` uses PKCS#7 padding; `aes-128-ecb` uses none, like LX.
     static func aesEncrypt(data: String, key: String, iv: String, mode: String) -> String? {
-        guard let input = Data(base64Encoded: data), let keyData = Data(base64Encoded: key) else { return nil }
+        guard let input = Data(base64Encoded: data), input.count <= 16 * 1024 * 1024,
+              let keyData = Data(base64Encoded: key) else { return nil }
         let isCBC = mode.lowercased().contains("cbc")
         let ivData = isCBC ? (Data(base64Encoded: iv) ?? Data(count: kCCBlockSizeAES128)) : Data()
         var output = Data(count: input.count + kCCBlockSizeAES128)
@@ -498,5 +548,98 @@ final class LXScriptRuntime: @unchecked Sendable {
         if bytes[index] & 0x80 != 0 { index += Int(bytes[index] & 0x7f) }
         index += 2 // length byte and the unused-bits byte
         return index < bytes.count ? Data(bytes[index...]) : der
+    }
+}
+
+/// Collects one lx.request response in chunks with a hard size
+/// cap, cancelling the transfer the moment the cap is crossed
+/// instead of buffering an unbounded body (see `perform`).
+private final class CappedResponseCollector: NSObject,
+    URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let lock = NSLock()
+    private var data = Data()
+    private var response: URLResponse?
+    private var continuation:
+        CheckedContinuation<(Data, URLResponse), Error>?
+    private var task: URLSessionDataTask?
+    private var finished = false
+
+    init(limit: Int) { self.limit = limit }
+
+    func load(configuration: URLSessionConfiguration,
+              request: URLRequest) async throws -> (Data, URLResponse) {
+        let session = URLSession(configuration: configuration,
+                                 delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                self.continuation = continuation
+                let task = session.dataTask(with: request)
+                self.task = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            lock.lock()
+            let task = self.task
+            lock.unlock()
+            task?.cancel()
+        }
+    }
+
+    private func finish(_ result: Result<(Data, URLResponse), Error>) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        lock.lock()
+        self.response = response
+        lock.unlock()
+        if response.expectedContentLength > Int64(limit) {
+            completionHandler(.cancel)
+            finish(.failure(LXScriptRuntime.RuntimeError.script(
+                String(localized: "音源响应过大，已中断"))))
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive chunk: Data) {
+        lock.lock()
+        data.append(chunk)
+        let overLimit = data.count > limit
+        lock.unlock()
+        if overLimit {
+            dataTask.cancel()
+            finish(.failure(LXScriptRuntime.RuntimeError.script(
+                String(localized: "音源响应过大，已中断"))))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        lock.lock()
+        let collected = data
+        let response = self.response ?? task.response
+        lock.unlock()
+        if let error {
+            finish(.failure(error))
+        } else if let response {
+            finish(.success((collected, response)))
+        } else {
+            finish(.failure(LXScriptRuntime.RuntimeError.script(
+                String(localized: "音源没有返回有效地址"))))
+        }
     }
 }

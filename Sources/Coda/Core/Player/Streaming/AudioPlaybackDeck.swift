@@ -129,9 +129,21 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         if let sampleSink {
             player.frameFiltering.add(entry: "coda.spectrum") { buffer, _ in sampleSink(buffer) }
         }
-        return await withCheckedContinuation { continuation in
-            loadContinuation = continuation
-            player.play(url: source)
+        // Cancellation must resume the continuation: a load
+        // whose caller went away (skip during a stalled
+        // network load) otherwise hung until some later
+        // clear()/delegate callback happened to resume it,
+        // pinning the prepare task and the deck with it.
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                loadContinuation = continuation
+                player.play(url: source)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.itemID == id else { return }
+                self.clear()
+            }
         }
     }
 

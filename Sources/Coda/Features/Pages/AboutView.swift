@@ -4,10 +4,11 @@ import SwiftUI
 /// Settings. `licensesRoute` is pushed on the hosting stack, which differs per
 /// platform; the disclaimer sheet is hosted on the Form by the caller.
 ///
-/// Layout: a brand banner and a feature-highlight grid sit in their own
-/// sections as clear-background card rows, then plain grouped sections carry
-/// the version facts, update controls, links and legal entries. Every fact
-/// and action from the original single-section layout is kept.
+/// Layout (洋洋视频形态): brand header on top (icon + 猫乐 + subtitle),
+/// then ONE card of list rows (icon + name + right value/arrow), no group
+/// headers at all, no feature-highlight grid. Content is 猫乐's own:
+/// version/build/developer, update, repository links, thanks, licenses
+/// and disclaimer.
 struct AboutSections<LicensesRoute: Hashable>: View {
     let licensesRoute: LicensesRoute
     @Binding var showsDisclaimer: Bool
@@ -17,17 +18,9 @@ struct AboutSections<LicensesRoute: Hashable>: View {
         Section {
             AboutHeader(info: info)
                 .aboutCardRow()
-        } header: {
-            Text("关于")
         }
 
-        Section {
-            AboutFeatureGrid()
-                .aboutCardRow()
-        } header: {
-            Text("功能亮点")
-        }
-
+        // Single card, no group headers.
         Section {
             Group {
                 LabeledContent {
@@ -59,17 +52,7 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                 }
             }
             .textSelection(.enabled)
-        } header: {
-            Text("版本信息")
-        }
-
-        Section {
             AboutUpdateRows()
-        } header: {
-            Text("更新")
-        }
-
-        Section {
             if let url = info.websiteURL {
                 AboutLinkRow(title: "官网", systemImage: "globe", tint: Theme.accent,
                              detail: AppAboutInfo.displayAddress(url), url: url)
@@ -87,11 +70,6 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                 AboutLinkRow(title: "版本发布", systemImage: "shippingbox", tint: .teal,
                              detail: nil, url: url)
             }
-        } header: {
-            Text("链接与反馈")
-        }
-
-        Section {
             NavigationLink(value: licensesRoute) {
                 AboutRowLabel(title: "开源许可与致谢", systemImage: "doc.text", tint: Theme.accent)
             }
@@ -105,8 +83,6 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-        } header: {
-            Text("许可与声明")
         } footer: {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                 Text("猫乐 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
@@ -330,67 +306,6 @@ private struct AboutHeader: View {
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// Two-column highlight cards. Copy stays with features the app actually
-/// ships (see AGENTS.md); nothing here is a data source.
-private struct AboutFeatureGrid: View {
-    private struct Feature: Identifiable {
-        let title: LocalizedStringKey
-        let detail: LocalizedStringKey
-        let systemImage: String
-        let tint: Color
-        var id: String { systemImage }
-    }
-
-    private let features: [Feature] = [
-        Feature(title: "官方动态封面", detail: "Apple · 网易云 · QQ 官方动态",
-                systemImage: "photo.stack", tint: Theme.accent),
-        Feature(title: "锁屏封面歌词", detail: "锁屏动态封面与歌词列浮层",
-                systemImage: "lock.fill", tint: .indigo),
-        Feature(title: "五平台聚合", detail: "网易云 · QQ · 酷狗 · 汽水 · 波点",
-                systemImage: "square.stack.3d.up.fill", tint: .teal),
-        Feature(title: "逐字歌词与翻译", detail: "逐字高亮，译文跟随原文",
-                systemImage: "text.bubble.fill", tint: .purple),
-        Feature(title: "官方 MV 播放", detail: "播放页完整播放官方 MV",
-                systemImage: "play.rectangle.fill", tint: .orange),
-        Feature(title: "流光背景", detail: "封面取色的沉浸播放氛围",
-                systemImage: "sparkles", tint: .pink),
-    ]
-
-    var body: some View {
-        Grid(horizontalSpacing: Theme.Spacing.control, verticalSpacing: Theme.Spacing.control) {
-            ForEach(Array(stride(from: 0, to: features.count, by: 2)), id: \.self) { index in
-                GridRow {
-                    featureCard(features[index])
-                    if index + 1 < features.count {
-                        featureCard(features[index + 1])
-                    } else {
-                        Color.clear
-                    }
-                }
-            }
-        }
-        // Room inside the row so the card shadows are not clipped.
-        .padding(.vertical, 6)
-    }
-
-    private func featureCard(_ feature: Feature) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            AboutIconBadge(systemImage: feature.systemImage, tint: feature.tint, size: 36)
-            Text(feature.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-            Text(feature.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(14)
-        .aboutGlassCard()
-        .accessibilityElement(children: .combine)
     }
 }
 

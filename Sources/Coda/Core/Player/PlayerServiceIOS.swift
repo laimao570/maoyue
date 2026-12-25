@@ -178,6 +178,7 @@ final class PlayerService: ObservableObject {
         lyricsTimingSteps = LyricsTimingStore.reset(
             trackID: track.id, source: resolvedLyricsSource)
         scheduleLyricsResync()
+        WidgetPublisher.publish(player: self, forceCritical: true)
     }
 
     /// The lyric source is known: apply its default offset plus
@@ -185,7 +186,10 @@ final class PlayerService: ObservableObject {
     func applyLyricsTiming(for source: LyricsSource) {
         guard let track = currentTrack else { return }
         let steps = LyricsTimingStore.steps(trackID: track.id, source: source)
-        if steps != lyricsTimingSteps { lyricsTimingSteps = steps }
+        if steps != lyricsTimingSteps {
+            lyricsTimingSteps = steps
+            WidgetPublisher.publish(player: self, forceCritical: true)
+        }
     }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
@@ -203,6 +207,9 @@ final class PlayerService: ObservableObject {
     private var qishuiPrefetch: (trackID: String, quality: AudioQuality, task: Task<Void, Never>)?
     @Published private(set) var isPlaying = false {
         didSet {
+            // Same-value assignments (engine state callbacks repeat
+            // them) must not force a budgeted widget reload each time.
+            guard oldValue != isPlaying else { return }
             updateLyricsCursor(at: livePlaybackTime)
             samplePlaybackReporting()
             // Pause/resume rebuilds the widget timeline immediately:
@@ -213,6 +220,7 @@ final class PlayerService: ObservableObject {
     }
     @Published private(set) var isBuffering = false {
         didSet {
+            guard oldValue != isBuffering else { return }
             updateLyricsCursor(at: livePlaybackTime)
             samplePlaybackReporting()
             if !isBuffering, isPlaying {
@@ -311,8 +319,13 @@ final class PlayerService: ObservableObject {
             updateLyricsCursor(at: livePlaybackTime)
             // Lyrics usually land after the track-change publish;
             // without this the widget / black card / island keep the
-            // lyric-less snapshot and show no lyric at all.
-            WidgetPublisher.publish(player: self)
+            // lyric-less snapshot and show no lyric at all. Arrival
+            // is critical (not coalesced 2s) so the widget lyric
+            // starts with the song; clearing needs no publish, the
+            // track-change snapshot already has no lyric.
+            if lyrics != nil {
+                WidgetPublisher.publish(player: self, forceCritical: true)
+            }
         }
     }
     private var lyricsSettingsObservation: AnyCancellable?

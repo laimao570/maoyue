@@ -82,12 +82,19 @@ nonisolated enum AutoMixEnvelopeAnalyzer {
         range: ClosedRange<TimeInterval>,
         framesPerSecond: Double = 50
     ) -> TimeInterval? {
+        // Non-finite range/region (bogus duration metadata)
+        // traps in Int(...); clamp frame math to the series.
+        guard regionStart.isFinite, range.lowerBound.isFinite,
+              range.upperBound.isFinite, framesPerSecond.isFinite,
+              framesPerSecond > 0 else { return nil }
         let window = Int(framesPerSecond)
-        let firstFrame = max(Int((range.lowerBound - regionStart) * framesPerSecond), 0)
-        let lastFrame = min(
-            Int((range.upperBound - regionStart) * framesPerSecond),
-            energy.count - window
-        )
+        func frame(at time: TimeInterval) -> Int {
+            let raw = (time - regionStart) * framesPerSecond
+            return Int(min(max(raw, 0), Double(energy.count)))
+        }
+        let firstFrame = frame(at: range.lowerBound)
+        let lastFrame = min(frame(at: range.upperBound),
+                            energy.count - window)
         guard lastFrame >= firstFrame, window > 0 else { return nil }
         var bestFrame = firstFrame
         var bestMean = Float.greatestFiniteMagnitude
@@ -116,7 +123,10 @@ nonisolated enum AutoMixEnvelopeAnalyzer {
         threshold: Float = 0.15,
         framesPerSecond: Double = 50
     ) -> TimeInterval? {
-        let frames = min(energy.count, Int(limit * framesPerSecond))
+        guard limit.isFinite, framesPerSecond.isFinite,
+              framesPerSecond > 0 else { return nil }
+        let frames = min(energy.count,
+                         max(Int(min(limit * framesPerSecond, Double(energy.count))), 0))
         guard frames > 0 else { return nil }
         for frame in 0..<frames where energy[frame] >= threshold {
             return regionStart + Double(frame) / framesPerSecond

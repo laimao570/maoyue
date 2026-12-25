@@ -47,7 +47,15 @@ final class LyricsCursor: ObservableObject {
         if changed {
             self.lyrics = lyrics
             lines = lyrics?.synchronizedLines ?? []
-            indicesByID = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($0.element.id, $0.offset) })
+            // uniquingKeysWith: a line id is time+text-derived
+            // on some paths, so duplicate lines (same timestamp
+            // and text — duet/background repeats) can collide;
+            // uniqueKeysWithValues would crash playback on
+            // such a lyric file. First occurrence wins, which
+            // matches the timeline's highlighted-line lookup.
+            indicesByID = Dictionary(
+                lines.enumerated().map { ($0.element.id, $0.offset) },
+                uniquingKeysWith: { first, _ in first })
         }
         // The engine reports whole render blocks, so samples jitter around the
         // true position. Snapping to each one stutters the wipe and can bounce
