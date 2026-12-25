@@ -26,7 +26,10 @@ enum UnblockResolver {
         let failureReason: Error?
     }
 
-    static let sourceTimeout: TimeInterval = 12
+    /// Platform lookups are search + one URL call; nine seconds is
+    /// already generous, and a source that has not answered by then
+    /// should free its place instead of holding the race open.
+    static let sourceTimeout: TimeInterval = 9
     /// Imported scripts sweep every enabled script × declared
     /// platform; the sweep needs longer than a single platform lookup.
     static let customTimeout: TimeInterval = 42
@@ -73,7 +76,11 @@ enum UnblockResolver {
             let stream = UnblockStream(url: url,
                                        quality: cached.quality.flatMap(AudioQuality.init(rawValue:)),
                                        bitrate: cached.bitrate, title: cached.title)
-            switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
+            // Short probe budget: this check runs serially before
+            // the race launches, so a slow cached address must hand
+            // over to the race quickly (as an unverified fallback)
+            // instead of delaying every other source behind it.
+            switch await StreamProbe.validate(stream, durationMS: query.durationMS, timeout: 1.2) {
             case .accepted(let verified) where verified.meetsTarget(quality):
                 await UnblockRaceMemory.shared.recordWin(query: query, sourceID: cachedID, stream: verified)
                 return Resolution(source: ResolvedAudioSource(id: cachedID, stream: verified),
@@ -162,8 +169,26 @@ enum UnblockResolver {
             else if await source.isSignedIn() { signedIn.append(source) }
             else { anonymous.append(source) }
         }
+        // Inside each group the learned record decides: sources
+        // that usually succeed, and succeed fast, start first.
+        // Ordering only — nobody is dropped from the race.
+        let stats = await UnblockRaceMemory.shared.stats(
+            for: sources.map { UnblockRaceMemory.sourceKey($0.id) })
+        func ranked(_ group: [any UnblockSource]) -> [any UnblockSource] {
+            func score(_ source: any UnblockSource) -> Double {
+                guard let entry = stats[UnblockRaceMemory.sourceKey(source.id)] else { return 0.5 }
+                let latency = entry.averageLatencyMS.map { 1 / (1 + $0 / 3000) } ?? 0.5
+                return 0.7 * entry.successRate + 0.3 * latency
+            }
+            return group.enumerated()
+                .sorted { lhs, rhs in
+                    let left = score(lhs.element), right = score(rhs.element)
+                    return left == right ? lhs.offset < rhs.offset : left > right
+                }
+                .map(\.element)
+        }
         let custom = sources.filter { $0.id.isImported }
-        let cross = signedIn + anonymous + qishui
+        let cross = ranked(signedIn) + ranked(anonymous) + qishui
         var ordered = SettingsManager.currentSourceChainOrder.customBeforeCross
             ? custom + cross
             : cross + custom
@@ -213,8 +238,8 @@ enum UnblockResolver {
                 // spend quota; Qishui waits longer because it
                 // downloads the whole file. Nobody is dropped: every
                 // source still launches if nobody has won by then.
-                var delay = min(Double(index) * 0.4, 1.6)
-                if source.id == .qishui, sources.count > 1 { delay = max(delay, 4) }
+                var delay = min(Double(index) * 0.15, 0.45)
+                if source.id == .qishui, sources.count > 1 { delay = max(delay, 2) }
                 group.addTask {
                     if delay > 0 {
                         try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -296,7 +321,7 @@ enum UnblockResolver {
                             // grace — they were racing in parallel
                             // the whole time.
                             let window = stream.catchUpExhausted
-                                ? min(0.8, quality.unblockCatchUpWindow)
+                                ? min(0.35, quality.unblockCatchUpWindow)
                                 : quality.unblockCatchUpWindow
                             group.addTask {
                                 try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
@@ -345,6 +370,10 @@ enum UnblockResolver {
             }
             switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
             case .accepted(let verified):
+                // A probe cut short by cancellation reports an
+                // unverified fallback; that is not a success to
+                // learn from, and the race has already moved on.
+                guard !Task.isCancelled else { return AttemptOutcome() }
                 await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: true,
                                            latencyMS: Date().timeIntervalSince(started) * 1000)
                 return AttemptOutcome(stream: verified)
@@ -575,7 +604,7 @@ enum UnblockResolver {
         func armCatchUp(exhausted: Bool = false) {
             guard !catchUpArmed else { return }
             catchUpArmed = true
-            let window = exhausted ? min(0.8, quality.unblockCatchUpWindow)
+            let window = exhausted ? min(0.35, quality.unblockCatchUpWindow)
                 : quality.unblockCatchUpWindow
             tasks.append(Task {
                 try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
@@ -631,7 +660,7 @@ enum UnblockResolver {
 
         if officialFirst { launchOfficial() } else { launchUnblock() }
         tasks.append(Task {
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             continuation.yield(.launchOtherSide)
         })
         let deadline = purpose == .playback ? 50.0 : 18.0
@@ -737,7 +766,7 @@ enum UnblockResolver {
 /// an unverified fallback instead of discarding a possibly-good
 /// address outright.
 enum StreamProbe {
-    enum Result {
+    enum Result: Sendable {
         case accepted(UnblockStream)
         case rejected
     }
@@ -753,18 +782,36 @@ enum StreamProbe {
         return URLSession(configuration: configuration)
     }()
 
-    static func validate(_ stream: UnblockStream, durationMS: Int) async -> Result {
+    /// Tiered probe budget: the probe only needs headers and the
+    /// first bytes, so a candidate that cannot show them within
+    /// the budget is kept as an unverified fallback rather than
+    /// holding its race slot (or, for a cached address, the whole
+    /// race) hostage. Callers pass a shorter budget when the probe
+    /// sits serially in front of other work.
+    static func validate(_ stream: UnblockStream, durationMS: Int,
+                         timeout: TimeInterval = 2.5) async -> Result {
         if stream.probed { return .accepted(stream) }
-        let url = stream.url
-        if url.isFileURL {
+        if stream.url.isFileURL {
             var accepted = stream
             accepted.probed = true
             return .accepted(accepted)
         }
+        do {
+            return try await UnblockResolver.withTimeout(timeout) {
+                await probe(stream, durationMS: durationMS, timeout: timeout)
+            } ?? .accepted(unverified(stream))
+        } catch {
+            return .accepted(unverified(stream))
+        }
+    }
+
+    private static func probe(_ stream: UnblockStream, durationMS: Int,
+                              timeout: TimeInterval) async -> Result {
+        let url = stream.url
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
             return .rejected
         }
-        var request = URLRequest(url: url, timeoutInterval: 4)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         let bytes: URLSession.AsyncBytes
@@ -938,9 +985,11 @@ actor UnblockRaceMemory {
     private static let statsKey = "unblock.raceMemory.stats.v1"
     private static let cacheKey = "unblock.raceMemory.cache.v1"
     private static let rememberedKey = "unblock.raceMemory.remembered.v1"
-    /// Signed stream URLs expire; six hours is already generous,
-    /// and every reuse is probe-verified anyway.
-    private static let cacheLifetime: TimeInterval = 6 * 60 * 60
+    /// Signed stream URLs expire, but every reuse is
+    /// probe-verified and a dead address is evicted on the spot,
+    /// so keeping the last good address for twelve hours only
+    /// trades a short probe for a whole re-run race.
+    private static let cacheLifetime: TimeInterval = 12 * 60 * 60
 
     init() {
         let defaults = UserDefaults.standard

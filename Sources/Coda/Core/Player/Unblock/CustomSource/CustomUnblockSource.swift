@@ -217,7 +217,7 @@ struct CustomUnblockSource: UnblockSource {
 
     private func sweep(pending initialPending: [Job], query: UnblockQuery,
                        quality: AudioQuality, purpose: UnblockPurpose) async throws -> UnblockStream? {
-        let maxConcurrent = purpose == .playback ? 8 : 6
+        let maxConcurrent = purpose == .playback ? 10 : 6
         let deadline: TimeInterval = purpose == .playback ? 40 : purpose == .prefetch ? 12 : 10
         // Playback jobs get the script call budget (20 s) plus
         // headroom for the song lookup and the address probe;
@@ -254,7 +254,18 @@ struct CustomUnblockSource: UnblockSource {
                 tasks.append(Task {
                     let outcome: JobOutcome
                     do {
-                        let timeout = job.platform == nil ? min(deadline, 35) : jobTimeout
+                        // Tiered first-response budget: the
+                        // top-ranked scripts keep the full call
+                        // budget, deeper scripts must answer sooner
+                        // or free their slot for the next one.
+                        // Nobody is dropped from launching — a
+                        // slow deep script is cut earlier, not
+                        // skipped (the 《一半一半》 lesson).
+                        let tieredTimeout: TimeInterval = purpose == .playback
+                            ? (job.scriptIndex < 8 ? jobTimeout
+                               : job.scriptIndex < 16 ? 18 : 14)
+                            : jobTimeout
+                        let timeout = job.platform == nil ? min(deadline, 25) : tieredTimeout
                         outcome = try await UnblockResolver.withTimeout(timeout) {
                             await Self.execute(job, query: query, quality: quality)
                         } ?? JobOutcome()
@@ -456,6 +467,7 @@ struct CustomUnblockSource: UnblockSource {
             let stream = UnblockStream(url: url, quality: claimed)
             switch await StreamProbe.validate(stream, durationMS: query.durationMS) {
             case .accepted(let verified):
+                guard !Task.isCancelled else { return JobOutcome(platform: platform) }
                 await recordSuccess(scriptID: job.scriptID, platform: platform,
                                     latencyMS: Date().timeIntervalSince(started) * 1000)
                 return JobOutcome(stream: verified, platform: platform, ran: true)
@@ -722,7 +734,7 @@ actor PlatformSongLookup {
             URLQueryItem(name: "issubtitle", value: "1"),
         ]
         guard let url = components?.url else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 8)
+        var request = URLRequest(url: url, timeoutInterval: 6)
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -814,7 +826,7 @@ actor PlatformSongLookup {
                          value: #"{"song":1,"album":0,"singer":0,"tagSong":0,"mvSong":0,"songlist":0,"bestShow":1}"#),
         ]
         guard let url = components?.url else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 8)
+        var request = URLRequest(url: url, timeoutInterval: 6)
         request.setValue("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
         request.setValue("https://music.migu.cn/", forHTTPHeaderField: "Referer")
         let (data, response) = try await URLSession.shared.data(for: request)

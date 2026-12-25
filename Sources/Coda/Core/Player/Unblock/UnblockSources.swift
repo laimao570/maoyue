@@ -135,12 +135,11 @@ struct NeteaseUnblockSource: UnblockSource {
         guard !address.isEmpty else { throw AudioSourceProviderError.missingStreamURL }
         let secureAddress = address.replacingOccurrences(of: "http://", with: "https://")
         guard let url = URL(string: secureAddress) else { throw AudioSourceProviderError.invalidURL }
-        var served = stream.resolvedAudioQuality
-        // NetEase sometimes labels CD-class FLAC as Hi-Res; the header decides.
-        if let reported = served, [.lossless, .hires].contains(reported) {
-            served = await client.playbackMediaTier(
-                url: secureAddress, bitrate: AudioQualityCheck.bitrateBPS(Double(stream.br))) ?? reported
-        }
+        // NetEase sometimes labels CD-class FLAC as Hi-Res; the
+        // resolver's Range probe measures the header and corrects
+        // the tier before this candidate may win, so probing here
+        // too would only add a serial round trip to first sound.
+        let served = stream.resolvedAudioQuality
         let title = served.map {
             AudioQualityOption.unifiedTitle(quality: $0, reportedBitrate: Double(stream.br),
                                             byteCount: Double(stream.size), durationSeconds: Double(stream.time) / 1000)
@@ -165,11 +164,12 @@ struct QQUnblockSource: UnblockSource {
         else { throw AudioSourceProviderError.missingStreamURL }
         guard !result.url.isEmpty else { throw AudioSourceProviderError.missingStreamURL }
         guard let url = URL(string: result.url.replacingOccurrences(of: "http://", with: "https://")) else { throw AudioSourceProviderError.invalidURL }
-        // QQ reports file sizes, not bitrates; estimate like its own quality menu.
-        let rates = (try? await api.averageBitrates(songmid: mid)) ?? [:]
-        let title = result.quality.map {
-            AudioQualityOption.unifiedTitle(quality: $0, bitrate: rates[result.br], estimated: true)
-        }
+        // No averageBitrates call here: it is a second serial API
+        // round trip spent only on a title estimate, and the
+        // resolver's probe measures the real bitrate and retitles
+        // the stream before it may win. The quality menu still
+        // shows the estimated titles.
+        let title = result.quality.map { AudioQualityOption.unifiedTitle(quality: $0) }
         return UnblockStream(url: url, quality: result.quality, title: title)
     }
 

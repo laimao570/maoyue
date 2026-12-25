@@ -205,6 +205,13 @@ final class PlayerService: ObservableObject {
     }
     @Published private var trackResolution: (generation: Int, task: Task<Void, Never>)?
     private var qishuiPrefetch: (trackID: String, quality: AudioQuality, task: Task<Void, Never>)?
+    /// Address warm-up for the next song when it will need the
+    /// third-party race (VIP-only here, or a third party won it
+    /// last time): the race runs minutes early at prefetch budget
+    /// and only its verified address is kept, so the cut itself
+    /// starts from the good-address cache instead of a cold sweep.
+    private var nextAddressWarm: (currentID: Int, nextID: Int, quality: AudioQuality,
+                                  task: Task<Void, Never>)?
     @Published private(set) var isPlaying = false {
         didSet {
             // Same-value assignments (engine state callbacks repeat
@@ -1734,7 +1741,11 @@ final class PlayerService: ObservableObject {
             }
             // Arm once, early enough to resolve + buffer the next song, but
             // late enough that the spare does not sit loaded for long.
-            guard remaining <= config.fixedDuration + 10, remaining > config.fixedDuration,
+            // Arm 20 s out, not 10: a VIP next song's prefetch race
+            // alone can spend most of its 16 s budget, and arming
+            // inside that window guaranteed a late preload and a
+            // hard cut back into a cold resolve.
+            guard remaining <= config.fixedDuration + 20, remaining > config.fixedDuration,
                   duration > config.fixedDuration + 5 else { return }
             guard !crossfadeArming else { return }
             // Resolve the next song here (was inside armCrossfade): the arm
@@ -3215,10 +3226,17 @@ final class PlayerService: ObservableObject {
     }
 
     private func updatePrefetch() {
-        guard isPlaying, !isBuffering, SettingsManager.shared.enableAudioCache,
+        guard isPlaying, !isBuffering,
               let current = currentTrack,
               QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        else { cancelQishuiPrefetch(); queuePrefetcher.update(nil); return }
+        else { cancelQishuiPrefetch(); cancelNextAddressWarm(); queuePrefetcher.update(nil); return }
+        // The address warm-up is not tied to the song cache: it
+        // only spends a prefetch-budget race on an unmetered
+        // network, so it runs even with the cache switched off.
+        scheduleNextAddressWarm(current: current)
+        guard SettingsManager.shared.enableAudioCache else {
+            cancelQishuiPrefetch(); queuePrefetcher.update(nil); return
+        }
         if current.platformSong?.source == .qishui {
             queuePrefetcher.update(nil)
             guard let next = nextCandidates().first?.track.platformSong?.qishui?.trackID else {
@@ -3247,6 +3265,60 @@ final class PlayerService: ObservableObject {
     private func cancelQishuiPrefetch() {
         qishuiPrefetch?.task.cancel()
         qishuiPrefetch = nil
+    }
+
+    private func cancelNextAddressWarm() {
+        nextAddressWarm?.task.cancel()
+        nextAddressWarm = nil
+    }
+
+    /// Warm the next song's third-party address while this one
+    /// plays. Only songs that will actually need the race qualify
+    /// — not playable on their own platform for this account, or
+    /// a third party won them last time — so ordinary next songs
+    /// never spend a script sweep. The race itself records the
+    /// verified address and winning source; nothing is downloaded.
+    private func scheduleNextAddressWarm(current: Track) {
+        guard let next = nextCandidates().first?.track, next.id != current.id,
+              !next.isLocalSourceTrack else { cancelNextAddressWarm(); return }
+        let quality = SettingsManager.shared.preferredPlaybackQuality
+        if let warm = nextAddressWarm, warm.currentID == current.id,
+           warm.nextID == next.id, warm.quality == quality { return }
+        cancelNextAddressWarm()
+        let currentID = current.id
+        nextAddressWarm = (currentID, next.id, quality, Task { @MainActor [weak self] in
+            // Let the current song's own first sound win the
+            // network before spending anything on the next one.
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let self, !Task.isCancelled, self.isPlaying, !self.isBuffering,
+                  self.currentTrack?.id == currentID,
+                  self.nextCandidates().first?.track.id == next.id,
+                  QueuePrefetcher.permits(
+                      network: self.networkState,
+                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled),
+                  !DownloadManager.shared.isDownloaded(trackID: next.id)
+            else { return }
+            if SettingsManager.shared.enableAudioCache,
+               (try? await AudioCache.shared.entry(
+                   for: next.id, requestedQuality: quality.rawValue)) != nil {
+                return // A cached file already covers the cut.
+            }
+            guard !Task.isCancelled, self.currentTrack?.id == currentID else { return }
+            let query = UnblockQuery(track: next)
+            let memory = UnblockRaceMemory.shared
+            // Already warm: a verified address is on file.
+            if await memory.cachedAddress(query: query, quality: quality) != nil { return }
+            let remembered = await memory.rememberedSource(query: query)
+            let rememberedThirdParty = remembered.map {
+                $0.sourceID != AudioSourceID(platform: query.origin)?.rawValue
+            } ?? false
+            let needsRace = next.playability(
+                privilege: nil, isLoggedIn: AccountStore.shared.isLoggedIn,
+                vipType: AccountStore.shared.vipType) != .playable
+            guard needsRace || rememberedThirdParty, !Task.isCancelled,
+                  self.currentTrack?.id == currentID else { return }
+            _ = await UnblockResolver.resolve(next, quality: quality, purpose: .prefetch)
+        })
     }
 
     /// A downloaded copy of the track. Online it must match the chosen quality
@@ -3575,6 +3647,7 @@ final class PlayerService: ObservableObject {
         trackResolution?.task.cancel()
         trackResolution = nil
         cancelQishuiPrefetch()
+        cancelNextAddressWarm()
         scrobbled = true
         pause()
         clearEngine()
