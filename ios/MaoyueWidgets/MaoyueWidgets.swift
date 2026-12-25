@@ -42,9 +42,44 @@ struct MaoyueWidgetProvider: TimelineProvider {
                     artworkData: base.artworkData, posterStyle: base.posterStyle))
             }
         }
-        let refresh = entries.last.map { $0.date.addingTimeInterval(60) }
-            ?? now.addingTimeInterval(15 * 60)
-        completion(Timeline(entries: entries, policy: .after(refresh)))
+        // Pre-scheduled next track: natural advance flips with
+        // zero budgeted reloads, and `.atEnd` re-reads the fresh
+        // snapshot at the seam even if the app's track-change
+        // reload was dropped by the system budget.
+        if base.snapshot.isPlaying, !base.snapshot.isStale(at: now),
+           let end = base.snapshot.trackEndDate, end > now,
+           let nextTitle = base.snapshot.nextTitle {
+            entries.removeAll { $0.date >= end }
+            var next = base.snapshot
+            next.trackID = base.snapshot.nextTrackID
+            next.title = nextTitle
+            next.artist = base.snapshot.nextArtist
+            next.album = base.snapshot.nextAlbum
+            next.lyricLine = nil
+            next.nextLyricLine = nil
+            next.nextLyricDate = nil
+            next.progress = 0
+            next.duration = base.snapshot.nextDuration ?? 0
+            next.updatedAt = end
+            next.hasArtwork = false
+            next.upcomingLyrics = []
+            next.nextTrackID = nil; next.nextTitle = nil
+            next.nextArtist = nil; next.nextAlbum = nil
+            next.nextDuration = nil; next.trackEndDate = nil
+            entries.append(MaoyueWidgetEntry(
+                date: end, snapshot: next, artworkData: nil,
+                posterStyle: base.posterStyle))
+        }
+        let hasFuture = entries.contains { $0.date > now }
+        if base.snapshot.isPlaying, hasFuture {
+            completion(Timeline(entries: entries, policy: .atEnd))
+        } else if base.snapshot.isPlaying,
+                  let end = base.snapshot.trackEndDate, end > now {
+            completion(Timeline(entries: entries, policy: .after(end)))
+        } else {
+            completion(Timeline(entries: entries,
+                                policy: .after(now.addingTimeInterval(15 * 60))))
+        }
     }
 
     private func currentEntry(at date: Date) -> MaoyueWidgetEntry {
@@ -52,6 +87,31 @@ struct MaoyueWidgetProvider: TimelineProvider {
             return MaoyueWidgetEntry(date: date, snapshot: .placeholder, artworkData: nil)
         }
         var snapshot = read.snapshot
+        // A reload that arrives after the track ended (budget
+        // dropped the app's reload) still lands on the next song
+        // the snapshot pre-scheduled, not the finished one.
+        if snapshot.isPlaying, let end = snapshot.trackEndDate,
+           date >= end, date < end.addingTimeInterval(120),
+           let nextTitle = snapshot.nextTitle {
+            snapshot.trackID = snapshot.nextTrackID
+            snapshot.title = nextTitle
+            snapshot.artist = snapshot.nextArtist
+            snapshot.album = snapshot.nextAlbum
+            snapshot.lyricLine = nil
+            snapshot.nextLyricLine = nil
+            snapshot.nextLyricDate = nil
+            snapshot.progress = date.timeIntervalSince(end)
+            snapshot.duration = snapshot.nextDuration ?? 0
+            snapshot.updatedAt = date
+            snapshot.hasArtwork = false
+            snapshot.upcomingLyrics = []
+            snapshot.nextTrackID = nil; snapshot.nextTitle = nil
+            snapshot.nextArtist = nil; snapshot.nextAlbum = nil
+            snapshot.nextDuration = nil; snapshot.trackEndDate = nil
+            return MaoyueWidgetEntry(date: date, snapshot: snapshot,
+                                     artworkData: nil,
+                                     posterStyle: WidgetSharedStore.posterStyle)
+        }
         if snapshot.isStale(at: date) {
             snapshot.isPlaying = false
         }

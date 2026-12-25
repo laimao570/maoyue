@@ -46,6 +46,18 @@ struct WidgetNowPlayingSnapshot: Codable, Hashable {
     var updatedAt: Date
     var hasArtwork: Bool
     var upcomingLyrics: [WidgetUpcomingLyric]
+    /// Next track pre-scheduled at `trackEndDate` so a natural
+    /// advance needs no budgeted reload at all: the timeline
+    /// itself flips to the next song, and `.atEnd` then re-reads
+    /// the fresh snapshot even if the app's reload was dropped
+    /// by the system budget. Optional for decode compatibility
+    /// with snapshots written by older builds.
+    var nextTrackID: Int? = nil
+    var nextTitle: String? = nil
+    var nextArtist: String? = nil
+    var nextAlbum: String? = nil
+    var nextDuration: TimeInterval? = nil
+    var trackEndDate: Date? = nil
 
     static var placeholder: WidgetNowPlayingSnapshot {
         WidgetNowPlayingSnapshot(
@@ -127,7 +139,14 @@ enum WidgetSharedStore {
     /// directory must accept a probe file (a container URL can be returned
     /// for a group the process is not entitled to, but writes then fail).
     /// For reading, the snapshot file must exist there.
+    private static var cachedContainers: [Bool: URL] = [:]
+    private static let containerLock = NSLock()
+
     static func containerURL(forWriting: Bool) -> URL? {
+        containerLock.lock()
+        let cached = cachedContainers[forWriting]
+        containerLock.unlock()
+        if let cached { return cached }
         for groupID in candidateGroupIDs() {
             guard let url = FileManager.default
                 .containerURL(forSecurityApplicationGroupIdentifier: groupID)
@@ -139,10 +158,12 @@ enum WidgetSharedStore {
                         at: url, withIntermediateDirectories: true)
                     try Data().write(to: probe, options: .atomic)
                     try? FileManager.default.removeItem(at: probe)
+                    containerLock.lock(); cachedContainers[forWriting] = url; containerLock.unlock()
                     return url
                 } catch { continue }
             } else if FileManager.default.fileExists(
                 atPath: url.appendingPathComponent(snapshotFileName).path) {
+                containerLock.lock(); cachedContainers[forWriting] = url; containerLock.unlock()
                 return url
             }
         }

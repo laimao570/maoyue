@@ -25,6 +25,32 @@ enum WidgetPublisher {
     /// the system then drops the one reload that matters — the track
     /// change — leaving the widget stuck on the previous song.
     private static var pendingReloadTask: Task<Void, Never>?
+    /// A merged track-change reload is pending: publishes that land
+    /// inside the window (lyrics, artwork, buffering end, play
+    /// state) only write the snapshot; the one reload reads the
+    /// latest. Per song this costs ONE budgeted reload instead of
+    /// 4-5, which is what exhausted the WidgetKit budget and made
+    /// the system drop the track-change reload itself （真机：切歌
+    /// 小组件还停在上一首，必须点一下才刷新）.
+    private static var mergedReloadPending = false
+    private static var mergedWindowStart: Date?
+    private static var artworkPendingTrackID: Int?
+    /// Reloads actually requested today, for Settings diagnostics.
+    private(set) static var reloadCountToday: Int {
+        get {
+            let key = "widget.reloadCount." + Self.dayKey
+            return UserDefaults.standard.integer(forKey: key)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "widget.reloadCount." + Self.dayKey) }
+    }
+    private static var dayKey: String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+    static func requestReload() {
+        reloadCountToday += 1
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+    }
     /// Continuation publish scheduled before the 60 pre-scheduled
     /// lyric entries run out; without it a long song's widget froze
     /// on the 60th line until some unrelated publish happened.
@@ -65,7 +91,7 @@ enum WidgetPublisher {
             continuationTask?.cancel()
             continuationTask = nil
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
-                WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+                requestReload()
             }
             lastTrackID = nil
             return
@@ -147,16 +173,35 @@ enum WidgetPublisher {
         lastPublishedSignature = signature
         lastPublishAt = now
         lastPublishedProgress = (position, player.isPlaying, now)
+        let duration = player.duration > 0 ? player.duration : track.duration
+        let rawPosition = isTrackChange ? 0
+            : (positionOverride ?? player.livePlaybackTime)
+        let next = nextTrack(player: player, current: track)
+        let endDate: Date? = (player.isPlaying && !player.isBuffering
+            && duration > rawPosition && next != nil)
+            ? now.addingTimeInterval(duration - rawPosition) : nil
         let snapshot = WidgetNowPlayingSnapshot(
             trackID: track.id, title: track.name, artist: track.artistNames,
             album: track.album.name, lyricLine: currentLine, nextLyricLine: nextLine,
                     nextLyricDate: upcoming.first?.date,
             isPlaying: player.isPlaying, progress: position,
-            duration: player.duration > 0 ? player.duration : track.duration,
-            updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming
+            duration: duration,
+            updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming,
+            nextTrackID: next?.id, nextTitle: next?.name,
+            nextArtist: next?.artistNames, nextAlbum: next?.album.name,
+            nextDuration: next?.duration, trackEndDate: endDate
         )
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
-        reloadTimelines(critical: critical)
+        if trackChanged {
+            scheduleMergedReload()
+        } else if critical && (forceCritical || !mergedReloadPending || !player.isPlaying) {
+            // Pause / seek / user action: immediate. A play-state
+            // or buffering critical inside the merged window only
+            // writes; the pending reload picks it up.
+            reloadTimelines(critical: true)
+        } else {
+            reloadTimelines(critical: false)
+        }
         scheduleContinuation(upcoming: upcoming, totalLines: lines.count,
                              scheduledThrough: min(lines.count, (active ?? -1) + 1 + upcoming.count),
                              isPlaying: player.isPlaying && !player.isBuffering)
@@ -179,7 +224,45 @@ enum WidgetPublisher {
         continuationTask = Task {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            publish(player: PlayerService.shared, forceCritical: true)
+            publish(player: PlayerService.shared)
+        }
+    }
+
+    private static func nextTrack(player: PlayerService, current: Track) -> Track? {
+        if player.repeatMode == .one, !player.isFMMode { return current }
+        if let next = player.upcomingTracks.first { return next }
+        if player.isFMMode { return player.fmUpcoming.first }
+        if player.repeatMode == .all { return player.activeQueue.first }
+        return nil
+    }
+
+    /// One reload for the whole track-change burst: wait 1.2s for
+    /// lyrics/artwork/buffering to land in the snapshot, extend
+    /// while they are still in flight up to 3.5s from the first
+    /// change in the burst (rapid skipping coalesces into the
+    /// same single reload, latest snapshot wins).
+    private static func scheduleMergedReload() {
+        if mergedReloadPending { return }
+        mergedReloadPending = true
+        mergedWindowStart = Date()
+        pendingReloadTask?.cancel()
+        pendingReloadTask = Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            while !Task.isCancelled,
+                  let start = mergedWindowStart,
+                  Date().timeIntervalSince(start) < 3.5 {
+                let player = PlayerService.shared
+                let lyricsInFlight = player.lyrics == nil && !player.lyricsLoadFailed
+                let artworkInFlight = artworkPendingTrackID != nil
+                    && artworkPendingTrackID == player.currentTrack?.id
+                if !lyricsInFlight && !artworkInFlight { break }
+                try? await Task.sleep(for: .seconds(0.4))
+            }
+            guard !Task.isCancelled else { return }
+            mergedReloadPending = false
+            mergedWindowStart = nil
+            pendingReloadTask = nil
+            requestReload()
         }
     }
 
@@ -187,16 +270,23 @@ enum WidgetPublisher {
         if critical {
             pendingReloadTask?.cancel()
             pendingReloadTask = nil
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+            mergedReloadPending = false
+            mergedWindowStart = nil
+            requestReload()
             return
         }
+        // Inside the merged track-change window the pending reload
+        // already covers this write; scheduling another would burn
+        // a second budgeted reload for the same song.
+        if mergedReloadPending { return }
         // Coalesce bursts (lyrics + artwork landing seconds apart)
         // into a single trailing reload.
         pendingReloadTask?.cancel()
         pendingReloadTask = Task {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+            pendingReloadTask = nil
+            requestReload()
         }
     }
 
@@ -218,7 +308,11 @@ enum WidgetPublisher {
 
     private static func fetchArtwork(for track: Track, snapshot: WidgetNowPlayingSnapshot) {
         artworkTask?.cancel()
-        guard let url = track.album.picUrl?.resizedImageURL(512) else { return }
+        artworkPendingTrackID = track.id
+        guard let url = track.album.picUrl?.resizedImageURL(512) else {
+            artworkPendingTrackID = nil
+            return
+        }
         artworkTask = Task {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   !Task.isCancelled, lastTrackID == track.id,
@@ -228,7 +322,11 @@ enum WidgetPublisher {
                   // re-encode a widget thumbnail.
                   let image = Self.thumbnail(data, maxSide: 512),
                   let jpeg = image.jpegData(compressionQuality: 0.85)
-            else { return }
+            else {
+                if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }
+                return
+            }
+            if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }
             // Store the artwork file only — writing the captured
             // snapshot back would rewind lyric/progress to seconds
             // ago if the widget reloaded in between. The fresh

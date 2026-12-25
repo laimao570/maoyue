@@ -157,7 +157,7 @@ struct SettingsView: View {
                                       subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。",
                                       isOn: $settings.allowMixWithOtherApps)
                     LabeledContent {
-                        Text(WidgetPublisher.isAvailable ? "可用" : "当前签名下不可用")
+                        Text(WidgetPublisher.isAvailable ? "可用 · 今日刷新 \(WidgetPublisher.reloadCountToday) 次" : "当前签名下不可用")
                             .foregroundStyle(.secondary)
                     } label: {
                         SettingsRowLabel(icon: "rectangle.on.rectangle", title: "桌面与锁屏小组件",

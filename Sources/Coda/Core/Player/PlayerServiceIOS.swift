@@ -188,7 +188,7 @@ final class PlayerService: ObservableObject {
         let steps = LyricsTimingStore.steps(trackID: track.id, source: source)
         if steps != lyricsTimingSteps {
             lyricsTimingSteps = steps
-            WidgetPublisher.publish(player: self, forceCritical: true)
+            WidgetPublisher.publish(player: self)
         }
     }
     private var playbackAccountID: Int?
@@ -219,10 +219,10 @@ final class PlayerService: ObservableObject {
             guard oldValue != isPlaying else { return }
             updateLyricsCursor(at: livePlaybackTime)
             samplePlaybackReporting()
-            // Pause/resume rebuilds the widget timeline immediately:
-            // paused snapshots carry no upcoming entries, resumed
-            // ones re-date every future line from now.
-            WidgetPublisher.publish(player: self, forceCritical: true)
+            // Pause rebuilds immediately; resume/start inside the
+            // merged track-change window rides the pending reload
+            // instead of burning a second budgeted one.
+            WidgetPublisher.publish(player: self)
         }
     }
     @Published private(set) var isBuffering = false {
@@ -231,7 +231,7 @@ final class PlayerService: ObservableObject {
             updateLyricsCursor(at: livePlaybackTime)
             samplePlaybackReporting()
             if !isBuffering, isPlaying {
-                WidgetPublisher.publish(player: self, forceCritical: true)
+                WidgetPublisher.publish(player: self)
             }
         }
     }
@@ -331,7 +331,10 @@ final class PlayerService: ObservableObject {
             // starts with the song; clearing needs no publish, the
             // track-change snapshot already has no lyric.
             if lyrics != nil {
-                WidgetPublisher.publish(player: self, forceCritical: true)
+                // Non-force: inside the merged track-change window
+                // this only writes the snapshot and the single
+                // pending reload picks the lyrics up.
+                WidgetPublisher.publish(player: self)
             }
         }
     }
