@@ -2036,8 +2036,9 @@ final class PlayerService: ObservableObject {
                                    preloadOnly: Bool = false) {
         crossfadeArming = true
         let token = UUID()
-        let task = Task { @MainActor [weak self] in
-            await self?.armCrossfade(generation: generation, currentID: currentID,
+        let task: Task<Void, Never> = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.armCrossfade(generation: generation, currentID: currentID,
                                      isManual: isManual, step: step, nextTrack: nextTrack,
                                      plan: plan, preloadOnly: preloadOnly, armToken: token)
         }
