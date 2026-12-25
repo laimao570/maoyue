@@ -581,25 +581,77 @@ extension String {
         guard size > 0, var components = URLComponents(string: self) else { return nil }
         if components.scheme == "http" { components.scheme = "https" }
         let host = components.host?.lowercased() ?? ""
+        // Each platform CDN has its own size token; asking for the wrong
+        // one (or NetEase's `param=` on a foreign CDN) silently returns
+        // the small default thumbnail, which the poster surfaces then
+        // upscale — the "封面海报都糊" complaint. Request each CDN's
+        // largest supported tier that covers the surface, and bound the
+        // local decode with the fragment ImageCache already honours.
+        func tier(_ tiers: [Int]) -> Int { tiers.first { $0 >= size } ?? tiers.last ?? size }
         if host == "kugou.com" || host.hasSuffix(".kugou.com") {
+            // Kugou serves fixed tiers (…/stdmusic/480/…); an arbitrary
+            // 1536 segment can 404 and leave the small preview in place.
+            let px = tier([120, 240, 400, 480, 800])
             var segments = components.path.components(separatedBy: "/")
             if segments.count > 3, ["stdmusic", "softhead", "custom"].contains(segments[1]), Int(segments[2]) != nil {
-                segments[2] = String(size)
+                segments[2] = String(px)
                 components.path = segments.joined(separator: "/")
             }
-            components.path = components.path.replacingOccurrences(of: "{size}", with: String(size))
-        } else if host == "y.gtimg.cn" || host.hasSuffix(".qpic.cn") {
-            // QQ CDN supports the original T00xM000 resource; bound the local
-            // decode rather than asking for unsupported arbitrary R sizes.
+            components.path = components.path.replacingOccurrences(of: "{size}", with: String(px))
+            components.fragment = "coda-image-pixels=\(size)"
+            return components.url
+        }
+        if host == "y.gtimg.cn" || host.hasSuffix(".qpic.cn") {
+            // QQ album/artist art: T002R300x300M000<mid>. Dropping the R
+            // token (the old code) returns QQ's small default, not the
+            // original. Ask for the largest supported tier instead.
+            let px = tier([90, 150, 300, 500, 800])
             components.path = components.path.replacingOccurrences(
-                of: #"(T00[12])R\d+x\d+(M000)"#, with: "$1$2", options: .regularExpression)
+                of: #"(T00[12])(?:R\d+x\d+)?(M000)"#, with: "$1R\(px)x\(px)$2",
+                options: .regularExpression)
+            components.fragment = "coda-image-pixels=\(size)"
+            return components.url
+        }
+        if host == "kuwo.cn" || host.hasSuffix(".kuwo.cn") {
+            // Bodian/Kuwo covers embed the tier in the path
+            // (…/star/albumcover/120/…); bump it to a poster tier.
+            let px = tier([120, 240, 300, 500, 800])
+            components.path = components.path.replacingOccurrences(
+                of: #"((?:albumcover|artistcover|star)/)\d+(/)"#, with: "$1\(px)$2",
+                options: .regularExpression)
+            components.fragment = "coda-image-pixels=\(size)"
+            return components.url
+        }
+        if host.hasSuffix(".mzstatic.com") {
+            // Apple artwork size token: …/300x300bb.jpg → requested size.
+            let px = min(size, 3000)
+            components.path = components.path.replacingOccurrences(
+                of: #"\d+x\d+(bb\.)"#, with: "\(px)x\(px)$1", options: .regularExpression)
+            components.fragment = "coda-image-pixels=\(size)"
+            return components.url
         }
         if Self.isByteDanceImageHost(host) {
-            // Keep the CDN path and query intact; ImageCache uses the
-            // local fragment to distinguish decoded sizes of the same
-            // response and to bound the decode. This was macOS-only,
-            // so on iOS these covers decoded at original size (the
-            // lock-screen artwork among them).
+            // Signed ByteDance URLs: keep path and query intact or the
+            // signature breaks. Unsigned template URLs (Qishui's own
+            // resize:960:960 construction) can ask for a bigger tier.
+            let signed = components.percentEncodedQuery?.contains("x-signature") == true
+            if !signed {
+                let px = min(size, 1200)
+                components.path = components.path.replacingOccurrences(
+                    of: #"resize:\d+:\d+"#, with: "resize:\(px):\(px)",
+                    options: .regularExpression)
+            }
+            // ImageCache uses the local fragment to distinguish decoded
+            // sizes of the same response and to bound the decode.
+            components.fragment = "coda-image-pixels=\(size)"
+            return components.url
+        }
+        let isNetEase = host == "music.126.net" || host.hasSuffix(".music.126.net")
+            || host == "126.net" || host.hasSuffix(".126.net")
+        if !isNetEase {
+            // Unknown CDN: appending NetEase's param= can 400 or be
+            // ignored while polluting the cache key. Fetch as-is and
+            // bound only the local decode.
             components.fragment = "coda-image-pixels=\(size)"
             return components.url
         }
@@ -630,8 +682,7 @@ extension String {
 extension URL {
     var localImagePixelLimit: Int? {
         let prefix = "coda-image-pixels="
-        guard String.isByteDanceImageHost(host?.lowercased() ?? ""),
-              let fragment, fragment.hasPrefix(prefix),
+        guard let fragment, fragment.hasPrefix(prefix),
               let limit = Int(fragment.dropFirst(prefix.count)), limit > 0 else { return nil }
         return limit
     }

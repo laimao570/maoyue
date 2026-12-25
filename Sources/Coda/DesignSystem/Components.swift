@@ -82,7 +82,10 @@ struct SectionHeader: View {
     @State private var isHovering = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
+        HStack(alignment: .center, spacing: Theme.Spacing.small) {
+            Capsule()
+                .fill(Theme.accentGradient)
+                .frame(width: 4, height: 22)
             if let action {
                 Button(action: action) {
                     HStack(spacing: Theme.Spacing.tight) {

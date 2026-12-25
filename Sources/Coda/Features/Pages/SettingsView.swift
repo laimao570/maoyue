@@ -431,9 +431,6 @@ struct SettingsQuickPanelView: View {
                     SettingsToggleRow(icon: "text.bubble", title: "锁屏与灵动岛文字歌词",
                                       subtitle: "系统卡歌手行逐句显示当前歌词，歌名行不变；关闭则恢复显示歌手。",
                                       isOn: $settings.lockScreenLyricArtistEnabled)
-                    SettingsToggleRow(icon: "photo.on.rectangle.angled", title: "锁屏封面歌词",
-                                      subtitle: "没有官方动态封面的歌，锁屏原封面虚化暗化加歌词列；官方动态优先。",
-                                      isOn: $settings.lyricCoverEnabled)
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
                                       subtitle: "混音开启时系统不会把灵动岛和锁屏卡给猫乐；想要岛归猫乐请关闭。",
                                       isOn: $settings.allowMixWithOtherApps)

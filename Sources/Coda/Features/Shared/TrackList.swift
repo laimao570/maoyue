@@ -284,9 +284,14 @@ struct TrackRow: View {
                 #endif
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         } else {
-            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
+            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(160), animated: false)
                 .frame(width: style == .likedMusic ? 48 : 42, height: style == .likedMusic ? 48 : 42)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
         }
     }
 

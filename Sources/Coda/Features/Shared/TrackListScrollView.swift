@@ -403,7 +403,7 @@ struct MusicLibraryHeaderLayout<Eyebrow: View, Metadata: View, Actions: View>: V
     }
 
     private var loadedArtworkImage: some View {
-        CachedAsyncImage(url: coverURL?.resizedImageURL(512), animated: false) {
+        CachedAsyncImage(url: coverURL?.resizedImageURL(1024), animated: false) {
             Theme.LikedMusic.cover
         }
         .frame(width: artworkSize, height: artworkSize)

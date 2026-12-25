@@ -126,7 +126,7 @@ struct CoverFlowView: View {
 
     private func cover(_ track: Track) -> some View {
         VStack(spacing: 0) {
-            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(512)) {
+            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(1024)) {
                 RoundedRectangle(cornerRadius: 10)
                     .fill(Color(red: 0.102, green: 0.431, blue: 0.878).opacity(0.18))
                     .overlay {
@@ -139,7 +139,7 @@ struct CoverFlowView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
             // Floor reflection, fading out.
-            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(512)) {
+            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(1024)) {
                 Color.clear
             }
             .aspectRatio(1, contentMode: .fit)

@@ -416,6 +416,10 @@ final class PlayerService: ObservableObject {
     /// runs, or every tick in the 10s arm window would preload the same
     /// song again (duplicate API calls, duplicate buffering).
     private var crossfadeArming = false
+    /// Pair (current, next) the early deck preload already attempted,
+    /// so frequent prefetch updates do not re-resolve the same next
+    /// song; a new pair (track/queue change) arms again.
+    private var nextPreloadAttempted: (current: Int, next: Int)?
 
     /// A manual skip is waiting on its crossfade arm: if the arm fails, the
     /// 20ms tick falls back to the hard cut the user asked for, so a tap on
@@ -1597,6 +1601,17 @@ final class PlayerService: ObservableObject {
             offlineHasCandidates: usesOfflineQueue && !nextCandidates().isEmpty,
             repeatMode: repeatMode, qishuiFeed: source.qishuiFeed,
             isLoadingQishuiFeed: isLoadingQishuiFeed)
+        // Manual skip reuses the preloaded next deck when it is ready
+        // for exactly this step: no cold resolve, no re-buffer. The
+        // outgoing scrobble settles here (completeCrossfade expects it
+        // already settled, as at natural end).
+        if userInitiated, let xf = crossfade,
+           xf.phase == .ready || xf.phase == .fading,
+           xf.generation == resolveGeneration, xf.step == step {
+            scrobbleIfNeeded(completed: false)
+            completeCrossfade(xf)
+            return
+        }
         switch step {
         case .offline:
             pendingAutoAdvance = !userInitiated
@@ -2023,7 +2038,8 @@ final class PlayerService: ObservableObject {
     /// nil and the normal advance takes over at the end of the song.
     private func armCrossfade(generation: Int, currentID: Int?, isManual: Bool,
                               step: PlaybackAdvancePlan.Next, nextTrack: Track,
-                              plan: AutoMixTransitionPlan? = nil) async {
+                              plan: AutoMixTransitionPlan? = nil,
+                              preloadOnly: Bool = false) async {
         defer {
             crossfadeArming = false
             // A failed arm must not leave a stale manual request behind:
@@ -2048,7 +2064,10 @@ final class PlayerService: ObservableObject {
               generation == resolveGeneration, isPlaying, !isFMMode,
               repeatMode != .one else { return }
         let config = SettingsManager.shared.autoMix.configuration
-        guard config.isEnabled else { return }
+        // preloadOnly arms the spare deck for a fast manual skip /
+        // gapless natural end even with AutoMix off; the fade tick
+        // still only runs when AutoMix is enabled.
+        guard config.isEnabled || preloadOnly else { return }
         guard nextTrack.id != currentID else { return }
         guard let asset = await resolveCrossfadeAsset(for: nextTrack) else { return }
         guard crossfade == nil, currentTrack?.id == currentID,
@@ -3234,6 +3253,7 @@ final class PlayerService: ObservableObject {
         // only spends a prefetch-budget race on an unmetered
         // network, so it runs even with the cache switched off.
         scheduleNextAddressWarm(current: current)
+        scheduleNextDeckPreload(current: current)
         guard SettingsManager.shared.enableAudioCache else {
             cancelQishuiPrefetch(); queuePrefetcher.update(nil); return
         }
@@ -3265,6 +3285,42 @@ final class PlayerService: ObservableObject {
     private func cancelQishuiPrefetch() {
         qishuiPrefetch?.task.cancel()
         qishuiPrefetch = nil
+    }
+
+    /// Preload the next song into the spare deck early (not just in
+    /// AutoMix's last-20-seconds window), so a manual skip swaps decks
+    /// instead of cold-resolving. Unmetered network only (the same
+    /// permit as address warm-up); one attempt per (current, next)
+    /// pair; a queue edit that changes "next" drops the stale deck.
+    private func scheduleNextDeckPreload(current: Track) {
+        guard !isFMMode, repeatMode != .one,
+              let target = manualCrossfadeTarget(direction: .next),
+              target.track.id != current.id else { return }
+        if let xf = crossfade, xf.track.id != target.track.id {
+            cancelCrossfade()
+        }
+        guard crossfade == nil, !crossfadeArming else { return }
+        let pair = (current: current.id, next: target.track.id)
+        guard nextPreloadAttempted?.current != pair.current
+                || nextPreloadAttempted?.next != pair.next else { return }
+        nextPreloadAttempted = pair
+        let generation = resolveGeneration
+        Task { @MainActor [weak self] in
+            // Let the current song's own first sound win the network.
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, self.isPlaying, !self.isBuffering,
+                  self.currentTrack?.id == pair.current,
+                  self.crossfade == nil, !self.crossfadeArming,
+                  QueuePrefetcher.permits(
+                      network: self.networkState,
+                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled),
+                  let target = self.manualCrossfadeTarget(direction: .next),
+                  target.track.id == pair.next else { return }
+            self.crossfadeArming = true
+            await self.armCrossfade(generation: generation, currentID: pair.current,
+                                    isManual: false, step: target.step,
+                                    nextTrack: target.track, preloadOnly: true)
+        }
     }
 
     private func cancelNextAddressWarm() {

@@ -53,8 +53,6 @@ struct PlayerAppearanceSettingsView: View {
                        isOn: $settings.motionCoverEnabled)
                 Toggle(String(localized: "播放页 · 官方 MV 完整播放"),
                        isOn: $settings.mvCoverEnabled)
-                Toggle(String(localized: "第二层 · 封面歌词"),
-                       isOn: $settings.lyricCoverEnabled)
                 Toggle(String(localized: "锁屏歌词氛围光晕"),
                        isOn: $settings.lyricAmbienceEnabled)
                 Toggle(String(localized: "合唱左右分列"),
@@ -72,7 +70,7 @@ struct PlayerAppearanceSettingsView: View {
             } header: {
                 Label("动态封面", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("锁屏就两层：官方动态，没有官方动态就原封面加歌词。官方迟到会替换已显示的封面歌词。MV 只在播放页。氛围光晕按歌曲情绪给封面歌词打底色：快歌暖色律动、慢歌冷色呼吸，判定不了用中性光。合唱分列让双人对唱左右分开、合唱居中，播放页与锁屏一致；判定不了的歌保持普通排版。")
+                Text("锁屏保留官方动态封面；没有官方动态时显示静态封面，当前歌词走系统卡歌手行。MV 只在播放页。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
             }
 
             #if os(iOS)
@@ -166,7 +164,7 @@ struct PlayerAppearanceSettingsView: View {
     }
 
     private var coverNotes: String {
-        String(localized: "锁屏优先级：第一官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就第二层封面歌词（原封面虚化暗化铺开，歌词列浮在封面上：当前句大字高亮逐字跟播放进度，前后句小字变暗，句切换整列平滑上滚；开启歌词翻译时每句译文小字跟在原文下方。长句自动缩放换行完整显示，锁屏按进度竖版分段渲染，系统节流时更新可能迟到；没歌词就只显示纯封面）。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不再挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸。")
+        String(localized: "锁屏优先级：官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就显示静态封面，当前歌词显示在系统卡歌手行。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸。")
     }
 
     private var backgroundFooter: String {

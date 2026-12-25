@@ -107,8 +107,10 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         itemIdentifier = identifier
         self.source = source
         wantsPlayback = autoplay
-        initialSeek = max(startAt, 0)
-        isSeeking = true
+        // No seek(0) round-trip for a from-the-top load: it suspended
+        // the entry and re-buffered before first sound on every song.
+        initialSeek = startAt > 0 ? startAt : nil
+        isSeeking = initialSeek != nil
         transition(to: .loading)
         let format = await AudioPlaybackFormat.load(from: source)
         guard itemID == id, !Task.isCancelled else { return false }

@@ -251,6 +251,10 @@ final class NowPlayingManager {
     /// is cancelled and the segments simply continue — the old
     /// design waited indefinitely behind the static cover.
     private static let lyricWholeTimeoutSeconds: TimeInterval = 60
+    /// 洋洋定版（2026-12-25）：锁屏封面歌词列停用，不再渲染省电；
+    /// 锁屏保留官方动态封面，没有官方动态时静态封面加歌手行歌词。
+    /// 渲染代码保留但永不启动，官方动态链路不受影响。
+    private var lockLyricCoverEnabled: Bool { false }
     private var lyricCoverTask: Task<Void, Never>?
     private var lyricSegmentToken: CoverWorkToken?
     private var lyricWholeTask: Task<Void, Never>?
@@ -587,7 +591,7 @@ final class NowPlayingManager {
                     // once per cover, and not at all once an
                     // animated layer is mounted (its preview
                     // is what the lock screen shows).
-                    let identity = "\(generation)|\(url.absoluteString)"
+                    let identity = "\(generation)|\(url.absoluteString)|\(Int(max(image.size.width, image.size.height)))"
                     guard identity != self.lastStaticArtworkIdentity
                     else { return }
                     self.lastStaticArtworkIdentity = identity
@@ -719,7 +723,7 @@ final class NowPlayingManager {
 
         // Both layers off: drop any animated artwork a previous
         // setting mounted, or its segment keeps looping forever.
-        if !settings.motionCoverEnabled, !settings.lyricCoverEnabled {
+        if !settings.motionCoverEnabled, !lockLyricCoverEnabled {
             Self.recordLockDiagnostic("官方动态与封面歌词开关均关闭，不挂锁屏层")
             clearAnimatedArtwork()
             return
@@ -748,7 +752,7 @@ final class NowPlayingManager {
         // layer untouched. The lyric layer polls for lyrics, so
         // late-arriving lyrics still mount.
         var mountedLowerLayer = false
-        if settings.lyricCoverEnabled {
+        if lockLyricCoverEnabled {
             // Not gated on PlayerService's current id: during a
             // crossfade/preload handover it can lag this track,
             // and the old gate silently skipped the lyric layer
@@ -784,7 +788,7 @@ final class NowPlayingManager {
         // Lyric layer disabled and no official motion found: a
         // lyric segment mounted under the old setting must not
         // stay on the lock screen.
-        if !settings.lyricCoverEnabled {
+        if !lockLyricCoverEnabled {
             clearAnimatedArtwork()
             return
         }
@@ -792,7 +796,7 @@ final class NowPlayingManager {
         // renders, whole song upgrades behind it (the system
         // loops animated artwork on its own clock from frame
         // zero, so alignment is chosen at mount time by trimming).
-        if settings.lyricCoverEnabled {
+        if lockLyricCoverEnabled {
             startLyricCover(track: track, cover: cover,
                                generation: generation, token: token)
         }
@@ -918,7 +922,7 @@ final class NowPlayingManager {
                 try? await Task.sleep(for: .milliseconds(600))
                 guard !Task.isCancelled, let self,
                       self.lyricContext?.generation == context.generation,
-                      SettingsManager.shared.lyricCoverEnabled else { return }
+                      lockLyricCoverEnabled else { return }
                 let result = await self.mountLyricWhole(
                     whole, track: context.track, cover: context.cover,
                     generation: context.generation, token: context.token)
@@ -944,7 +948,7 @@ final class NowPlayingManager {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self,
                   self.lyricContext?.generation == context.generation,
-                  SettingsManager.shared.lyricCoverEnabled else { return }
+                  lockLyricCoverEnabled else { return }
             self.startLyricSegments(
                 track: context.track, cover: context.cover,
                 generation: context.generation, token: context.token)
@@ -961,7 +965,7 @@ final class NowPlayingManager {
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
                 && !token.isCancelled
-                && SettingsManager.shared.lyricCoverEnabled
+                && lockLyricCoverEnabled
                 && currentTrack?.id == track.id
         }
         var lyrics: [TimedLyricLine] = []
@@ -1085,7 +1089,7 @@ final class NowPlayingManager {
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
                 && !token.isCancelled
-                && SettingsManager.shared.lyricCoverEnabled
+                && lockLyricCoverEnabled
                 && currentTrack?.id == track.id
         }
         let renderToken = CoverWorkToken()
@@ -1166,7 +1170,7 @@ final class NowPlayingManager {
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
                 && !token.isCancelled
-                && SettingsManager.shared.lyricCoverEnabled
+                && lockLyricCoverEnabled
                 && currentTrack?.id == track.id
         }
         // Never mount a remainder beyond the system's
@@ -1255,7 +1259,7 @@ final class NowPlayingManager {
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
                 && !token.isCancelled
-                && SettingsManager.shared.lyricCoverEnabled
+                && lockLyricCoverEnabled
                 && currentTrack?.id == track.id
         }
         var segmentStart: TimeInterval?
@@ -1401,7 +1405,7 @@ final class NowPlayingManager {
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
                 && !token.isCancelled
-                && SettingsManager.shared.lyricCoverEnabled
+                && lockLyricCoverEnabled
                 && currentTrack?.id == track.id
         }
         func mountFile(_ file: URL, source: String,

@@ -622,7 +622,7 @@ private struct StandardHomeView: View {
     private func artistCard(_ artist: ArtistSummary) -> some View {
         NavigationLink(value: Destination.artist(artist.id)) {
             VStack(spacing: Theme.Spacing.small) {
-                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256), animated: false)
+                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(384), animated: false)
                     .frame(width: 128, height: 128)
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
@@ -666,13 +666,17 @@ struct CoverCardBody: View {
     @Environment(\.flexibleCardWidth) private var flexibleWidth
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+        VStack(alignment: .leading, spacing: 10) {
             artwork
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                        .strokeBorder(
+                            LinearGradient(colors: [.white.opacity(0.35), .primary.opacity(0.10)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
                 )
+                .shadow(color: .black.opacity(0.16), radius: 14, y: 7)
                 .overlay(alignment: .topTrailing) {
                     if playCount > 0 {
                         PlayCountBadge(count: playCount)

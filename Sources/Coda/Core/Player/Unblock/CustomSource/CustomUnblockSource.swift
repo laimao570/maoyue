@@ -267,7 +267,7 @@ struct CustomUnblockSource: UnblockSource {
                             : jobTimeout
                         let timeout = job.platform == nil ? min(deadline, 25) : tieredTimeout
                         outcome = try await UnblockResolver.withTimeout(timeout) {
-                            await Self.execute(job, query: query, quality: quality)
+                            await Self.execute(job, query: query, quality: quality, purpose: purpose)
                         } ?? JobOutcome()
                     } catch {
                         // Outer cancellation (a winner elsewhere, a
@@ -280,7 +280,8 @@ struct CustomUnblockSource: UnblockSource {
                         // failure briefly, keep sweeping the rest.
                         if let platform = job.platform {
                             await Self.recordFailure(scriptID: job.scriptID, platform: platform,
-                                                     query: query, quality: quality, kind: .noStream)
+                                                     query: query, quality: quality, kind: .noStream,
+                                                     purpose: purpose)
                         }
                         outcome = JobOutcome(platform: job.platform, failureKind: .noStream,
                                              errorMessage: error.localizedDescription, ran: true)
@@ -379,7 +380,8 @@ struct CustomUnblockSource: UnblockSource {
     // MARK: - One job: script × platform
 
     private static func execute(_ job: Job, query: UnblockQuery,
-                                quality: AudioQuality) async -> JobOutcome {
+                                quality: AudioQuality,
+                                purpose: UnblockPurpose) async -> JobOutcome {
         let memory = UnblockRaceMemory.shared
         guard let platform = job.platform else {
             // Placeholder: load the script, expand into platform jobs.
@@ -396,7 +398,7 @@ struct CustomUnblockSource: UnblockSource {
             } catch {
                 if Task.isCancelled { return JobOutcome() }
                 await recordFailure(scriptID: job.scriptID, platform: "",
-                                    query: query, quality: quality, kind: .noStream)
+                                    query: query, quality: quality, kind: .noStream, purpose: purpose)
                 return JobOutcome(failureKind: .noStream,
                                   errorMessage: error.localizedDescription,
                                   ran: true, scriptBroken: true)
@@ -417,7 +419,7 @@ struct CustomUnblockSource: UnblockSource {
             }
             guard let song = try await PlatformSongLookup.shared.song(platform: platform, query: query) else {
                 await recordFailure(scriptID: job.scriptID, platform: platform,
-                                    query: query, quality: quality, kind: .noSong)
+                                    query: query, quality: quality, kind: .noSong, purpose: purpose)
                 return JobOutcome(platform: platform, failureKind: .noSong, ran: true)
             }
             var info = song.info
@@ -475,7 +477,7 @@ struct CustomUnblockSource: UnblockSource {
                 // Trial fragment or fake address: refuse and let the
                 // sweep move on to the next script/platform.
                 await recordFailure(scriptID: job.scriptID, platform: platform,
-                                    query: query, quality: quality, kind: .noStream)
+                                    query: query, quality: quality, kind: .noStream, purpose: purpose)
                 return JobOutcome(platform: platform, failureKind: .noStream,
                                   errorMessage: AudioSourceProviderError.rejectedStream.localizedDescription,
                                   ran: true)
@@ -483,7 +485,7 @@ struct CustomUnblockSource: UnblockSource {
         } catch {
             if Task.isCancelled { return JobOutcome(platform: platform) }
             await recordFailure(scriptID: job.scriptID, platform: platform,
-                                query: query, quality: quality, kind: .noStream)
+                                query: query, quality: quality, kind: .noStream, purpose: purpose)
             return JobOutcome(platform: platform, failureKind: .noStream,
                               errorMessage: error.localizedDescription, ran: true)
         }
@@ -498,10 +500,15 @@ struct CustomUnblockSource: UnblockSource {
     }
 
     private static func recordFailure(scriptID: String, platform: String, query: UnblockQuery,
-                                      quality: AudioQuality, kind: UnblockFailureKind) async {
+                                      quality: AudioQuality, kind: UnblockFailureKind,
+                                      purpose: UnblockPurpose) async {
         let memory = UnblockRaceMemory.shared
-        await memory.rememberFailure(scriptID: scriptID, platform: platform,
-                                     query: query, quality: quality, kind: kind)
+        // Prefetch runs on a smaller budget; its failures must not
+        // poison the formal playback race for the next minute.
+        if purpose == .playback {
+            await memory.rememberFailure(scriptID: scriptID, platform: platform,
+                                         query: query, quality: quality, kind: kind)
+        }
         await memory.recordAttempt(key: UnblockRaceMemory.scriptKey(scriptID, platform: platform),
                                    success: false, latencyMS: nil)
         await memory.recordAttempt(key: UnblockRaceMemory.scriptKey(scriptID),

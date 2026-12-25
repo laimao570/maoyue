@@ -96,9 +96,21 @@ actor ImageCache {
             let fileURL = directory.appendingPathComponent(diskKey)
             let fetchedAt = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let exact, let fetchedAt, self.isFresh(fetchedAt) {
-                self.touch(fileURL)
-                await self.store(exact, url: url, fetchedAt: fetchedAt, generation: requestGeneration)
-                return exact
+                // A fresh-but-tiny cached file is a CDN thumbnail that
+                // answered a poster request (wrong size token, ignored
+                // param=): serving it for 30 days keeps the poster
+                // blurry. Revalidate at most hourly — if the CDN really
+                // has nothing bigger, the refetch rewrites the same file
+                // and the next check is an hour later, not every load.
+                let limit = Self.thumbnailLimit(for: url) ?? 0
+                let undersized = limit >= 512
+                    && Self.longestPixelDimension(exact) < min(limit, 1280) * 3 / 5
+                    && self.now().timeIntervalSince(fetchedAt) > 3_600
+                if !undersized {
+                    self.touch(fileURL)
+                    await self.store(exact, url: url, fetchedAt: fetchedAt, generation: requestGeneration)
+                    return exact
+                }
             }
             // Probe other sizes once per load; a failed network request can
             // reuse this decoded preview instead of repeating the disk probes.
@@ -319,6 +331,19 @@ actor ImageCache {
     }
 
     private nonisolated func cachedVariant(for url: URL) -> PlatformImage? {
+        // Fragment-bounded URLs (QQ/Kugou/Qishui/unknown CDNs) share one
+        // disk file across sizes; a resident decode at another size is
+        // still a valid preview while the exact size loads.
+        if url.localImagePixelLimit != nil,
+           var fragmentComponents = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            for size in [1536, 1024, 768, 640, 512, 384, 256, 160, 128, 96] {
+                fragmentComponents.fragment = "coda-image-pixels=\(size)"
+                guard let candidate = fragmentComponents.url, candidate != url else { continue }
+                if let entry = memory.object(forKey: candidate.absoluteString as NSString),
+                   let preview = Self.preview(entry.image, for: url) { return preview }
+            }
+            return nil
+        }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.queryItems?.contains(where: { $0.name == "param" }) == true else { return nil }
         let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
@@ -444,7 +469,19 @@ struct CachedAsyncImage<Placeholder: View>: View {
             if imageState.url != url || memoryHit != nil {
                 imageState = CachedImageState(url: url, image: memoryHit)
             }
-            guard memoryHit == nil else { return }
+            // A resident undersized decode (CDN thumbnail that answered
+            // a poster request) must not lock the surface blurry for
+            // the whole session: fall through to the cache load, which
+            // revalidates it (hourly at most).
+            if let memoryHit {
+                let limit = url.localImagePixelLimit
+                    ?? URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first(where: { $0.name == "param" })?.value
+                        .split(separator: "y").first.flatMap { Int($0) } ?? 0
+                let undersized = limit >= 512
+                    && max(memoryHit.size.width, memoryHit.size.height) < CGFloat(min(limit, 1280) * 3 / 5)
+                guard undersized else { return }
+            }
             let cached = await ImageCache.shared.image(for: url) { preview in
                 guard !Task.isCancelled else { return }
                 imageState.finish(preview, for: url)

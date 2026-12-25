@@ -96,7 +96,7 @@ struct RadarPlaylistTests {
         #expect(playlist.title == "怀旧雷达")
         #expect(playlist.subtitle == "从《A | B》开始重温经典")
         #expect(playlist.coverURL == cover)
-        #expect(playlist.coverURL?.resizedImageURL(384)?.absoluteString.contains("watermark") == true)
+        #expect(playlist.coverURL?.resizedImageURL(384)?.absoluteString == "https://p1.music.126.net/cover.jpg?param=384y384")
     }
 
     @Test func unnamedIntroDoesNotReplaceSourceName() {

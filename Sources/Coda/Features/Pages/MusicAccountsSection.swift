@@ -31,21 +31,28 @@ struct MusicAccountsSection: View {
             // exposed edge springs that card to the front and switches to
             // it; login/remove buttons only act on the front card so an
             // edge tap can never hit them by accident.
+            // Parallel stack (洋洋定版，不要扇形): cards stay parallel,
+            // each deeper card shifts right and slightly down so its edge
+            // peeks out, with perspective tilt, dimming and brand colour
+            // kept so every exposed edge reads clearly. No fan rotation.
             ZStack(alignment: .topLeading) {
                 ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
+                    let d = CGFloat(min(depth, 5))
                     stackCard(item, isTop: depth == 0)
-                        .offset(x: CGFloat(depth) * 22, y: CGFloat(depth) * 5)
-                        .scaleEffect(1 - CGFloat(depth) * 0.035, anchor: .topLeading)
-                        .rotationEffect(.degrees(Double(depth) * 1.2), anchor: .topLeading)
-                        .opacity(depth == 0 ? 1 : max(0.55, 1 - Double(depth) * 0.14))
-                        .shadow(color: .black.opacity(depth == 0 ? 0.18 : 0.08), radius: depth == 0 ? 10 : 4, y: 3)
+                        .offset(x: d * 30, y: d * 7)
+                        .scaleEffect(1 - d * 0.022, anchor: .topLeading)
+                        .rotation3DEffect(.degrees(Double(d) * -5), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
+                        .opacity(depth == 0 ? 1 : max(0.62, 1 - Double(d) * 0.09))
+                        .saturation(depth == 0 ? 1 : max(0.55, 1 - Double(d) * 0.11))
+                        .shadow(color: item.brandColor.opacity(depth == 0 ? 0.38 : 0.18),
+                                radius: depth == 0 ? 16 : 8, x: depth == 0 ? 0 : 3, y: depth == 0 ? 8 : 4)
                         .zIndex(Double(stackedItems.count - depth))
                 }
             }
-            .frame(width: 132 + CGFloat(max(0, stackedItems.count - 1)) * 22, height: 196, alignment: .topLeading)
+            .frame(width: 132 + CGFloat(min(max(0, stackedItems.count - 1), 5)) * 30, height: 214 + CGFloat(min(max(0, stackedItems.count - 1), 5)) * 7, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, 12)
-            .animation(reduceMotion ? nil : AppAnimation.spring, value: stackOrder)
+            .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.72), value: stackOrder)
             .listRowInsets(EdgeInsets())
             .accessibilityIdentifier("musicAccountCards")
             if stackedItems.count > 1 {
@@ -156,8 +163,7 @@ struct MusicAccountsSection: View {
         .padding(.bottom, 4)
         .padding(12)
         .frame(width: 132)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.quaternary.opacity(isCurrent ? 0.9 : 0.5)))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(isCurrent ? Theme.accent.opacity(0.6) : .clear, lineWidth: 1))
+        .background { AccountCardBackground(color: item.provider.brandColor, isCurrent: isCurrent) }
         .overlay(alignment: .topLeading) {
             AccountValidityBadge(status: manager.validity(for: item)).padding(12)
         }
@@ -171,7 +177,7 @@ struct MusicAccountsSection: View {
             .opacity(isTop ? 1 : 0)
             .accessibilityLabel("移除\(item.nickname)")
         }
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onTapGesture {
             bringToFront("account:\(item.id)")
             guard !isCurrent else { return }
@@ -203,6 +209,12 @@ struct MusicAccountsSection: View {
             case .guest(let provider): return "guest:\(provider.id)"
             }
         }
+        var brandColor: Color {
+            switch self {
+            case .account(let item): return item.provider.brandColor
+            case .guest(let provider): return provider.brandColor
+            }
+        }
     }
 
     /// Front-first stack: explicit tap order wins, new/removed cards fall
@@ -230,7 +242,7 @@ struct MusicAccountsSection: View {
         order.remove(at: index)
         order.insert(id, at: 0)
         if reduceMotion { stackOrder = order }
-        else { withAnimation(AppAnimation.spring) { stackOrder = order } }
+        else { withAnimation(.spring(response: 0.48, dampingFraction: 0.72)) { stackOrder = order } }
     }
 
     /// Platforms without a saved account, plus the one currently browsed signed out.
@@ -273,11 +285,8 @@ struct MusicAccountsSection: View {
         .padding(.bottom, 4)
         .padding(12)
         .frame(width: 132)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.quaternary.opacity(isCurrent ? 0.9 : 0.25)))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(isCurrent ? Theme.accent.opacity(0.6) : Color.secondary.opacity(0.2),
-                          style: StrokeStyle(lineWidth: 1, dash: isCurrent ? [] : [5, 4])))
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background { AccountCardBackground(color: provider.brandColor, isCurrent: isCurrent, dashed: !isCurrent) }
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onTapGesture {
             bringToFront("guest:\(provider.id)")
             guard !isCurrent else { return }
@@ -322,6 +331,46 @@ struct MusicAccountsSection: View {
         Task { await perform { try await manager.browseAsGuest(provider) } }
     }
     private func membershipTitle(_ item: MusicAccount) -> String { manager.membershipTitle(for: item) }
+}
+
+
+/// Platform brand colours for the parallel stack: each card carries its
+/// platform tint so the exposed edges read as a colour strip.
+extension MusicProvider {
+    var brandColor: Color {
+        switch self {
+        case .netease: return Color(red: 0.90, green: 0.05, blue: 0.16)
+        case .qq: return Color(red: 0.16, green: 0.76, blue: 0.47)
+        case .kugou: return Color(red: 0.14, green: 0.62, blue: 0.98)
+        case .qishui: return Color(red: 0.10, green: 0.78, blue: 0.82)
+        case .bodian: return Color(red: 0.55, green: 0.36, blue: 0.96)
+        }
+    }
+}
+
+/// Card face: brand-tinted gradient over a material base, a soft gloss
+/// sweeping from the top-leading corner, and a hairline rim that catches
+/// light on the exposed edge. Current card gets a stronger tint and rim.
+struct AccountCardBackground: View {
+    let color: Color
+    let isCurrent: Bool
+    var dashed = false
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        ZStack {
+            shape.fill(.ultraThinMaterial)
+            shape.fill(LinearGradient(
+                colors: [color.opacity(isCurrent ? 0.34 : 0.20), color.opacity(isCurrent ? 0.12 : 0.05)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+            shape.fill(LinearGradient(
+                colors: [.white.opacity(0.38), .white.opacity(0.06), .clear],
+                startPoint: .topLeading, endPoint: .center))
+            shape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.75), color.opacity(isCurrent ? 0.65 : 0.30)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                style: StrokeStyle(lineWidth: isCurrent ? 1.4 : 1, dash: dashed ? [5, 4] : []))
+        }
+    }
 }
 
 /// Whether the saved login still works on its platform: green valid, red expired,

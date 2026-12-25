@@ -38,13 +38,13 @@ enum Theme {
     )
 
     enum Radius {
-        static let badge: CGFloat = 4
-        static let small: CGFloat = 6
-        static let standard: CGFloat = 8
-        static let large: CGFloat = 12
+        static let badge: CGFloat = 6
+        static let small: CGFloat = 9
+        static let standard: CGFloat = 12
+        static let large: CGFloat = 16
         /// Playlist and album covers, matching the home radar cards.
         static let cover: CGFloat = 22
-        static let panel: CGFloat = 20
+        static let panel: CGFloat = 24
     }
 
     /// Shared spacing rhythm. Safe-area clearance and optical corrections live
@@ -69,7 +69,7 @@ enum Theme {
     enum Typography {
         #if os(iOS)
         static let pageTitle: Font = .largeTitle.bold()
-        static let sectionTitle: Font = .title2.weight(.semibold)
+        static let sectionTitle: Font = .title2.weight(.bold)
         static let detailTitle: Font = .title2.bold()
         static let cardTitle: Font = .headline
         static let body: Font = .body

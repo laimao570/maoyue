@@ -363,7 +363,7 @@ enum UnblockResolver {
             }
             guard !Task.isCancelled else { return AttemptOutcome() }
             guard let stream else {
-                await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noSong)
+                if purpose == .playback { await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noSong) }
                 await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: false,
                                            latencyMS: Date().timeIntervalSince(started) * 1000)
                 return AttemptOutcome()
@@ -380,7 +380,7 @@ enum UnblockResolver {
             case .rejected:
                 // Trial fragment or fake/dead address: refuse it and
                 // let the race move on to the next source.
-                await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noStream)
+                if purpose == .playback { await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noStream) }
                 await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: false,
                                            latencyMS: Date().timeIntervalSince(started) * 1000)
                 return AttemptOutcome(error: AudioSourceProviderError.rejectedStream)
@@ -388,7 +388,7 @@ enum UnblockResolver {
         } catch {
             if Task.isCancelled { return AttemptOutcome() }
             log.error("source=\(source.id.rawValue, privacy: .public) operation=resolve error=\(error.localizedDescription, privacy: .public)")
-            await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noStream)
+            if purpose == .playback { await memory.rememberFailure(sourceID: source.id, query: query, quality: quality, kind: .noStream) }
             await memory.recordAttempt(key: UnblockRaceMemory.sourceKey(source.id), success: false,
                                        latencyMS: Date().timeIntervalSince(started) * 1000)
             // Provider errors carry a user-readable reason; script and

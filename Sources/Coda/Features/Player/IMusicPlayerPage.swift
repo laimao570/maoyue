@@ -384,7 +384,7 @@ struct IMusicPlayerPage: View {
         let player = PlayerService.shared
         var seededImage: PlatformImage?
         if let picURL = player.currentTrack?.album.picUrl,
-           let url = picURL.resizedImageURL(768),
+           let url = picURL.resizedImageURL(1536),
            let image = ImageCache.shared.cachedImage(for: url) {
             seededImage = image
         }
@@ -517,7 +517,7 @@ struct IMusicPlayerPage: View {
                 urlString = match.album.picUrl
             }
         }
-        guard let urlString, let url = urlString.resizedImageURL(768) else {
+        guard let urlString, let url = urlString.resizedImageURL(1536) else {
             guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
             setArtwork(nil)
             return
@@ -1328,7 +1328,7 @@ struct IMusicPlayerPage: View {
         identifier: String = "nowPlayingArtworkImage",
         anchorsCollapse: Bool = false
     ) -> some View {
-        let cornerRadius = min(14, max(6, size * 0.045))
+        let cornerRadius = min(20, max(8, size * 0.06))
         let artwork = Color.clear
             .overlay {
                 if let artworkImage {
@@ -1941,11 +1941,27 @@ struct IMusicScrubber: View {
                     // chorus. Shown only when the lyric-repetition
                     // heuristic actually finds one.
                     if let chorus = chorusTime, player.duration > 0 {
-                        Circle()
-                            .fill(Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255))
-                            .overlay(Circle().stroke(.white, lineWidth: 1.5))
-                            .frame(width: 13, height: 13)
-                            .offset(x: width * chorus / player.duration - 6.5)
+                        // Vertical glowing line through the waveform
+                        // (洋洋定版，不要圆点): a soft blue halo, a
+                        // bright gradient core taller than the bars,
+                        // and a wide invisible hit area for the tap.
+                        let chorusBlue = Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255)
+                        ZStack {
+                            Capsule()
+                                .fill(chorusBlue.opacity(0.45))
+                                .frame(width: 11, height: 32)
+                                .blur(radius: 6)
+                            Capsule()
+                                .fill(LinearGradient(
+                                    colors: [.white, chorusBlue, chorusBlue.opacity(0.55)],
+                                    startPoint: .top, endPoint: .bottom))
+                                .frame(width: 3.5, height: 30)
+                                .shadow(color: chorusBlue.opacity(0.9), radius: 5)
+                                .shadow(color: .white.opacity(0.55), radius: 2)
+                        }
+                        .frame(width: 28, height: 36)
+                        .contentShape(Rectangle())
+                            .offset(x: width * chorus / player.duration - 14)
                             // High priority: the scrubber's own
                             // zero-distance drag would otherwise
                             // also fire and seek to the tap point,

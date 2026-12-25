@@ -19,11 +19,15 @@ struct CoverCard: View {
                 ZStack(alignment: .bottomLeading) {
                     CachedAsyncImage(url: coverURL)
                         .frame(width: size, height: size)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.cover, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous)
-                                .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                            RoundedRectangle(cornerRadius: Theme.Radius.cover, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(colors: [.white.opacity(0.35), .primary.opacity(0.10)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    lineWidth: 0.8)
                         )
+                        .shadow(color: .black.opacity(0.16), radius: 14, y: 7)
                     if playCount > 0 {
                         PlayCountBadge(count: playCount)
                             .padding(Theme.Spacing.small)

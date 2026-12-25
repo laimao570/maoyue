@@ -28,30 +28,47 @@ struct ImageThumbnailTests {
     private let cover = "https://example.test/large-cover.jpg"
 
     @Test func resizingReplacesAnExistingSizeAndPreservesOtherParameters() throws {
-        let url = try #require("http://example.test/cover.jpg?param=2048y2048&version=2".resizedImageURL(96))
+        let url = try #require("http://p1.music.126.net/cover.jpg?param=2048y2048&version=2".resizedImageURL(96))
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
         #expect(components.scheme == "https")
         #expect(components.queryItems?.filter { $0.name == "param" }.map(\.value) == ["96y96"])
         #expect(components.queryItems?.first { $0.name == "version" }?.value == "2")
+        // Unknown CDNs never get NetEase's param= appended.
+        let foreign = try #require("https://example.test/cover.jpg?version=2".resizedImageURL(96))
+        #expect(foreign.query == "version=2")
+        #expect(foreign.localImagePixelLimit == 96)
+        #expect(foreign.imageSourceURL.absoluteString == "https://example.test/cover.jpg?version=2")
     }
 
     @Test func kugouResizingUpdatesResourcePathInsteadOfOnlyAddingNeteaseParameter() throws {
+        // Largest supported tier, not an arbitrary segment that can 404.
         let url = try #require("https://imge.kugou.com/stdmusic/300/20230910/cover.jpg".resizedImageURL(1536))
-        #expect(url.path == "/stdmusic/1536/20230910/cover.jpg")
+        #expect(url.path == "/stdmusic/800/20230910/cover.jpg")
+        let row = try #require("https://imge.kugou.com/stdmusic/300/20230910/cover.jpg".resizedImageURL(128))
+        #expect(row.path == "/stdmusic/240/20230910/cover.jpg")
     }
 
     @Test func resizingPreservesNeteaseImageProcessingPipeline() throws {
         let pipeline = "imageView=1&thumbnail=800y800&enlarge=1%7CimageView=1&watermark&type=1&image=abc==&dx=0&dy=0%7CimageView=1&thumbnail=140y140&"
         let source = "http://p1.music.126.net/cover.jpg?\(pipeline)"
+        // The chain ends in thumbnail=140y140 and the CDN ignores an
+        // appended param=, so the whole chain is dropped and the
+        // original cover is requested at the surface size instead.
         let url = try #require(source.resizedImageURL(384))
-        #expect(url.absoluteString == "https://p1.music.126.net/cover.jpg?\(pipeline)&param=384y384")
-        #expect(url.absoluteString.resizedImageURL(96)?.absoluteString ==
-                "https://p1.music.126.net/cover.jpg?\(pipeline)&param=96y96")
+        #expect(url.absoluteString == "https://p1.music.126.net/cover.jpg?param=384y384")
     }
 
     @Test func qqCoverResizingFetchesOriginalResource() throws {
+        // Dropping the R token returns QQ's small default thumbnail;
+        // poster surfaces must ask for the largest tier explicitly.
         let url = try #require("https://y.gtimg.cn/music/photo_new/T002R300x300M000fixture.jpg".resizedImageURL(1536))
-        #expect(url.path == "/music/photo_new/T002M000fixture.jpg")
+        #expect(url.path == "/music/photo_new/T002R800x800M000fixture.jpg")
+        let row = try #require("https://y.gtimg.cn/music/photo_new/T002R300x300M000fixture.jpg".resizedImageURL(128))
+        #expect(row.path == "/music/photo_new/T002R150x150M000fixture.jpg")
+        let kuwo = try #require("https://img4.kuwo.cn/star/albumcover/120/cover.jpg".resizedImageURL(1024))
+        #expect(kuwo.path == "/star/albumcover/800/cover.jpg")
+        let apple = try #require("https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/ab/cd/300x300bb.jpg".resizedImageURL(1536))
+        #expect(apple.path.hasSuffix("/1536x1536bb.jpg"))
     }
 
     #if os(macOS)
@@ -180,7 +197,7 @@ struct ImageThumbnailTests {
 
     private func seed(_ data: Data, url: URL, root: URL) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let key = Insecure.MD5.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = Insecure.MD5.hash(data: Data(url.imageSourceURL.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
         try data.write(to: root.appendingPathComponent(key))
     }
 
