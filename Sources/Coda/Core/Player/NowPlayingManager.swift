@@ -563,19 +563,20 @@ final class NowPlayingManager {
             #if os(iOS)
             Self.recordLockDiagnostic("已切歌，等待封面图后挂锁屏层")
             #endif
-            // 512px square static art for the system card. Larger
-            // art (1024px) is what engaged the system's automatic
-            // fullscreen lock-screen presentation; keeping the
-            // static image small leaves expansion to a tap on the
-            // cover (final presentation is iOS's call).
-            var url = track.album.picUrl?.resizedImageURL(512)
+            // Fetch the cover large (1536px) for the framed
+            // lock-screen layer below; the static artwork
+            // published to the system card is still bounded to
+            // 512px, because larger static art is what engaged
+            // the system's automatic fullscreen presentation
+            // (which then upscales and crops the square cover).
+            var url = track.album.picUrl?.resizedImageURL(1536)
             if url == nil {
                 // No cover URL on the track: search one, like the player.
                 let query = [track.name, track.artistNames]
                     .filter { !$0.isEmpty }.joined(separator: " ")
                 if let result = try? await NeteaseAPI.search(query, type: .songs, limit: 6),
                    let match = result.songs?.first(where: { $0.name == track.name }) ?? result.songs?.first {
-                    url = match.album.picUrl?.resizedImageURL(512)
+                    url = match.album.picUrl?.resizedImageURL(1536)
                 }
             }
             var cover: PlatformImage?
@@ -738,6 +739,23 @@ final class NowPlayingManager {
                await mount(url, "official") { return }
             guard current() else { return }
         }
+        // Framed static cover, mounted at once on an official
+        // cache miss: the complete cover centred over a blurred,
+        // darkened fill of itself on the tall 3:4 key. Without
+        // it the lock screen shows the 512px static artwork
+        // upscaled to full width and cropped by the system
+        // (the blurry, cut-off cover), for the whole official
+        // lookup and for the whole song when no official motion
+        // exists. The official lookup below still runs and
+        // upgrades in place when it lands; when it finds
+        // nothing, this framed cover simply stays.
+        var framedMounted = false
+        if settings.motionCoverEnabled,
+           let framed = await Self.framedCoverVideo(cover: cover) {
+            guard current() else { return }
+            framedMounted = await mount(framed, "framed")
+            guard current() else { return }
+        }
         // Lyric layer first (1.1.7): with no cached official motion,
         // start the lyric cover immediately instead of after the
         // official lookups. Previously a song with no official
@@ -785,6 +803,15 @@ final class NowPlayingManager {
         }
 
         if mountedLowerLayer { return }
+        // No official motion: the framed complete cover is the
+        // lock screen (never the cropped, upscaled static art).
+        if framedMounted {
+            // Covers both "no official motion" and "official
+            // motion refused by the quality gate" (the gate
+            // already recorded its reason + measured bitrate).
+            Self.recordLockDiagnostic("锁屏显示完整封面加虚化背景（无可用官方动态）")
+            return
+        }
         // Lyric layer disabled and no official motion found: a
         // lyric segment mounted under the old setting must not
         // stay on the lock screen.
@@ -1608,6 +1635,31 @@ final class NowPlayingManager {
         }
         guard stillCurrent() else { return false }
         let ratio = probe.ratio
+        // Quality gate (user decision 2026-12-25): a low-quality
+        // SQUARE official dynamic is worse than no dynamic.
+        // NetEase serves some old albums a 720x720, ~300kbps
+        // AI-animated cover (faces/hair warp, cover text turns
+        // to mush); reframed to 720x960 and upscaled by the
+        // system to full width it only gets blurrier. Reject
+        // square official files that are low-bitrate or truly
+        // low-resolution and let the caller fall through to
+        // the framed complete cover. Tall official files
+        // (Apple) and sharp square files (high bitrate) pass;
+        // our own framed/lyric renders are never gated.
+        if source == "official" || source == "motion",
+           abs(ratio - 1) <= 0.06 {
+            let minSide = min(probe.width, probe.height)
+            let kbps = Int(probe.bitrate / 1000)
+            if probe.bitrate < 700_000 || minSide < 600 {
+                Self.noteMount("官方动态被质量门槛拒绝（方形低清 "
+                    + "\(probe.width)x\(probe.height) \(kbps)kbps），"
+                    + "改显示完整封面装裱层")
+                Self.recordLockDiagnostic(
+                    "官方动态方形低清（\(probe.width)x\(probe.height) "
+                    + "\(kbps)kbps）已拒绝，锁屏显示完整封面")
+                return false
+            }
+        }
 
         // One variant: convert if needed, validate, extract the
         // preview, stage the file, mount and publish. True
@@ -1720,6 +1772,9 @@ final class NowPlayingManager {
         let codec: String
         let frameRate: Double
         let bytes: Int64
+        /// Video-track bitrate (bits/s); falls back to the
+        /// whole-file rate when the track reports none.
+        let bitrate: Double
         var ratio: Double { height > 0 ? Double(width) / Double(height) : 0 }
         var description: String {
             "\(width)x\(height) \(codec) "
@@ -1762,9 +1817,13 @@ final class NowPlayingManager {
             codec = String(chars)
         }
         let frameRate = (try? await track.load(.nominalFrameRate)) ?? 0
+        let trackRate = Double((try? await track.load(.estimatedDataRate)) ?? 0)
+        let fileRate = duration.seconds > 0
+            ? Double(bytes) * 8 / duration.seconds : 0
         return AssetProbe(duration: duration.seconds, width: width,
                           height: height, codec: codec,
-                          frameRate: Double(frameRate), bytes: bytes)
+                          frameRate: Double(frameRate), bytes: bytes,
+                          bitrate: trackRate > 0 ? trackRate : fileRate)
     }
 
     private static func artworkID(key: String, source: String,
@@ -1926,6 +1985,223 @@ final class NowPlayingManager {
     private static func fileIdentity(_ url: URL) -> String {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return "\(url.path)|\(values?.fileSize ?? 0)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+    }
+
+    /// Framed static cover as a short still loop on the tall
+    /// key: the complete cover (never cropped, never stretched)
+    /// centred over a blurred, darkened fill of itself, at
+    /// 1080x1440 so the lock screen does not upscale it. This
+    /// is the no-official-motion lock layer, and the layer
+    /// shown while the official lookup is still running.
+    /// Cached by cover content; each cover renders once.
+    private static func framedCoverVideo(cover: UIImage) async -> URL? {
+        guard let jpeg = cover.jpegData(compressionQuality: 0.85)
+        else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            Self.renderFramedCoverVideo(jpeg: jpeg)
+        }.value
+    }
+
+    private nonisolated static func renderFramedCoverVideo(jpeg: Data) -> URL? {
+        var hash: UInt64 = 1469598103934665603
+        for byte in jpeg {
+            hash = (hash ^ UInt64(byte)) &* 1099511628211
+        }
+        let directory = FileManager.default
+            .urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("framed-cover-v1", isDirectory: true)
+        let output = directory.appendingPathComponent(
+            "framed-\(String(hash, radix: 16)).mp4")
+        if FileManager.default.fileExists(atPath: output.path) {
+            return output
+        }
+        guard let cover = UIImage(data: jpeg),
+              let framed = framedCoverImage(
+                cover: cover, size: CGSize(width: 1080, height: 1440)),
+              let cgImage = framed.cgImage else { return nil }
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(
+            ".\(output.lastPathComponent).tmp.mp4")
+        try? FileManager.default.removeItem(at: temporary)
+        guard encodeStillLoop(cgImage: cgImage, to: temporary) else {
+            try? FileManager.default.removeItem(at: temporary)
+            return nil
+        }
+        do {
+            try FileManager.default.moveItem(at: temporary, to: output)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            return output
+        }
+        // Keep the newest framed covers; older ones re-render
+        // on demand in about a second.
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let dated = files.sorted {
+                let a = (try? $0.resourceValues(
+                    forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                let b = (try? $1.resourceValues(
+                    forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                return a > b
+            }
+            for (index, file) in dated.enumerated()
+            where index >= 16 && file != output {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        return output
+    }
+
+    private nonisolated static func framedCoverImage(
+        cover: UIImage, size: CGSize) -> UIImage? {
+        guard let cgCover = cover.cgImage else { return nil }
+        let source = CIImage(cgImage: cgCover)
+        let extent = source.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let canvas = CGRect(origin: .zero, size: size)
+        let fillScale = max(size.width / extent.width,
+                            size.height / extent.height)
+        let background = source
+            .transformed(by: CGAffineTransform(
+                translationX: -extent.origin.x, y: -extent.origin.y))
+            .transformed(by: CGAffineTransform(
+                scaleX: fillScale, y: fillScale)
+                .concatenating(CGAffineTransform(
+                    translationX: (size.width - extent.width * fillScale) / 2,
+                    y: (size.height - extent.height * fillScale) / 2)))
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 48)
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputBrightnessKey: -0.18,
+                kCIInputSaturationKey: 1.15,
+            ])
+            .cropped(to: canvas)
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        guard let backgroundImage = context.createCGImage(
+            background, from: canvas) else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format)
+            .image { renderer in
+                UIImage(cgImage: backgroundImage).draw(in: canvas)
+                // Complete cover, aspect-fit inside an inset so
+                // the blurred fill frames it on every side.
+                let inset: CGFloat = 54
+                let available = CGSize(
+                    width: size.width - inset * 2,
+                    height: size.height - inset * 2)
+                let scale = min(available.width / cover.size.width,
+                                available.height / cover.size.height)
+                let foregroundSize = CGSize(
+                    width: cover.size.width * scale,
+                    height: cover.size.height * scale)
+                let rect = CGRect(
+                    x: (size.width - foregroundSize.width) / 2,
+                    y: (size.height - foregroundSize.height) / 2,
+                    width: foregroundSize.width,
+                    height: foregroundSize.height)
+                let path = UIBezierPath(
+                    roundedRect: rect, cornerRadius: 36)
+                renderer.cgContext.setShadow(
+                    offset: CGSize(width: 0, height: 24), blur: 48,
+                    color: UIColor.black.withAlphaComponent(0.45).cgColor)
+                UIColor.black.setFill()
+                path.fill()
+                renderer.cgContext.setShadow(
+                    offset: .zero, blur: 0, color: nil)
+                path.addClip()
+                cover.draw(in: rect)
+            }
+    }
+
+    /// Encodes one still frame as a 4-second H.264 loop (6 fps
+    /// of identical frames, inside the system's preferred
+    /// <30 s animated-artwork loop).
+    private nonisolated static func encodeStillLoop(
+        cgImage: CGImage, to url: URL) -> Bool {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0,
+              let writer = try? AVAssetWriter(
+                outputURL: url, fileType: .mp4) else { return false }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 1_200_000,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoExpectedSourceFrameRateKey: 6,
+                AVVideoMaxKeyFrameIntervalKey: 6,
+                AVVideoAllowFrameReorderingKey: false,
+            ],
+        ])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ])
+        guard writer.canAdd(input) else { return false }
+        writer.add(input)
+        var pixelBuffer: CVPixelBuffer?
+        let attributes: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        ]
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height,
+            kCVPixelFormatType_32BGRA,
+            attributes as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
+            let buffer = pixelBuffer else { return false }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(buffer),
+            width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                | CGBitmapInfo.byteOrder32Little.rawValue)
+        context?.draw(cgImage, in: CGRect(
+            x: 0, y: 0, width: width, height: height))
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        guard context != nil, writer.startWriting() else { return false }
+        writer.startSession(atSourceTime: .zero)
+        let frameCount = 24
+        let semaphore = DispatchSemaphore(value: 0)
+        var appendFailed = false
+        var index = 0
+        var finished = false
+        let queue = DispatchQueue(
+            label: "com.maoyue.framed-cover-render", qos: .userInitiated)
+        input.requestMediaDataWhenReady(on: queue) {
+            guard !finished else { return }
+            while input.isReadyForMoreMediaData && index < frameCount {
+                let presentation = CMTime(
+                    value: CMTimeValue(index), timescale: 6)
+                guard adaptor.append(
+                    buffer, withPresentationTime: presentation) else {
+                    appendFailed = true
+                    break
+                }
+                index += 1
+            }
+            if index >= frameCount || appendFailed {
+                finished = true
+                input.markAsFinished()
+                writer.finishWriting { semaphore.signal() }
+            }
+        }
+        semaphore.wait()
+        return !appendFailed && writer.status == .completed
     }
 
     /// The preview must match the video's first frame, or the

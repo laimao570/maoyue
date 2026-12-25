@@ -70,7 +70,7 @@ struct PlayerAppearanceSettingsView: View {
             } header: {
                 Label("动态封面", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("锁屏保留官方动态封面；没有官方动态时显示静态封面，当前歌词走系统卡歌手行。MV 只在播放页。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
+                Text("锁屏保留官方动态封面；方形低清官方动态（低码率或低分辨率）不用，改完整封面加虚化背景显示，不裁切不放大；没有官方动态时同样这样显示，当前歌词走系统卡歌手行。MV 只在播放页。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
             }
 
             #if os(iOS)
@@ -164,7 +164,7 @@ struct PlayerAppearanceSettingsView: View {
     }
 
     private var coverNotes: String {
-        String(localized: "锁屏优先级：官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就显示静态封面，当前歌词显示在系统卡歌手行。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸。")
+        String(localized: "锁屏优先级：官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就显示完整封面加虚化背景（不裁切不放大），官方查找期间也先这样显示，当前歌词显示在系统卡歌手行。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸；方形低清官方动态（码率低于约 700kbps 或边长低于 600px）直接不用，改显示完整封面。")
     }
 
     private var backgroundFooter: String {
