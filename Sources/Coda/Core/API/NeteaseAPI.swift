@@ -981,10 +981,32 @@ enum NeteaseAPI {
         let ticket = MusicProviderContext.shared.ticket
         let options = try await eapi(Response.self, "/v3/song/detail", ["c": c]).songs.first?.options ?? []
         var checked = options.filter { ![.lossless, .hires].contains($0.quality) }
-        for option in options where [.lossless, .hires].contains(option.quality) {
-            let data = try? await songURL(ids: [id], level: option.quality.rawValue).first { $0.id == id }
-            try Task.checkCancellation()
-            try MusicProviderContext.shared.check(ticket)
+        // Lossless and Hi-Res tiers probed in parallel, not one
+        // after the other: each probe is a full API round trip plus
+        // a media-header check, and serially they doubled the
+        // quality menu's wait.
+        let highTiers = options.filter { [.lossless, .hires].contains($0.quality) }
+        let probed: [(AudioQualityOption, SongURLData?)] = await withTaskGroup(
+            of: (Int, SongURLData?).self
+        ) { group in
+            for (index, option) in highTiers.enumerated() {
+                group.addTask {
+                    let data = try? await songURL(ids: [id], level: option.quality.rawValue)
+                        .first { $0.id == id }
+                    return (index, data)
+                }
+            }
+            var results = [(AudioQualityOption, SongURLData?)](
+                repeating: (highTiers.first ?? AudioQualityOption(quality: .lossless, title: ""), nil),
+                count: highTiers.count)
+            for await (index, data) in group {
+                results[index] = (highTiers[index], data)
+            }
+            return results
+        }
+        try Task.checkCancellation()
+        try MusicProviderContext.shared.check(ticket)
+        for (option, data) in probed {
             guard let data, data.url?.isEmpty == false, data.freeTrialInfo == nil,
                   data.code == nil || data.code == 200, let tier = data.resolvedAudioQuality else { continue }
             let bitrate = AudioQualityCheck.bitrateBPS(Double(data.br))
@@ -1005,10 +1027,68 @@ enum NeteaseAPI {
         return try await eapi(Response.self, "/v3/song/detail", ["c": c]).songs.first?.qualities ?? []
     }
 
-    /// The playback endpoint can already return the best available resource for
-    /// a higher request. Probe intermediate tiers only if they can improve it.
+    /// Single-flight registry for playback URL resolution: the
+    /// next song's deck preload and the formal cut resolve the same
+    /// official address, so the cut joins the preload's flight
+    /// instead of paying a second round of tier probes that also
+    /// competes with the first. Flights are shielded (detached) so
+    /// cancelling the preload does not kill the joined result.
+    private actor SongURLFlights {
+        private var flights: [String: Task<SongURLData?, Error>] = [:]
+
+        func flight(key: String,
+                    create: @escaping @Sendable () async throws -> SongURLData?)
+            -> Task<SongURLData?, Error> {
+            if let existing = flights[key] { return existing }
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                do {
+                    let result = try await create()
+                    await self?.finish(key: key)
+                    return result
+                } catch {
+                    await self?.finish(key: key)
+                    throw error
+                }
+            }
+            flights[key] = task
+            return task
+        }
+
+        private func finish(key: String) { flights[key] = nil }
+    }
+
+    private static let songURLFlights = SongURLFlights()
+
+    /// - Parameter floorRank: tiers at or below this rank are not
+    ///   probed at all. The always-highest ladder passes the tier
+    ///   of a local copy it already holds, so the network is only
+    ///   asked whether it can beat the copy in hand.
     static func preferredSongURL(id: Int, quality: AudioQuality, alwaysHighest: Bool,
+                                 floorRank: Int = -1,
                                  using client: NeteaseClient = .shared) async throws -> SongURLData? {
+        let context = MusicProviderContext.shared
+        let ticket = context.ticket
+        let key = [context.current.rawValue, String(id), quality.rawValue,
+                   alwaysHighest ? "highest" : "preferred", String(floorRank),
+                   client.authenticationFingerprint ?? "anon"].joined(separator: "|")
+        let flight = await songURLFlights.flight(key: key) {
+            try await preferredSongURLCore(id: id, quality: quality,
+                                           alwaysHighest: alwaysHighest,
+                                           floorRank: floorRank, using: client)
+        }
+        let result = try await flight.value
+        try context.check(ticket)
+        return result
+    }
+
+    /// The playback endpoint can already return the best available resource for
+    /// a higher request. Tier probes run in parallel and the first
+    /// answer no pending probe can beat wins; serially, a song
+    /// whose top tiers are missing paid one round trip per tier
+    /// before the playable tier was even asked.
+    private static func preferredSongURLCore(id: Int, quality: AudioQuality, alwaysHighest: Bool,
+                                             floorRank: Int,
+                                             using client: NeteaseClient) async throws -> SongURLData? {
         let context = MusicProviderContext.shared
         let ticket = context.ticket
         if context.current != .netease { return try await PlatformMusicAPI.shared.songURLs(ids: [id], level: quality.rawValue).first }
@@ -1017,42 +1097,109 @@ enum NeteaseAPI {
         let ranks = AudioQuality.allCases
         let basic: [AudioQuality] = [.hires, .lossless, .exhigh, .higher, .standard]
         let selectedRank = ranks.firstIndex(of: quality) ?? 0
-        let candidates = alwaysHighest ? basic : [quality] + basic.filter { (ranks.firstIndex(of: $0) ?? 0) < selectedRank }
+        let ladder = alwaysHighest ? basic : [quality] + basic.filter { (ranks.firstIndex(of: $0) ?? 0) < selectedRank }
+        let candidates = ladder.filter { (ranks.firstIndex(of: $0) ?? 0) > floorRank }
+        guard !candidates.isEmpty else { return nil }
+
+        struct ProbeResult: @unchecked Sendable {
+            var candidateRank: Int
+            var data: SongURLData?
+            var error: Error?
+        }
+        // Unstructured probes behind a stream, not a task group: a
+        // group waits for cancelled children before returning, so
+        // the winning tier would still sit behind the slowest
+        // probe's cancellation. Here the winner returns at once
+        // and the losers are cancelled in the background.
+        let (events, continuation) = AsyncStream<ProbeResult>.makeStream()
+        var tasks: [Task<Void, Never>] = []
+        for (index, candidate) in candidates.enumerated() {
+            let candidateRank = ranks.firstIndex(of: candidate) ?? 0
+            tasks.append(Task {
+                do {
+                    // Staggered launch: the top tier usually answers
+                    // in time and the lower probes never spend an API
+                    // call; a missing or slow top tier lets the next
+                    // join after 300 ms instead of after a full
+                    // serial round trip.
+                    if index > 0 {
+                        try await Task.sleep(nanoseconds: UInt64(index) * 300_000_000)
+                    }
+                    try context.check(ticket)
+                    guard client.authenticationFingerprint == authentication else {
+                        throw CancellationError()
+                    }
+                    let results = try await songURL(ids: [id], level: candidate.rawValue, using: client)
+                    try context.check(ticket)
+                    guard client.authenticationFingerprint == authentication else {
+                        throw CancellationError()
+                    }
+                    let result = results.first { $0.id == id }
+                    let actual = result?.resolvedAudioQuality
+                    playbackLog.debug("id=\(id, privacy: .public) requested=\(candidate.rawValue, privacy: .public) returned=\(actual?.rawValue ?? "unknown", privacy: .public) code=\(result?.code ?? 0, privacy: .public) trial=\(result?.freeTrialInfo != nil, privacy: .public)")
+                    guard let result, result.code == nil || result.code == 200,
+                          let address = result.url, let url = URL(string: address),
+                          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                          url.host != nil else {
+                        continuation.yield(ProbeResult(candidateRank: candidateRank,
+                                                       data: nil, error: nil))
+                        return
+                    }
+                    continuation.yield(ProbeResult(candidateRank: candidateRank,
+                                                   data: result, error: nil))
+                } catch {
+                    continuation.yield(ProbeResult(candidateRank: candidateRank,
+                                                   data: nil, error: error))
+                }
+            })
+        }
+        defer {
+            tasks.forEach { $0.cancel() }
+            continuation.finish()
+        }
         var best: SongURLData?
         var bestRank = -1
-        var lastError: Error?
-        for candidate in candidates {
-            try context.check(ticket)
-            guard client.authenticationFingerprint == authentication else { throw CancellationError() }
-            let candidateRank = ranks.firstIndex(of: candidate) ?? 0
-            if best?.freeTrialInfo == nil, bestRank >= candidateRank { break }
-            do {
-                let results = try await songURL(ids: [id], level: candidate.rawValue, using: client)
-                try context.check(ticket)
-                guard client.authenticationFingerprint == authentication else { throw CancellationError() }
-                let result = results.first { $0.id == id }
-                let actual = result?.resolvedAudioQuality
-                playbackLog.debug("id=\(id, privacy: .public) requested=\(candidate.rawValue, privacy: .public) returned=\(actual?.rawValue ?? "unknown", privacy: .public) code=\(result?.code ?? 0, privacy: .public) trial=\(result?.freeTrialInfo != nil, privacy: .public)")
-                guard let result, result.code == nil || result.code == 200,
-                      let address = result.url, let url = URL(string: address),
-                      let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                      url.host != nil else { continue }
-                if result.freeTrialInfo != nil {
-                    if best == nil { best = result }
-                    continue
+        var trial: SongURLData?
+        var errors: [(rank: Int, error: Error)] = []
+        var pendingRanks = candidates.map { ranks.firstIndex(of: $0) ?? 0 }
+        for await probe in events {
+            if let index = pendingRanks.firstIndex(of: probe.candidateRank) {
+                pendingRanks.remove(at: index)
+            }
+            if let error = probe.error {
+                if error is CancellationError { throw CancellationError() }
+                errors.append((probe.candidateRank, error))
+            } else if let data = probe.data {
+                if data.freeTrialInfo != nil {
+                    if trial == nil { trial = data }
+                } else {
+                    let rank = data.resolvedAudioQuality
+                        .flatMap { ranks.firstIndex(of: $0) } ?? -1
+                    if best == nil || rank > bestRank {
+                        best = data
+                        bestRank = rank
+                    }
                 }
-                let rank = actual.flatMap { ranks.firstIndex(of: $0) } ?? -1
-                if best == nil || best?.freeTrialInfo != nil || rank > bestRank {
-                    best = result
-                    bestRank = rank
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch { lastError = error }
+            }
+            // A full stream no pending probe can outrank is the
+            // answer; return it now instead of waiting for every
+            // tier to report back.
+            if best != nil, pendingRanks.allSatisfy({ $0 <= bestRank }) {
+                break
+            }
+            if pendingRanks.isEmpty { break }
         }
         try context.check(ticket)
-        guard client.authenticationFingerprint == authentication else { throw CancellationError() }
+        guard client.authenticationFingerprint == authentication else {
+            throw CancellationError()
+        }
         if let best { return best }
-        if let lastError { throw lastError }
+        if let trial { return trial }
+        // Deterministic failure: the highest tier's error, not
+        // whichever probe happened to finish last.
+        if let failure = errors.max(by: { $0.rank < $1.rank }) {
+            throw failure.error
+        }
         return nil
     }
 

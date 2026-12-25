@@ -85,10 +85,25 @@ struct CustomUnblockSource: UnblockSource {
     }
 
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
+        // Tier probes in parallel: serially, the quality menu paid
+        // four script sweeps back to back. Results keep tier order
+        // and dedupe by the tier actually served, as before.
+        let tiers: [AudioQuality] = [.standard, .exhigh, .lossless, .hires]
+        let streams: [UnblockStream?] = await withTaskGroup(
+            of: (Int, UnblockStream?).self
+        ) { group in
+            for (index, tier) in tiers.enumerated() {
+                group.addTask {
+                    (index, try? await resolve(query, quality: tier, purpose: .qualityOptions))
+                }
+            }
+            var results = [UnblockStream?](repeating: nil, count: tiers.count)
+            for await (index, stream) in group { results[index] = stream }
+            return results
+        }
         var options: [AudioQualityOption] = []
-        for tier: AudioQuality in [.standard, .exhigh, .lossless, .hires] {
-            guard let stream = try? await resolve(query, quality: tier, purpose: .qualityOptions),
-                  let served = stream.quality,
+        for stream in streams {
+            guard let stream, let served = stream.quality,
                   !options.contains(where: { $0.quality == served }) else { continue }
             options.append(.init(quality: served, title: stream.title ?? AudioQualityOption.unifiedTitle(quality: served)))
         }

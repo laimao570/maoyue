@@ -416,6 +416,11 @@ final class PlayerService: ObservableObject {
     /// runs, or every tick in the 10s arm window would preload the same
     /// song again (duplicate API calls, duplicate buffering).
     private var crossfadeArming = false
+    /// The in-flight arm task and the song it is preparing, so a
+    /// manual cut can stop the duplicate deck load: the formal
+    /// resolve joins the arm's single-flight races instead of
+    /// buffering the same stream twice on two decks.
+    private var crossfadeArmTask: (token: UUID, nextID: Int, task: Task<Void, Never>)?
     /// Pair (current, next) the early deck preload already attempted,
     /// so frequent prefetch updates do not re-resolve the same next
     /// song; a new pair (track/queue change) arms again.
@@ -1766,13 +1771,8 @@ final class PlayerService: ObservableObject {
             // Resolve the next song here (was inside armCrossfade): the arm
             // only preloads; the plan decides what "next" is.
             guard let target = manualCrossfadeTarget(direction: .next) else { return }
-            crossfadeArming = true
-            let generation = resolveGeneration
-            let currentID = currentTrack?.id
-            Task { @MainActor [weak self] in
-                await self?.armCrossfade(generation: generation, currentID: currentID,
-                                         isManual: false, step: target.step, nextTrack: target.track)
-            }
+            startArmCrossfade(generation: resolveGeneration, currentID: currentTrack?.id,
+                              isManual: false, step: target.step, nextTrack: target.track)
             return
         }
         guard var xf = crossfade else { return }
@@ -1909,15 +1909,9 @@ final class PlayerService: ObservableObject {
         // advance takes over — no retry loop.
         if let pending = pendingSmartPlan, crossfade == nil, !crossfadeArming {
             pendingSmartPlan = nil
-            let plan = pending.plan
-            crossfadeArming = true
-            let generation = resolveGeneration
-            let currentID = current.id
-            Task { @MainActor [weak self] in
-                await self?.armCrossfade(generation: generation, currentID: currentID,
-                                         isManual: false, step: target.step, nextTrack: target.track,
-                                         plan: plan)
-            }
+            startArmCrossfade(generation: resolveGeneration, currentID: current.id,
+                              isManual: false, step: target.step, nextTrack: target.track,
+                              plan: pending.plan)
             return
         }
     }
@@ -2036,12 +2030,32 @@ final class PlayerService: ObservableObject {
     /// Resolve the next song and preload it into a spare deck, muted and
     /// paused, so the fade can start on time. Any failure leaves `crossfade`
     /// nil and the normal advance takes over at the end of the song.
+    private func startArmCrossfade(generation: Int, currentID: Int?, isManual: Bool,
+                                   step: PlaybackAdvancePlan.Next, nextTrack: Track,
+                                   plan: AutoMixTransitionPlan? = nil,
+                                   preloadOnly: Bool = false) {
+        crossfadeArming = true
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
+            await self?.armCrossfade(generation: generation, currentID: currentID,
+                                     isManual: isManual, step: step, nextTrack: nextTrack,
+                                     plan: plan, preloadOnly: preloadOnly, armToken: token)
+        }
+        crossfadeArmTask = (token, nextTrack.id, task)
+    }
+
     private func armCrossfade(generation: Int, currentID: Int?, isManual: Bool,
                               step: PlaybackAdvancePlan.Next, nextTrack: Track,
                               plan: AutoMixTransitionPlan? = nil,
-                              preloadOnly: Bool = false) async {
+                              preloadOnly: Bool = false,
+                              armToken: UUID? = nil) async {
         defer {
-            crossfadeArming = false
+            // Only the arm that owns the flag clears it: a cancelled
+            // arm finishing late must not unlock a newer arm.
+            if armToken == nil || crossfadeArmTask?.token == armToken {
+                crossfadeArming = false
+                crossfadeArmTask = nil
+            }
             // A failed arm must not leave a stale manual request behind:
             // the next natural arm would otherwise start a manual fade.
             if crossfade == nil { manualCrossfadeRequested = false }
@@ -2167,45 +2181,70 @@ final class PlayerService: ObservableObject {
     private func resolveCrossfadeAsset(for track: Track) async -> CrossfadeAsset? {
         let settings = SettingsManager.shared
         let quality = settings.preferredPlaybackQuality
-        // A cached copy beats the network.
-        if settings.enableAudioCache {
-            do {
-                if let cached = try await AudioCache.shared.entry(
-                    for: track.id,
-                    requestedQuality: quality.rawValue,
-                    requiresServedQuality: MusicProviderContext.shared.current == .netease && !usesOfflineQueue
-                ), !cached.metadata.qualityRecheckDue() {
-                    // Downgraded + due: skip the low-quality copy so
-                    // the network resolve below can find a better
-                    // tier; the copy stays as fallback for main load.
-                    let lease = await AudioCache.shared.retain(cached)
-                    let served = AudioQualityCheck.localLevel(url: cached.fileURL, reported: cached.metadata.servedQuality)
-                    var displayName: String?
-                    var title: String?
-                    if case .unblock(let source) = cached.metadata.source {
-                        displayName = source
-                        title = served.flatMap(AudioQuality.init(rawValue:)).map { quality in
-                            if let bitrate = cached.metadata.servedBitrate {
-                                return AudioQualityOption.unifiedTitle(quality: quality, bitrate: Double(bitrate))
-                            }
-                            return AudioQualityOption.unifiedLocal(url: cached.fileURL, quality: quality, duration: track.duration).title
-                        }
+        let alwaysHighest = settings.alwaysHighestAudioQuality
+
+        func localAsset(_ cached: AudioCacheEntry) async -> CrossfadeAsset {
+            let lease = await AudioCache.shared.retain(cached)
+            let served = AudioQualityCheck.localLevel(
+                url: cached.fileURL, reported: cached.metadata.servedQuality)
+            var displayName: String?
+            var title: String?
+            if case .unblock(let source) = cached.metadata.source {
+                displayName = source
+                title = served.flatMap(AudioQuality.init(rawValue:)).map { tier in
+                    if let bitrate = cached.metadata.servedBitrate {
+                        return AudioQualityOption.unifiedTitle(
+                            quality: tier, bitrate: Double(bitrate))
                     }
-                    return CrossfadeAsset(
-                        url: cached.fileURL, servedQuality: served, durationMS: nil,
-                        remoteURL: nil, cacheLease: lease, external: nil,
-                        unblockDisplayName: displayName, externalQualityTitle: title,
-                        bitrate: nil, qishuiOption: nil
-                    )
+                    return AudioQualityOption.unifiedLocal(
+                        url: cached.fileURL, quality: tier, duration: track.duration).title
                 }
-            } catch {
-                // Fall through to the network resolve below.
+            }
+            return CrossfadeAsset(
+                url: cached.fileURL, servedQuality: served, durationMS: nil,
+                remoteURL: nil, cacheLease: lease, external: nil,
+                unblockDisplayName: displayName, externalQualityTitle: title,
+                bitrate: nil, qishuiOption: nil
+            )
+        }
+
+        // A cached copy beats the network. Under always-highest the
+        // copy is the floor instead: top tier preloads at once, a
+        // lower copy only preloads when the race cannot beat it, so
+        // a manual swap never lands on a lower tier than the formal
+        // ladder would have chosen.
+        var localFloor: AudioCacheEntry?
+        var localFloorRank = -1
+        if settings.enableAudioCache {
+            if alwaysHighest,
+               let cached = try? await AudioCache.shared.fallbackEntry(for: track.id),
+               let served = cached.metadata.servedQuality
+                   .flatMap(AudioQuality.init(rawValue:)) {
+                if served.unblockRank >= AudioQuality.hires.unblockRank {
+                    return await localAsset(cached)
+                }
+                localFloor = cached
+                localFloorRank = served.unblockRank
+            } else if let cached = try? await AudioCache.shared.entry(
+                for: track.id,
+                requestedQuality: quality.rawValue,
+                requiresServedQuality: MusicProviderContext.shared.current == .netease
+                    && !usesOfflineQueue
+            ), !cached.metadata.qualityRecheckDue() {
+                // Downgraded + due: skip the low-quality copy so
+                // the network resolve below can find a better
+                // tier; the copy stays as fallback for main load.
+                return await localAsset(cached)
             }
         }
         if !settings.enableOfficialSource {
             // Official sources off: custom sources only.
             let resolution = await UnblockResolver.resolve(
                 track, quality: quality, excluding: [], purpose: .prefetch)
+            if let localFloor,
+               (resolution.source?.quality?.unblockRank ?? -1) <= localFloorRank {
+                return await localAsset(localFloor)
+            }
             guard let resolved = resolution.source else { return nil }
             return CrossfadeAsset(
                 url: resolved.url, servedQuality: resolved.quality?.rawValue,
@@ -2216,13 +2255,24 @@ final class PlayerService: ObservableObject {
             )
         }
         // Official and third-party sources race in parallel at
-        // prefetch budget; a trial fragment never crossfades.
-        let alwaysHighest = settings.alwaysHighestAudioQuality
+        // prefetch budget; a trial fragment never crossfades. The
+        // official probe only asks for tiers above the local floor.
+        let floorRank = alwaysHighest ? localFloorRank : -1
         let race = await UnblockResolver.raceWithOfficial(
             track: track, quality: quality, excluding: [], purpose: .prefetch
         ) {
             try await NeteaseAPI.preferredSongURL(
-                id: track.id, quality: quality, alwaysHighest: alwaysHighest)
+                id: track.id, quality: quality, alwaysHighest: alwaysHighest,
+                floorRank: floorRank)
+        }
+        var raceRank = -1
+        if let resolved = race.unblock {
+            raceRank = resolved.quality?.unblockRank ?? -1
+        } else if let data = race.data, data.freeTrialInfo == nil {
+            raceRank = (race.officialQuality ?? data.resolvedAudioQuality)?.unblockRank ?? -1
+        }
+        if let localFloor, localFloorRank >= raceRank {
+            return await localAsset(localFloor)
         }
         if let resolved = race.unblock {
             return CrossfadeAsset(
@@ -2456,6 +2506,13 @@ final class PlayerService: ObservableObject {
         currentWasAdvanced = pendingAutoAdvance
         pendingAutoAdvance = false
         scrobbleIfNeeded(completed: false)
+        // A preload arm still in flight for this (or another) song
+        // stops loading its spare deck: the formal resolve below
+        // joins the arm's single-flight races, so the stream is
+        // resolved once and buffered once, on the deck that plays.
+        crossfadeArmTask?.task.cancel()
+        crossfadeArmTask = nil
+        crossfadeArming = false
         clearEngine()
         releaseCurrentPlaybackResources()
         currentTrack = track
@@ -2511,6 +2568,105 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// The best copy of a song already in hand, for the
+    /// always-highest ladder: a downloaded file, the song cache, or
+    /// a probe-verified good address at the top tier.
+    private enum HighestLocalFloor {
+        case downloaded(OfflinePlaybackLease, rank: Int)
+        case cached(AudioCacheEntry, rank: Int)
+        case address(ResolvedAudioSource, rank: Int)
+
+        var rank: Int {
+            switch self {
+            case .downloaded(_, let rank), .cached(_, let rank), .address(_, let rank):
+                return rank
+            }
+        }
+        var isLocalFile: Bool {
+            if case .address = self { return false }
+            return true
+        }
+    }
+
+    private func highestLocalFloor(for track: Track, generation: Int,
+                                   localLease: OfflinePlaybackLease?) async -> HighestLocalFloor? {
+        var best: HighestLocalFloor?
+        if let lease = await acquireOfflineLease(
+            for: track, generation: generation, reusing: localLease,
+            anyQuality: true, preferredQuality: AudioQuality.hires.rawValue) {
+            let rank = AudioQuality(rawValue: lease.descriptor.identity.quality)?.unblockRank ?? -1
+            if rank >= 0 {
+                best = .downloaded(lease, rank: rank)
+            } else {
+                try? await OfflineStore.shared.release(lease)
+            }
+        }
+        if SettingsManager.shared.enableAudioCache,
+           let cached = try? await AudioCache.shared.fallbackEntry(for: track.id),
+           let served = cached.metadata.servedQuality.flatMap(AudioQuality.init(rawValue:)),
+           served.unblockRank > (best?.rank ?? -1) {
+            releaseHighestLocalFloor(best)
+            best = .cached(cached, rank: served.unblockRank)
+        }
+        // Only a top-tier verified address shortcuts the network
+        // probe; a lower cached address stays with the normal race,
+        // which can still chase a better tier around it.
+        if networkState.connected,
+           (best?.rank ?? -1) < AudioQuality.hires.unblockRank,
+           let address = await UnblockResolver.verifiedCachedSource(
+               for: track, aboveRank: AudioQuality.lossless.unblockRank),
+           let quality = address.quality {
+            releaseHighestLocalFloor(best)
+            best = .address(address, rank: quality.unblockRank)
+        }
+        return best
+    }
+
+    private func releaseHighestLocalFloor(_ floor: HighestLocalFloor?,
+                                          keeping keptLease: OfflinePlaybackLease? = nil) {
+        guard case .downloaded(let lease, _)? = floor else { return }
+        // A lease handed in by the caller stays the caller's to
+        // release; the ladder below may still play from it.
+        if lease.token == keptLease?.token { return }
+        Task { try? await OfflineStore.shared.release(lease) }
+    }
+
+    private func playHighestLocalFloor(_ floor: HighestLocalFloor, for track: Track,
+                                       generation: Int, resumeAt: TimeInterval) async {
+        switch floor {
+        case .downloaded(let lease, _):
+            await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+        case .cached(let cached, _):
+            let lease = await AudioCache.shared.retain(cached)
+            guard generation == resolveGeneration else {
+                releaseAudioCacheLease(lease)
+                return
+            }
+            servedQuality = AudioQualityCheck.localLevel(
+                url: cached.fileURL, reported: cached.metadata.servedQuality)
+            if case .unblock(let source) = cached.metadata.source {
+                unblockSource = source
+                externalQualityTitle = cachedQualityTitle(cached, track: track)
+            }
+            _ = await installResolvedAsset(
+                AVURLAsset(url: cached.fileURL), for: track, generation: generation,
+                durationMS: nil, cacheLease: lease, resumeAt: resumeAt)
+        case .address(let source, _):
+            // If this address will not load, the failure path must
+            // not resolve straight back to the same cached address.
+            attemptedUnblockSources.insert(source.id)
+            let origin = AudioSourceID(platform: UnblockQuery(track: track).origin)
+            if source.id == origin {
+                servedQuality = source.quality?.rawValue
+                _ = await loadResolvedURL(track, url: source.url, durationMS: nil,
+                                          generation: generation, resumeAt: resumeAt)
+            } else {
+                _ = await loadUnblockedSource(track, source, generation: generation,
+                                              resumeAt: resumeAt)
+            }
+        }
+    }
+
     /// - Parameter skipsLocalCopies: set when the downloaded or cached copy
     ///   just failed to play, so the reload fetches the song again instead
     ///   of the same file.
@@ -2533,13 +2689,62 @@ final class PlayerService: ObservableObject {
         // The first third-party failure reason in this load, for the
         // unplayable toast when nothing can serve the song.
         var unblockFailureReason: Error?
-        // Resolve the real highest tier before choosing a local cache key. A
-        // lower-tier prefetch must never silently override "always highest".
+        // Always-highest checks what is already in hand before the
+        // network: a downloaded copy, the song cache and the
+        // verified good-address cache. A copy at the top tier plays
+        // at once with no tier probing at all; a lower local copy
+        // becomes the floor and the network is only asked for tiers
+        // above it (in parallel), so a lower-tier prefetch never
+        // silently overrides "always highest" and the tiers the
+        // local copy already covers are never re-probed serially.
         var highestSource: SongURLData?
-        if settings.enableOfficialSource, settings.alwaysHighestAudioQuality, networkState.connected, track.platformSong?.source != .qishui {
-            highestSource = try? await NeteaseAPI.preferredSongURL(id: track.id,
-                quality: settings.preferredPlaybackQuality, alwaysHighest: true)
-            guard generation == resolveGeneration else { return }
+        if settings.alwaysHighestAudioQuality, track.platformSong?.source != .qishui,
+           !skipsLocalCopies {
+            let floor = await highestLocalFloor(for: track, generation: generation,
+                                                localLease: localLease)
+            guard generation == resolveGeneration else {
+                releaseHighestLocalFloor(floor, keeping: localLease)
+                return
+            }
+            if let floor, floor.rank >= AudioQuality.hires.unblockRank {
+                await playHighestLocalFloor(floor, for: track,
+                                            generation: generation, resumeAt: resumeAt)
+                return
+            }
+            if settings.enableOfficialSource, networkState.connected {
+                highestSource = try? await NeteaseAPI.preferredSongURL(
+                    id: track.id, quality: settings.preferredPlaybackQuality,
+                    alwaysHighest: true, floorRank: floor?.rank ?? -1)
+                guard generation == resolveGeneration else {
+                    releaseHighestLocalFloor(floor, keeping: localLease)
+                    return
+                }
+                let probedRank = highestSource?.resolvedAudioQuality?.unblockRank ?? -1
+                // A low-tier copy does not shortcut here: with the
+                // official side dead, the third-party race below may
+                // still find a much better tier, and the copy stays
+                // reachable through the ladder's fallback.
+                if let floor, floor.isLocalFile,
+                   floor.rank >= AudioQuality.exhigh.unblockRank,
+                   highestSource?.freeTrialInfo != nil || probedRank <= floor.rank {
+                    // The network cannot beat the copy in hand (or
+                    // only offers a trial above it): play the copy.
+                    if case .cached(let cached, _) = floor,
+                       cached.metadata.qualityRecheckDue() {
+                        try? await AudioCache.shared.markQualityRechecked(trackID: track.id)
+                    }
+                    await playHighestLocalFloor(floor, for: track,
+                                                generation: generation, resumeAt: resumeAt)
+                    return
+                }
+            } else if let floor, floor.isLocalFile, !networkState.connected {
+                await playHighestLocalFloor(floor, for: track,
+                                            generation: generation, resumeAt: resumeAt)
+                return
+            }
+            // The floor did not win: hand its lease back and let the
+            // ladder below re-acquire at the resolved tier.
+            releaseHighestLocalFloor(floor, keeping: localLease)
         }
         let quality = highestSource?.resolvedAudioQuality?.rawValue ?? highestSource?.level ?? settings.preferredPlaybackQuality.rawValue
         let cacheEnabled = SettingsManager.shared.enableAudioCache && !skipsLocalCopies
@@ -3248,7 +3453,15 @@ final class PlayerService: ObservableObject {
         guard isPlaying, !isBuffering,
               let current = currentTrack,
               QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        else { cancelQishuiPrefetch(); cancelNextAddressWarm(); queuePrefetcher.update(nil); return }
+        else {
+            cancelQishuiPrefetch()
+            // Buffering right after a cut must not cancel the warm
+            // race for the song just cut to: the formal resolve is
+            // joining that flight. A warm for any other song goes.
+            if nextAddressWarm?.nextID != currentTrack?.id { cancelNextAddressWarm() }
+            queuePrefetcher.update(nil)
+            return
+        }
         // The address warm-up is not tied to the song cache: it
         // only spends a prefetch-budget race on an unmetered
         // network, so it runs even with the cache switched off.
@@ -3316,10 +3529,9 @@ final class PlayerService: ObservableObject {
                       lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled),
                   let target = self.manualCrossfadeTarget(direction: .next),
                   target.track.id == pair.next else { return }
-            self.crossfadeArming = true
-            await self.armCrossfade(generation: generation, currentID: pair.current,
-                                    isManual: false, step: target.step,
-                                    nextTrack: target.track, preloadOnly: true)
+            self.startArmCrossfade(generation: generation, currentID: pair.current,
+                                   isManual: false, step: target.step,
+                                   nextTrack: target.track, preloadOnly: true)
         }
     }
 

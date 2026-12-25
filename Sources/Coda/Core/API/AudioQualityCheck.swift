@@ -44,7 +44,11 @@ enum AudioQualityCheck {
     static func remoteTier(url address: String, session: URLSession, bitrate: Double? = nil) async -> AudioQuality? {
         guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 5)
+        // Only 42 header bytes are needed; five seconds of budget
+        // for them sat serially inside every lossless/Hi-Res tier
+        // probe. Two seconds is already generous for headers, and
+        // a timeout only downgrades the label, never the stream.
+        var request = URLRequest(url: url, timeoutInterval: 2)
         request.setValue("bytes=0-41", forHTTPHeaderField: "Range")
         guard let (bytes, response) = try? await session.bytes(for: request),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }

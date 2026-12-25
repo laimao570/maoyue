@@ -18,7 +18,7 @@ import os.log
 enum UnblockResolver {
     typealias Purpose = UnblockPurpose
 
-    struct Resolution {
+    struct Resolution: @unchecked Sendable {
         let source: ResolvedAudioSource?
         /// Sources that were tried and failed, plus the one returned.
         let attemptedSources: Set<AudioSourceID>
@@ -50,7 +50,127 @@ enum UnblockResolver {
     ]
     private static let qishuiSource: any UnblockSource = QishuiUnblockSource()
 
+    /// Single-flight registry: a warm-up / deck-preload race for the
+    /// next song and the formal race after the cut are the same work,
+    /// so the cut joins the flight already in the air instead of
+    /// launching a second sweep that competes with the first for the
+    /// same scripts and sockets. Flights are shielded (detached):
+    /// cancelling the warm-up task that started one does not kill
+    /// the race a formal cut is about to join.
+    private actor ResolveFlights {
+        struct Flight {
+            let id: UUID
+            let purpose: Purpose
+            let task: Task<Resolution, Never>
+        }
+        private var flights: [String: Flight] = [:]
+
+        func flight(key: String, purpose: Purpose,
+                    create: @escaping @Sendable () async -> Resolution) -> Flight {
+            if let existing = flights[key] { return existing }
+            let id = UUID()
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                let result = await create()
+                await self?.finish(key: key, id: id)
+                return result
+            }
+            let flight = Flight(id: id, purpose: purpose, task: task)
+            flights[key] = flight
+            return flight
+        }
+
+        private func finish(key: String, id: UUID) {
+            if flights[key]?.id == id { flights[key] = nil }
+        }
+
+        /// A new formal cut supersedes older formal races (rapid
+        /// skipping must not pile up sweeps), but prefetch flights
+        /// for the upcoming song are left alone: the cut to that
+        /// song is exactly who joins them.
+        func cancelPlaybackFlights(keeping key: String) {
+            for (otherKey, flight) in flights
+            where otherKey != key && flight.purpose == .playback {
+                flight.task.cancel()
+                flights[otherKey] = nil
+            }
+        }
+    }
+
+    private static let flights = ResolveFlights()
+
     static func resolve(
+        _ track: Track,
+        quality: AudioQuality,
+        excluding excluded: Set<AudioSourceID> = [],
+        purpose: Purpose = .playback
+    ) async -> Resolution {
+        // The quality menu probes tiers on its own budget; it neither
+        // joins nor blocks a playback flight.
+        if purpose == .qualityOptions {
+            return await resolveCore(track, quality: quality,
+                                     excluding: excluded, purpose: purpose)
+        }
+        let query = UnblockQuery(track: track)
+        let excludedKey = excluded.map(\.rawValue).sorted().joined(separator: ",")
+        let officialKey = SettingsManager.officialSourceEnabled ? "official" : "custom"
+        let key = [query.raceKey, quality.rawValue, excludedKey, officialKey]
+            .joined(separator: "|")
+        if purpose == .playback {
+            await flights.cancelPlaybackFlights(keeping: key)
+        }
+        let flight = await flights.flight(key: key, purpose: purpose) {
+            await resolveCore(track, quality: quality,
+                              excluding: excluded, purpose: purpose)
+        }
+        let result = await flight.task.value
+        // A formal cut that joined a prefetch-budget flight keeps
+        // its result when it meets the tier. A miss or a below-tier
+        // stream may just be the smaller budget (prefetch also skips
+        // Qishui), so escalate to a full playback race; prefetch
+        // failures are never remembered, so the escalation is not
+        // poisoned by the flight it joined, and the joined stream
+        // stays as the fallback if the escalation finds nothing.
+        if purpose == .playback, flight.purpose == .prefetch {
+            let joinedRank = result.source?.quality?.unblockRank ?? -1
+            if result.source == nil || joinedRank < quality.unblockRank {
+                let escalated = await resolve(track, quality: quality,
+                                              excluding: excluded, purpose: .playback)
+                if escalated.source != nil { return escalated }
+            }
+        }
+        return result
+    }
+
+    /// The verified good address for a track, when it beats a known
+    /// floor tier. Used by the always-highest ladder to check the
+    /// address cache before probing the network tier by tier. Only
+    /// a probe-verified address qualifies; an inconclusive probe
+    /// leaves the address to the normal race as an unverified
+    /// fallback instead of shortcutting to it.
+    static func verifiedCachedSource(for track: Track,
+                                     aboveRank floorRank: Int) async -> ResolvedAudioSource? {
+        let query = UnblockQuery(track: track)
+        guard let cached = await UnblockRaceMemory.shared.cachedAddress(query: query, quality: .hires),
+              let cachedID = AudioSourceID(rawValue: cached.sourceID),
+              cachedID.isImported || SettingsManager.officialSourceEnabled,
+              let cachedQuality = cached.quality.flatMap(AudioQuality.init(rawValue:)),
+              cachedQuality.unblockRank > floorRank,
+              let url = URL(string: cached.url) else { return nil }
+        let stream = UnblockStream(url: url, quality: cachedQuality,
+                                   bitrate: cached.bitrate, title: cached.title)
+        switch await StreamProbe.validate(stream, durationMS: query.durationMS, timeout: 1.2) {
+        case .accepted(let verified) where !verified.unverified:
+            await UnblockRaceMemory.shared.recordWin(query: query, sourceID: cachedID, stream: verified)
+            return ResolvedAudioSource(id: cachedID, stream: verified)
+        case .accepted:
+            return nil
+        case .rejected:
+            await UnblockRaceMemory.shared.evictCache(query: query)
+            return nil
+        }
+    }
+
+    private static func resolveCore(
         _ track: Track,
         quality: AudioQuality,
         excluding excluded: Set<AudioSourceID> = [],
@@ -65,8 +185,12 @@ enum UnblockResolver {
         // A previously verified good address for this track beats
         // re-running the whole race. It is still probed: signed URLs
         // expire, and a dead cached address must fall back to racing,
-        // not to a playback error.
-        var initial: (index: Int, stream: UnblockStream, sourceID: AudioSourceID)?
+        // not to a playback error. The probe now runs beside the
+        // race instead of serially in front of it: a slow cached
+        // address no longer delays every other source behind its
+        // 1.2 s probe budget, and a probe that meets the tier still
+        // cancels the race the moment it lands.
+        var cachedCandidate: (stream: UnblockStream, sourceID: AudioSourceID)?
         if purpose != .qualityOptions,
            let cached = await UnblockRaceMemory.shared.cachedAddress(query: query, quality: quality),
            let cachedID = AudioSourceID(rawValue: cached.sourceID),
@@ -76,30 +200,30 @@ enum UnblockResolver {
             let stream = UnblockStream(url: url,
                                        quality: cached.quality.flatMap(AudioQuality.init(rawValue:)),
                                        bitrate: cached.bitrate, title: cached.title)
-            // Short probe budget: this check runs serially before
-            // the race launches, so a slow cached address must hand
-            // over to the race quickly (as an unverified fallback)
-            // instead of delaying every other source behind it.
-            switch await StreamProbe.validate(stream, durationMS: query.durationMS, timeout: 1.2) {
-            case .accepted(let verified) where verified.meetsTarget(quality):
-                await UnblockRaceMemory.shared.recordWin(query: query, sourceID: cachedID, stream: verified)
-                return Resolution(source: ResolvedAudioSource(id: cachedID, stream: verified),
-                                  attemptedSources: [cachedID], failureReason: nil)
-            case .accepted(let verified):
-                initial = (Int.max - 1, verified, cachedID)
-            case .rejected:
-                await UnblockRaceMemory.shared.evictCache(query: query)
-            }
+            cachedCandidate = (stream, cachedID)
         }
 
-        var usable: [any UnblockSource] = []
-        for source in parallelSources where (source.id.isImported || allowOfficial)
-            && source.id != origin && !excluded.contains(source.id) {
-            // An unavailable source (e.g. no custom script imported yet)
-            // must not be tried: its clean miss would be remembered and
-            // block the source the user then imports.
-            if await source.isAvailable() { usable.append(source) }
+        // Availability checks in parallel: each is an actor hop or a
+        // store read, and serially they stacked up in front of the
+        // race on every cut. An unavailable source (e.g. no custom
+        // script imported yet) must not be tried: its clean miss
+        // would be remembered and block the source the user then
+        // imports.
+        let candidates = parallelSources.filter {
+            ($0.id.isImported || allowOfficial)
+                && $0.id != origin && !excluded.contains($0.id)
         }
+        let availability: [Bool] = await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, source) in candidates.enumerated() {
+                group.addTask { (index, await source.isAvailable()) }
+            }
+            var flags = [Bool](repeating: false, count: candidates.count)
+            for await (index, available) in group { flags[index] = available }
+            return flags
+        }
+        var usable: [any UnblockSource] = candidates.enumerated()
+            .filter { availability[$0.offset] }
+            .map(\.element)
         // Qishui joins the race too, just staggered: waiting for
         // everyone else to fail first added its whole download time
         // on top of the sweep. Prefetch still skips it.
@@ -109,12 +233,17 @@ enum UnblockResolver {
         }
         let ordered = await order(usable, query: query)
 
-        guard !ordered.isEmpty || initial != nil else {
+        guard !ordered.isEmpty || cachedCandidate != nil else {
             return Resolution(source: nil, attemptedSources: [],
                               failureReason: noSourceError(attempted: [], allowOfficial: allowOfficial))
         }
+        if let cachedCandidate {
+            return await raceCachedAgainstSources(
+                cachedCandidate, ordered: ordered, query: query,
+                quality: quality, purpose: purpose, allowOfficial: allowOfficial)
+        }
         let (winner, attempted, raceError) = await race(
-            ordered, query: query, quality: quality, purpose: purpose, initial: initial)
+            ordered, query: query, quality: quality, purpose: purpose, initial: nil)
         if let winner {
             await UnblockRaceMemory.shared.recordWin(
                 query: query, sourceID: winner.id,
@@ -126,6 +255,126 @@ enum UnblockResolver {
         return Resolution(source: nil, attemptedSources: attempted,
                           failureReason: raceError
                               ?? noSourceError(attempted: attempted, allowOfficial: allowOfficial))
+    }
+
+
+    /// Cached-address probe and source race, first satisfactory
+    /// answer wins. A probe meeting the tier cancels the race; a
+    /// below-tier probe becomes the fallback and arms the catch-up
+    /// window (the race gets that long to beat it, exactly as when
+    /// the probe seeded the race serially); a rejected probe evicts
+    /// the address and leaves the race to finish on its own.
+    private static func raceCachedAgainstSources(
+        _ cached: (stream: UnblockStream, sourceID: AudioSourceID),
+        ordered: [any UnblockSource],
+        query: UnblockQuery,
+        quality: AudioQuality,
+        purpose: Purpose,
+        allowOfficial: Bool
+    ) async -> Resolution {
+        enum Event {
+            case probe(StreamProbe.Result)
+            case race(ResolvedAudioSource?, Set<AudioSourceID>, Error?)
+            case fallbackDeadline
+        }
+        let (events, continuation) = AsyncStream<Event>.makeStream()
+        var tasks: [Task<Void, Never>] = []
+        tasks.append(Task {
+            let result = await StreamProbe.validate(
+                cached.stream, durationMS: query.durationMS, timeout: 1.2)
+            continuation.yield(.probe(result))
+        })
+        if !ordered.isEmpty {
+            tasks.append(Task {
+                let outcome = await race(ordered, query: query, quality: quality,
+                                         purpose: purpose, initial: nil)
+                continuation.yield(.race(outcome.0, outcome.1, outcome.2))
+            })
+        }
+        defer {
+            tasks.forEach { $0.cancel() }
+            continuation.finish()
+        }
+
+        var fallback: UnblockStream?
+        var probeDone = false
+        var raceOutcome: (ResolvedAudioSource?, Set<AudioSourceID>, Error?)?
+        var raceDone = ordered.isEmpty
+
+        func finish(_ winner: ResolvedAudioSource?,
+                    attempted: Set<AudioSourceID>,
+                    error: Error?) async -> Resolution {
+            if let winner {
+                await UnblockRaceMemory.shared.recordWin(
+                    query: query, sourceID: winner.id,
+                    stream: UnblockStream(url: winner.url, quality: winner.quality,
+                                          bitrate: winner.bitrate, title: winner.title,
+                                          probed: true, unverified: winner.unverified))
+                return Resolution(source: winner, attemptedSources: attempted,
+                                  failureReason: nil)
+            }
+            return Resolution(source: nil, attemptedSources: attempted,
+                              failureReason: error
+                                  ?? noSourceError(attempted: attempted,
+                                                   allowOfficial: allowOfficial))
+        }
+        // Both sides answered (or the fallback window expired):
+        // the better of the race winner and the cached fallback,
+        // verified before unverified, then higher tier.
+        func settle() async -> Resolution {
+            let attempted = (raceOutcome?.1 ?? []).union([cached.sourceID])
+            if var fallback {
+                // This path already spent the catch-up window.
+                if !fallback.meetsTarget(quality) { fallback.catchUpExhausted = true }
+                let cachedSource = ResolvedAudioSource(id: cached.sourceID, stream: fallback)
+                guard let raceWinner = raceOutcome?.0 else {
+                    return await finish(cachedSource, attempted: attempted, error: nil)
+                }
+                let raceStream = UnblockStream(url: raceWinner.url, quality: raceWinner.quality,
+                                               bitrate: raceWinner.bitrate,
+                                               unverified: raceWinner.unverified)
+                if isBetter((Int.max - 1, fallback), than: (0, raceStream)) {
+                    return await finish(cachedSource, attempted: attempted, error: nil)
+                }
+                return await finish(raceWinner, attempted: attempted, error: nil)
+            }
+            return await finish(raceOutcome?.0, attempted: attempted,
+                                error: raceOutcome?.2)
+        }
+
+        for await event in events {
+            switch event {
+            case .probe(.accepted(let verified)) where verified.meetsTarget(quality):
+                return await finish(ResolvedAudioSource(id: cached.sourceID, stream: verified),
+                                    attempted: [cached.sourceID], error: nil)
+            case .probe(.accepted(let verified)):
+                probeDone = true
+                fallback = verified
+                if raceDone { return await settle() }
+                let window = quality.unblockCatchUpWindow
+                tasks.append(Task {
+                    try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
+                    continuation.yield(.fallbackDeadline)
+                })
+            case .probe(.rejected):
+                probeDone = true
+                await UnblockRaceMemory.shared.evictCache(query: query)
+                if raceDone { return await settle() }
+            case .race(let winner, let attempted, let error):
+                raceDone = true
+                raceOutcome = (winner, attempted, error)
+                if let winner, !winner.unverified,
+                   winner.quality?.meetsUnblockTarget(quality) == true {
+                    return await finish(winner,
+                                        attempted: attempted.union([cached.sourceID]),
+                                        error: nil)
+                }
+                if probeDone { return await settle() }
+            case .fallbackDeadline:
+                if fallback != nil { return await settle() }
+            }
+        }
+        return await settle()
     }
 
     struct NoSourceError: LocalizedError {
@@ -160,13 +409,25 @@ enum UnblockResolver {
     /// user's chain order decides custom vs cross-platform, signed-in
     /// accounts before anonymous ones, Qishui last inside cross.
     private static func order(_ sources: [any UnblockSource], query: UnblockQuery) async -> [any UnblockSource] {
+        // Signed-in checks in parallel, same reason as the
+        // availability checks: serial actor hops in front of the
+        // race are pure cut latency.
+        let signInFlags: [Bool] = await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, source) in sources.enumerated()
+            where !source.id.isImported && source.id != .qishui {
+                group.addTask { (index, await source.isSignedIn()) }
+            }
+            var flags = [Bool](repeating: false, count: sources.count)
+            for await (index, signedIn) in group { flags[index] = signedIn }
+            return flags
+        }
         var signedIn: [any UnblockSource] = []
         var anonymous: [any UnblockSource] = []
         var qishui: [any UnblockSource] = []
-        for source in sources {
+        for (index, source) in sources.enumerated() {
             if source.id.isImported { continue }
             if source.id == .qishui { qishui.append(source) }
-            else if await source.isSignedIn() { signedIn.append(source) }
+            else if signInFlags[index] { signedIn.append(source) }
             else { anonymous.append(source) }
         }
         // Inside each group the learned record decides: sources
