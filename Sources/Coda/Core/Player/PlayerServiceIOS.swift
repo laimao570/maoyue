@@ -1617,7 +1617,10 @@ final class PlayerService: ObservableObject {
            xf.phase == .ready || xf.phase == .fading,
            xf.generation == resolveGeneration, xf.step == step {
             scrobbleIfNeeded(completed: false)
+            CutTiming.begin(trackName: xf.track.name)
+            CutTiming.mark("预加载命中")
             completeCrossfade(xf)
+            CutTiming.finish()
             return
         }
         switch step {
@@ -2519,6 +2522,7 @@ final class PlayerService: ObservableObject {
         crossfadeArming = false
         clearEngine()
         releaseCurrentPlaybackResources()
+        CutTiming.begin(trackName: track.name)
         currentTrack = track
         playbackAccountID = AccountStore.shared.profile?.userId
         progress = resumeAt
@@ -2704,21 +2708,35 @@ final class PlayerService: ObservableObject {
         var highestSource: SongURLData?
         if settings.alwaysHighestAudioQuality, track.platformSong?.source != .qishui,
            !skipsLocalCopies {
+            // Official tier probe runs beside the local-floor check
+            // instead of after it: serially, a slow verified-address
+            // probe (up to 1.2 s) delayed the official answer by its
+            // whole budget on every cut. Probing all tiers (no
+            // floor) costs a few staggered calls the single-flight
+            // registry already dedupes; the floor still wins below
+            // whenever the network cannot beat it.
+            let officialTask: Task<SongURLData?, Never>? =
+                settings.enableOfficialSource && networkState.connected
+                ? Task {
+                    try? await NeteaseAPI.preferredSongURL(
+                        id: track.id, quality: settings.preferredPlaybackQuality,
+                        alwaysHighest: true)
+                } : nil
             let floor = await highestLocalFloor(for: track, generation: generation,
                                                 localLease: localLease)
             guard generation == resolveGeneration else {
+                officialTask?.cancel()
                 releaseHighestLocalFloor(floor, keeping: localLease)
                 return
             }
             if let floor, floor.rank >= AudioQuality.hires.unblockRank {
+                officialTask?.cancel()
                 await playHighestLocalFloor(floor, for: track,
                                             generation: generation, resumeAt: resumeAt)
                 return
             }
-            if settings.enableOfficialSource, networkState.connected {
-                highestSource = try? await NeteaseAPI.preferredSongURL(
-                    id: track.id, quality: settings.preferredPlaybackQuality,
-                    alwaysHighest: true, floorRank: floor?.rank ?? -1)
+            if let officialTask {
+                highestSource = await officialTask.value
                 guard generation == resolveGeneration else {
                     releaseHighestLocalFloor(floor, keeping: localLease)
                     return
@@ -2810,6 +2828,7 @@ final class PlayerService: ObservableObject {
             return
         }
 
+        CutTiming.mark("本地检查")
         var data: SongURLData?
         var resolvedURL: URL?
         var officialQuality: AudioQuality?
@@ -3103,6 +3122,7 @@ final class PlayerService: ObservableObject {
             self.isBuffering = self.engine.state == .loading
             self.updateLyricsCursor(at: self.livePlaybackTime)
             if self.engine.state == .playing {
+                CutTiming.finish()
                 // Audio is really flowing now: claim the session and
                 // Now Playing ownership at this moment, not only when
                 // metadata was written before buffering finished.
@@ -3149,6 +3169,7 @@ final class PlayerService: ObservableObject {
         offlineLease: OfflinePlaybackLease? = nil,
         resumeAt: TimeInterval = 0
     ) async -> ResolvedURLLoadResult {
+        CutTiming.mark("找源")
         guard generation == resolveGeneration else {
             if let cacheLease { releaseAudioCacheLease(cacheLease) }
             if let offlineLease { Task { try? await OfflineStore.shared.release(offlineLease) } }
@@ -3189,6 +3210,7 @@ final class PlayerService: ObservableObject {
         zzTrace("install start=\(initialPosition) resumeAt=\(resumeAt) file=\(asset.url.isFileURL) ext=\(asset.url.pathExtension)")
         let extendedBuffer = !asset.url.isFileURL
             && ["lossless", "hires", "jyeffect", "sky", "jymaster"].contains(servedQuality ?? "")
+        CutTiming.mark("装载准备")
         let loaded = await engine.load(asset.url, identifier: track.id, startAt: initialPosition,
                                        autoplay: isPlaying, bufferDuration: extendedBuffer ? 16 : 8)
         guard generation == resolveGeneration, installationID == engineInstallationID else { return .superseded }
@@ -3524,7 +3546,7 @@ final class PlayerService: ObservableObject {
         let generation = resolveGeneration
         Task { @MainActor [weak self] in
             // Let the current song's own first sound win the network.
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard let self, self.isPlaying, !self.isBuffering,
                   self.currentTrack?.id == pair.current,
                   self.crossfade == nil, !self.crossfadeArming,
@@ -3561,7 +3583,7 @@ final class PlayerService: ObservableObject {
         nextAddressWarm = (currentID, next.id, quality, Task { @MainActor [weak self] in
             // Let the current song's own first sound win the
             // network before spending anything on the next one.
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let self, !Task.isCancelled, self.isPlaying, !self.isBuffering,
                   self.currentTrack?.id == currentID,
                   self.nextCandidates().first?.track.id == next.id,

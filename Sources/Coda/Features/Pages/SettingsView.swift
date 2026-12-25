@@ -383,6 +383,7 @@ struct SettingsQuickPanelView: View {
     @ObservedObject private var customSources = CustomSourceStore.shared
     @State private var ownershipDiagnostic = ""
     @State private var coverDiagnostic = ""
+    @State private var cutDiagnostic = ""
 
     var body: some View {
         NavigationStack {
@@ -519,6 +520,10 @@ struct SettingsQuickPanelView: View {
                         SettingsInfoRow(icon: "magnifyingglass", title: "动态封面最近查找结果",
                                         subtitle: coverDiagnostic)
                     }
+                    if !cutDiagnostic.isEmpty {
+                        SettingsInfoRow(icon: "timer", title: "切歌计时",
+                                        subtitle: cutDiagnostic)
+                    }
                 } header: {
                     SettingsGroupHeader("维护与诊断")
                 }
@@ -545,6 +550,7 @@ struct SettingsQuickPanelView: View {
         ownershipDiagnostic = [ownership, snapshot.isEmpty ? "" : "当前：\(snapshot)"]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
+        cutDiagnostic = CutTiming.lastReport
         coverDiagnostic = [MotionCoverStore.shared.lastDiagnostic,
                            OfficialDynamicCoverStore.shared.lastDiagnostic,
                            NowPlayingManager.lastLockDiagnostic,

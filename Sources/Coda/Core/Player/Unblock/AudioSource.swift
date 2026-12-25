@@ -129,9 +129,11 @@ extension AudioQuality {
 
     /// Catch-up window after the first acceptable-but-below-target
     /// stream: lossless requests wait longer, because the scripts
-    /// that can serve FLAC are usually the slower ones.
+    /// that can serve FLAC are usually the slower ones. Kept short:
+    /// every second here is silence after a tap, and a 320k stream
+    /// already in hand beats six seconds of nothing.
     var unblockCatchUpWindow: TimeInterval {
-        unblockRank >= AudioQuality.lossless.unblockRank ? 6.5 : 2.5
+        unblockRank >= AudioQuality.lossless.unblockRank ? 2.5 : 1.2
     }
 }
 

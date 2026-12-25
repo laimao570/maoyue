@@ -351,7 +351,10 @@ enum UnblockResolver {
                 probeDone = true
                 fallback = verified
                 if raceDone { return await settle() }
-                let window = quality.unblockCatchUpWindow
+                let window = verified.unverified
+                    && (verified.quality?.meetsUnblockTarget(quality) ?? false)
+                    ? min(0.6, quality.unblockCatchUpWindow)
+                    : quality.unblockCatchUpWindow
                 tasks.append(Task {
                     try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
                     continuation.yield(.fallbackDeadline)
@@ -499,8 +502,8 @@ enum UnblockResolver {
                 // spend quota; Qishui waits longer because it
                 // downloads the whole file. Nobody is dropped: every
                 // source still launches if nobody has won by then.
-                var delay = min(Double(index) * 0.15, 0.45)
-                if source.id == .qishui, sources.count > 1 { delay = max(delay, 2) }
+                var delay = min(Double(index) * 0.06, 0.18)
+                if source.id == .qishui, sources.count > 1 { delay = max(delay, 1.2) }
                 group.addTask {
                     if delay > 0 {
                         try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -581,8 +584,14 @@ enum UnblockResolver {
                             // only earns the other sources a short
                             // grace — they were racing in parallel
                             // the whole time.
+                            // An unverified stream that already
+                            // meets the tier only earns a short
+                            // grace for a verified rival, not the
+                            // full below-target window.
                             let window = stream.catchUpExhausted
-                                ? min(0.35, quality.unblockCatchUpWindow)
+                                || (stream.unverified
+                                    && (stream.quality?.meetsUnblockTarget(quality) ?? false))
+                                ? min(0.6, quality.unblockCatchUpWindow)
                                 : quality.unblockCatchUpWindow
                             group.addTask {
                                 try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
@@ -921,7 +930,7 @@ enum UnblockResolver {
 
         if officialFirst { launchOfficial() } else { launchUnblock() }
         tasks.append(Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 120_000_000)
             continuation.yield(.launchOtherSide)
         })
         let deadline = purpose == .playback ? 50.0 : 18.0
@@ -957,7 +966,10 @@ enum UnblockResolver {
                 // now if they have not already, and a below-tier
                 // full stream opens the catch-up window.
                 launchUnblock()
-                if let candidate, !candidate.isTrial { armCatchUp() }
+                if let candidate, !candidate.isTrial {
+                    armCatchUp(exhausted: candidate.unverified
+                        && (candidate.quality?.meetsUnblockTarget(quality) ?? false))
+                }
                 if unblockDone { return bestResult() }
             case .unblock(let result):
                 unblockDone = true
@@ -971,7 +983,11 @@ enum UnblockResolver {
                                               officialError: officialError)
                 }
                 launchOfficial()
-                if let source = result.source { armCatchUp(exhausted: source.catchUpExhausted) }
+                if let source = result.source {
+                    armCatchUp(exhausted: source.catchUpExhausted
+                        || (source.unverified
+                            && (source.quality?.meetsUnblockTarget(quality) ?? false)))
+                }
                 if officialDone { return bestResult() }
             }
         }
@@ -1050,7 +1066,7 @@ enum StreamProbe {
     /// race) hostage. Callers pass a shorter budget when the probe
     /// sits serially in front of other work.
     static func validate(_ stream: UnblockStream, durationMS: Int,
-                         timeout: TimeInterval = 2.5) async -> Result {
+                         timeout: TimeInterval = 1.5) async -> Result {
         if stream.probed { return .accepted(stream) }
         if stream.url.isFileURL {
             var accepted = stream
@@ -1073,7 +1089,7 @@ enum StreamProbe {
             return .rejected
         }
         var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
+        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -1103,7 +1119,7 @@ enum StreamProbe {
         do {
             for try await byte in bytes {
                 header.append(byte)
-                if header.count >= 4096 { break }
+                if header.count >= 1024 { break }
             }
         } catch {
             return header.isEmpty ? .accepted(unverified(stream)) : finish(stream, header: header,

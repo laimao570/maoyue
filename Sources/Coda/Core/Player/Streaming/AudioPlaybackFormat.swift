@@ -4,6 +4,25 @@
 @preconcurrency import AVFoundation
 
 enum AudioPlaybackFormat {
+    /// Same address probed again (preload deck, then the cut):
+    /// the format cannot have changed, skip the second fetch.
+    private static let cacheLock = NSLock()
+    private static var cache: [String: AVAudioFormat] = [:]
+
+    private static func cached(_ url: URL) -> AVAudioFormat? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cache[url.absoluteString]
+    }
+
+    private static func store(_ format: AVAudioFormat?, for url: URL) {
+        guard let format else { return }
+        cacheLock.lock()
+        if cache.count > 64 { cache.removeAll() }
+        cache[url.absoluteString] = format
+        cacheLock.unlock()
+    }
+
     /// Resume-once box for the format-load timeout race.
     private final class RaceState: @unchecked Sendable {
         private let lock = NSLock()
@@ -43,17 +62,20 @@ enum AudioPlaybackFormat {
         // could hold the cut hostage before buffering even starts.
         // Cap it — past the cap the deck starts on its default
         // output format and sound wins over sample-rate matching.
+        if let hit = cached(url) { return hit }
         let state = RaceState()
-        return await withCheckedContinuation { continuation in
+        let format = await withCheckedContinuation { continuation in
             state.install(continuation)
             Task {
                 state.resume(await loadRemote(from: url))
             }
             Task {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                try? await Task.sleep(nanoseconds: 400_000_000)
                 state.resume(nil)
             }
         }
+        store(format, for: url)
+        return format
     }
 
     private static func loadRemote(from url: URL) async -> AVAudioFormat? {

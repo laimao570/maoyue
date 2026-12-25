@@ -1120,10 +1120,10 @@ enum NeteaseAPI {
                     // Staggered launch: the top tier usually answers
                     // in time and the lower probes never spend an API
                     // call; a missing or slow top tier lets the next
-                    // join after 300 ms instead of after a full
+                    // join after 120 ms instead of after a full
                     // serial round trip.
                     if index > 0 {
-                        try await Task.sleep(nanoseconds: UInt64(index) * 300_000_000)
+                        try await Task.sleep(nanoseconds: UInt64(index) * 120_000_000)
                     }
                     try context.check(ticket)
                     guard client.authenticationFingerprint == authentication else {

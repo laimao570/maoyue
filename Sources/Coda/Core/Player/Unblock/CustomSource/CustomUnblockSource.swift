@@ -305,10 +305,11 @@ struct CustomUnblockSource: UnblockSource {
                 })
             }
         }
-        func armCatchUp() {
+        func armCatchUp(short: Bool = false) {
             guard !catchUpArmed else { return }
             catchUpArmed = true
-            let window = quality.unblockCatchUpWindow
+            let window = short ? min(0.6, quality.unblockCatchUpWindow)
+                : quality.unblockCatchUpWindow
             tasks.append(Task {
                 try? await Task.sleep(nanoseconds: UInt64(window * 1_000_000_000))
                 continuation.yield(.catchUpExpired)
@@ -365,7 +366,8 @@ struct CustomUnblockSource: UnblockSource {
                     if best == nil || Self.isBetter(stream, than: best!.stream) {
                         best = (stream, job.scriptID, platform)
                     }
-                    armCatchUp()
+                    armCatchUp(short: stream.unverified
+                        && (stream.quality?.meetsUnblockTarget(quality) ?? false))
                 }
                 if pending.isEmpty, runningCount == 0 {
                     if best != nil { return await finishBest() }
