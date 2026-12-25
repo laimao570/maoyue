@@ -220,6 +220,10 @@ final class SettingsManager: ObservableObject {
         static let skipSilence = "settings.skipSilenceEnabled"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
+        /// Phone bottom bar (Safari-style capsule bar) preferences.
+        static let bottomBarScrollShrink = "settings.bottomBarScrollShrinkEnabled"
+        static let bottomBarSyncedLyrics = "settings.bottomBarSyncedLyricsEnabled"
+        static let twoFingerLongPressQuickPanel = "settings.twoFingerLongPressQuickPanelEnabled"
     }
 
     @Published var audioQuality: AudioQuality {
@@ -553,6 +557,28 @@ final class SettingsManager: ObservableObject {
             )
         }
     }
+
+    /// Phone bottom bar shrinks while scrolling down and expands again
+    /// scrolling up / back at the top (Safari-style). On by default.
+    /// Manual shrink/expand by swiping the centre capsule works either way.
+    @Published var bottomBarScrollShrinkEnabled: Bool {
+        didSet { UserDefaults.standard.set(bottomBarScrollShrinkEnabled, forKey: Keys.bottomBarScrollShrink) }
+    }
+
+    /// Centre mini-player capsule's second line shows the realtime synced
+    /// lyric instead of the artist. Off by default.
+    @Published var bottomBarSyncedLyricsEnabled: Bool {
+        didSet { UserDefaults.standard.set(bottomBarSyncedLyricsEnabled, forKey: Keys.bottomBarSyncedLyrics) }
+    }
+
+    /// Two-finger long press on the bottom bar opens the quick-plugin
+    /// panel. On by default; the settings top-left entry stays either way.
+    @Published var twoFingerLongPressQuickPanelEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(twoFingerLongPressQuickPanelEnabled,
+                                      forKey: Keys.twoFingerLongPressQuickPanel)
+        }
+    }
     private init() {
         let defaults = UserDefaults.standard
         audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init(rawValue:)) ?? .exhigh
@@ -623,5 +649,11 @@ final class SettingsManager: ObservableObject {
             max(storedAmbientBackgroundIntensity, Self.mainWindowAmbientBackgroundIntensityRange.lowerBound),
             Self.mainWindowAmbientBackgroundIntensityRange.upperBound
         )
+        bottomBarScrollShrinkEnabled =
+            defaults.object(forKey: Keys.bottomBarScrollShrink) as? Bool ?? true
+        bottomBarSyncedLyricsEnabled =
+            defaults.object(forKey: Keys.bottomBarSyncedLyrics) as? Bool ?? false
+        twoFingerLongPressQuickPanelEnabled =
+            defaults.object(forKey: Keys.twoFingerLongPressQuickPanel) as? Bool ?? true
     }
 }

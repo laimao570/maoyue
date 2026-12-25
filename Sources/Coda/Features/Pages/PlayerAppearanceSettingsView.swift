@@ -150,7 +150,8 @@ struct PlayerAppearanceSettingsView: View {
             let apple = MotionCoverStore.shared.lastDiagnostic
             let official = OfficialDynamicCoverStore.shared.lastDiagnostic
             let lock = NowPlayingManager.lastLockDiagnostic
-            diagnostic = [apple, official, lock]
+            diagnostic = [apple, official, lock,
+                          NowPlayingManager.lockArtworkSnapshot()]
                 .filter { !$0.isEmpty && $0 != "暂无记录" }
                 .joined(separator: "\n")
             let ownership = NowPlayingManager.lastOwnershipDiagnostic

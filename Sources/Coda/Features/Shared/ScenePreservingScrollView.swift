@@ -316,15 +316,14 @@ private struct SceneScrollProbe: UIViewRepresentable {
             if gesture.state == .began { connect() }
         }
 
-        /// Legacy (pre-iOS 26) bottom-bar shrink: feed user-driven offset
-        /// changes of the primary scroll view to the tracker. iOS 26 uses
-        /// the system tab-bar minimize behaviour instead, so nothing is
-        /// observed there. Programmatic offsets are reported as such and
-        /// the policy ignores them.
+        /// Phone bottom-bar shrink: feed user-driven offset changes of the
+        /// primary scroll view to the tracker on every iOS version (the
+        /// Safari-style capsule bar is custom chrome, not the system tab
+        /// bar). Programmatic offsets are reported as such and the policy
+        /// ignores them; the bar itself decides whether the setting is on.
         private func attachShrinkObservation(_ scroll: UIScrollView) {
             guard isPrimaryContent, bottomBarShrinkTracker != nil,
                   UIDevice.current.userInterfaceIdiom == .phone else { return }
-            if #available(iOS 26.0, *) { return }
             guard shrinkScrollView !== scroll else { return }
             detachShrinkObservation()
             shrinkScrollView = scroll

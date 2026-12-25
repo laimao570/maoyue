@@ -32,6 +32,108 @@ final class NowPlayingManager {
         log.info("\(text, privacy: .public)")
     }
 
+    // MARK: - Animated-artwork diagnostics (device-localisable)
+    //
+    // "Mounted" in our code only means we wrote nowPlayingInfo;
+    // the system may never request the handlers (it only does
+    // while someone is viewing the artwork), may reject the
+    // file, or may fall back to the static cover for device
+    // conditions (Reduce Motion / low power / thermal). These
+    // counters separate those cases on device: supported keys,
+    // how often the system actually requested preview/video
+    // (and at what size, and whether the file still existed),
+    // the last mounted file's size/duration/codec, and every
+    // nowPlayingInfo write by reason (whole-dictionary rewrites
+    // are the churn that can interrupt artwork loading).
+    private nonisolated static let diagnosticLock = NSLock()
+    private nonisolated(unsafe) static var previewRequestCount = 0
+    private nonisolated(unsafe) static var videoRequestCount = 0
+    private nonisolated(unsafe) static var lastHandlerRequest = "系统尚未请求过预览/视频"
+    private nonisolated(unsafe) static var lastMountDescription = "尚未挂载动态封面"
+    private nonisolated(unsafe) static var publishCounts: [String: Int] = [:]
+    private nonisolated(unsafe) static var recentPublishes: [String] = []
+
+    nonisolated static func notePublish(reason: String) {
+        diagnosticLock.lock()
+        publishCounts[reason, default: 0] += 1
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        recentPublishes.append("\(formatter.string(from: Date())) \(reason)")
+        if recentPublishes.count > 8 { recentPublishes.removeFirst() }
+        diagnosticLock.unlock()
+    }
+
+    private nonisolated static func noteHandlerRequest(
+        kind: String, artworkID: String, size: CGSize, file: URL?) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        var fileText = ""
+        if let file {
+            let bytes = (try? FileManager.default
+                .attributesOfItem(atPath: file.path)[.size] as? NSNumber)?
+                .int64Value ?? -1
+            fileText = bytes >= 0
+                ? "，文件 \(bytes / 1024)KB 存在"
+                : "，文件已不存在（\(file.lastPathComponent)）"
+        }
+        diagnosticLock.lock()
+        if kind == "预览" { previewRequestCount += 1 } else { videoRequestCount += 1 }
+        lastHandlerRequest = "\(formatter.string(from: Date())) 系统请求\(kind)"
+            + " \(Int(size.width))x\(Int(size.height)) id=\(artworkID)\(fileText)"
+        diagnosticLock.unlock()
+        log.info("animated artwork \(kind, privacy: .public) requested id=\(artworkID, privacy: .public)")
+    }
+
+    private nonisolated static func noteMount(_ text: String) {
+        diagnosticLock.lock()
+        lastMountDescription = text
+        diagnosticLock.unlock()
+    }
+
+    /// Live snapshot for the settings diagnostic rows, read at
+    /// display time. Handler counts are per app launch.
+    nonisolated static func lockArtworkSnapshot() -> String {
+        diagnosticLock.lock()
+        let preview = previewRequestCount
+        let video = videoRequestCount
+        let handler = lastHandlerRequest
+        let mount = lastMountDescription
+        let counts = publishCounts
+            .sorted { $0.value > $1.value }
+            .map { "\($0.key)×\($0.value)" }
+            .joined(separator: " ")
+        let recent = recentPublishes.joined(separator: "；")
+        diagnosticLock.unlock()
+        var lines = ["挂载：\(mount)",
+                     "系统请求：预览×\(preview) 视频×\(video)；\(handler)",
+                     "nowPlayingInfo 写入：\(counts.isEmpty ? "无" : counts)"
+                        + (recent.isEmpty ? "" : "；最近：\(recent)")]
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+            var keys: [String] = []
+            if supported.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) { keys.append("3x4") }
+            if supported.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) { keys.append("1x1") }
+            lines.insert("系统支持的动态封面键：\(keys.isEmpty ? "无" : keys.joined(separator: "+"))"
+                            + "（共 \(supported.count) 个）", at: 0)
+        } else {
+            lines.insert("系统低于 iOS 26，无动态封面键", at: 0)
+        }
+        let thermal: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: thermal = "正常"
+        case .fair: thermal = "略高"
+        case .serious: thermal = "高（系统可能只显示预览图）"
+        case .critical: thermal = "严重（系统可能只显示预览图）"
+        @unknown default: thermal = "未知"
+        }
+        lines.append("设备条件：减少动态效果 \(UIAccessibility.isReduceMotionEnabled ? "开（系统只显示预览图）" : "关")"
+                        + "，低电量 \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开（系统只显示预览图）" : "关")"
+                        + "，温度 \(thermal)")
+        #endif
+        return lines.joined(separator: "\n")
+    }
+
     /// Last Now Playing ownership claim outcome, persisted for the
     /// settings diagnostic: the media Dynamic Island belongs to
     /// whichever app the system considers primary, and on device
@@ -145,10 +247,6 @@ final class NowPlayingManager {
     /// surface repeatedly reporting an old track cannot spin it.
     private var tokenRecoveryTask: Task<Void, Never>?
     private var lastTokenRecovery: Date?
-    /// One background square-variant conversion at a time: it is
-    /// the secondary variant, and parallel re-encodes of stale
-    /// segments would starve the next segment's render.
-    private var squareVariantInFlight = false
     #endif
 
     private init() {}
@@ -385,7 +483,7 @@ final class NowPlayingManager {
                info[MPMediaItemPropertyPlaybackDuration] as? TimeInterval != duration {
                 info[MPMediaItemPropertyPlaybackDuration] = duration; changed = true
             }
-            if changed { publishInfo() }
+            if changed { publishInfo(reason: "元数据修正") }
             refreshSystemCardLyric(force: true)
             refreshLikeState()
             return
@@ -400,6 +498,8 @@ final class NowPlayingManager {
         baseArtist = track.artistNames
         displayedArtist = track.artistNames
         mountedArtworkIDs = [:]
+        lastHeartbeatPublish = nil
+        lastReassert = nil
         lastWrittenElapsed = nil
         lastWrittenRate = nil
         lastElapsedWriteDate = nil
@@ -418,6 +518,7 @@ final class NowPlayingManager {
         ]
         // New track: info has no artwork keys, so writing it now clears
         // the previous track's static + animated artwork immediately.
+        Self.notePublish(reason: "切歌元数据")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
         refreshLikeState()
@@ -427,6 +528,9 @@ final class NowPlayingManager {
         let generation = dynamicArtworkGeneration
         artworkTask = Task { [weak self] in
             guard let self else { return }
+            #if os(iOS)
+            Self.recordLockDiagnostic("已切歌，等待封面图后挂锁屏层")
+            #endif
             // 512px square static art for the system card. Larger
             // art (1024px) is what engaged the system's automatic
             // fullscreen lock-screen presentation; keeping the
@@ -451,7 +555,7 @@ final class NowPlayingManager {
                     let bounded = Self.boundedArtwork(image, maxSide: 512)
                     let artwork = MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
                     self.info[MPMediaItemPropertyArtwork] = artwork
-                    self.publishInfo()
+                    self.publishInfo(reason: "静态封面")
                 }
                 if let image = await ImageCache.shared.image(for: url, onCachedImage: apply) {
                     apply(image)
@@ -467,7 +571,7 @@ final class NowPlayingManager {
                     let bounded = Self.boundedArtwork(cover, maxSide: 512)
                     info[MPMediaItemPropertyArtwork] =
                         MPMediaItemArtwork(boundsSize: bounded.size) { _ in bounded }
-                    publishInfo()
+                    publishInfo(reason: "静态封面兜底")
                 }
                 await applyDynamicArtwork(for: track, cover: cover,
                                           generation: generation, token: token)
@@ -575,6 +679,7 @@ final class NowPlayingManager {
         // Both layers off: drop any animated artwork a previous
         // setting mounted, or its segment keeps looping forever.
         if !settings.motionCoverEnabled, !settings.lyricCoverEnabled {
+            Self.recordLockDiagnostic("官方动态与封面歌词开关均关闭，不挂锁屏层")
             clearAnimatedArtwork()
             return
         }
@@ -602,8 +707,14 @@ final class NowPlayingManager {
         // layer untouched. The lyric layer polls for lyrics, so
         // late-arriving lyrics still mount.
         var mountedLowerLayer = false
-        if settings.lyricCoverEnabled,
-           PlayerService.shared.currentTrack?.id == track.id {
+        if settings.lyricCoverEnabled {
+            // Not gated on PlayerService's current id: during a
+            // crossfade/preload handover it can lag this track,
+            // and the old gate silently skipped the lyric layer
+            // for the whole song. The orchestrator waits for
+            // the id to match before reading lyrics (they
+            // belong to the player's track) and says so in the
+            // diagnostic while it waits.
             startLyricCover(track: track, cover: cover,
                                generation: generation, token: token)
             mountedLowerLayer = true
@@ -640,31 +751,30 @@ final class NowPlayingManager {
         // renders, whole song upgrades behind it (the system
         // loops animated artwork on its own clock from frame
         // zero, so alignment is chosen at mount time by trimming).
-        if settings.lyricCoverEnabled,
-           PlayerService.shared.currentTrack?.id == track.id {
+        if settings.lyricCoverEnabled {
             startLyricCover(track: track, cover: cover,
                                generation: generation, token: token)
         }
     }
 
 
-    // MARK: - Lyric-cover scheduling (segments first, whole upgrade)
+    // MARK: - Lyric-cover scheduling (segments; whole only if <30 s)
 
     /// Lock-screen animated artwork plays from frame zero on the
     /// system's clock and cannot be seeked, so alignment is
-    /// chosen at mount time. Segments first: the first 8 s
-    /// segment renders the moment lyrics arrive, starting at the
+    /// chosen at mount time. Segments: the first 8 s segment
+    /// renders the moment lyrics arrive, starting at the
     /// current position, and mounts as soon as it lands — a
-    /// segment that lands late is passthrough-trimmed to the
-    /// current position + 0.6 s and mounted, never discarded
+    /// segment that lands late is trimmed to the current
+    /// position + 0.6 s and mounted, never discarded
     /// (discarding late segments is what livelocked the old
-    /// pipeline into a whole song of static cover). Behind the
-    /// segments the whole song renders at low priority (no
-    /// heavy-work slot, pauses for segment renders, 60 s
-    /// timeout); when it lands it is trimmed to the current
-    /// position and replaces the segments, ending boundary
-    /// risk for the rest of the song. Whole timeout/failure
-    /// leaves the segments running. An official-dynamic mount
+    /// pipeline into a whole song of static cover). Later
+    /// segments run 20 s (inside the system's preferred <30 s
+    /// loop, fewer artworkID changes). A whole-song file
+    /// mounts only when its trimmed remainder fits that
+    /// preference; the old unconditional whole upgrade could
+    /// cancel working segments behind a minutes-long file the
+    /// system silently ignores. An official-dynamic mount
     /// cancels both tasks. Starts immediately on an
     /// official-cache miss; token cancellation stops everything
     /// on track change.
@@ -690,7 +800,7 @@ final class NowPlayingManager {
             wholeText = "渲染超时（\(Int(Self.lyricWholeTimeoutSeconds))s）已取消，继续分段"
         case .failed(let reason):
             wholeText = "失败（\(reason)），继续分段"
-        case .skippedTooLong: wholeText = "歌曲过长不渲染，分段模式"
+        case .skippedTooLong: wholeText = "整首超系统偏好时长不挂载，分段模式"
         }
         Self.recordLockDiagnostic(
             "封面歌词当前挂载：\(mountedText)；整首：\(wholeText)"
@@ -814,16 +924,37 @@ final class NowPlayingManager {
                 && currentTrack?.id == track.id
         }
         var lyrics: [TimedLyricLine] = []
+        var waitedSeconds = 0
         while current() {
-            if let lines = PlayerService.shared.lyrics?.synchronizedLines,
+            // Lyrics belong to the player's current track; only
+            // read them once it is this track (crossfade and
+            // preload handovers can lag the metadata).
+            if PlayerService.shared.currentTrack?.id == track.id,
+               let lines = PlayerService.shared.lyrics?.synchronizedLines,
                !lines.isEmpty {
                 lyrics = lines
                 break
             }
+            waitedSeconds += 1
+            if waitedSeconds % 10 == 0 {
+                let matched = PlayerService.shared.currentTrack?.id == track.id
+                let lineCount = PlayerService.shared.lyrics?
+                    .synchronizedLines.count ?? 0
+                recordLyricDiagnostic(
+                    note: "等待歌词 \(waitedSeconds)s"
+                        + "（播放器曲目\(matched ? "已匹配" : "未匹配本曲")"
+                        + "，同步歌词 \(lineCount) 行）")
+            }
             // Lyrics may land after the cover layer is chosen.
             try? await Task.sleep(for: .seconds(1))
         }
-        guard current(), !lyrics.isEmpty else { return }
+        guard current(), !lyrics.isEmpty else {
+            if generation == dynamicArtworkGeneration {
+                recordLyricDiagnostic(
+                    note: "歌词层退出：\(token.isCancelled ? "封面任务被取消" : "开关关闭或曲目已变")")
+            }
+            return
+        }
         let lastEnd = lyrics.map {
             LyricCoverTiming.lineEnd($0, next: nil)
         }.max() ?? 0
@@ -840,7 +971,15 @@ final class NowPlayingManager {
             ? LyricDuetLayout.sides(for: lyrics,
                                     artists: track.artists.map(\.name))
             : [:]
-        if duration - 3 > LyricCoverRenderer.maximumWholeSeconds {
+        // Whole-song mount only when the trimmed remainder can
+        // stay inside the system's preferred <30 s loop. A
+        // minutes-long whole file that the system silently
+        // ignores still reported "upgraded" here and cancelled
+        // the working segments — static cover for the rest of
+        // the song. Longer songs stay on segments (8 s first,
+        // then 20 s), and no whole render burns CPU behind
+        // them. Short songs keep the whole-file path.
+        if duration > 31 {
             lyricWholeState = .skippedTooLong
             recordLyricDiagnostic(note: "首段渲染中")
             startLyricSegments(track: track, cover: cover,
@@ -984,9 +1123,18 @@ final class NowPlayingManager {
                 && SettingsManager.shared.lyricCoverEnabled
                 && currentTrack?.id == track.id
         }
+        // Never mount a remainder beyond the system's
+        // preferred <30 s loop (seek-back realign included):
+        // a silently-ignored long file reads as "mounted" here
+        // and strands the lock screen on the static cover.
+        let wholeDuration = (try? await AVURLAsset(url: whole)
+            .load(.duration).seconds) ?? 0
         for attempt in 0..<2 {
             let playing = player?.isPlaying == true
             let target = max(0, lyricPosition()) + (playing ? 0.6 : 0)
+            if wholeDuration > 0, wholeDuration - target > 28 {
+                return (false, "整首剩余 \(Int(wholeDuration - target))s 超系统偏好时长，不挂载")
+            }
             let trimToken = CoverWorkToken()
             token.onCancel { trimToken.cancel() }
             let url: URL
@@ -1000,7 +1148,7 @@ final class NowPlayingManager {
                 return (false, "整首裁剪被取消")
             }
             guard current() else { return (false, "整首挂载时歌曲已切换") }
-            _ = await Self.previewImage(for: url, fallback: cover)
+            _ = await Self.previewImage(for: url)
             if playing, player?.isPlaying == true {
                 let now = lyricPosition()
                 // Seeked (or the trim ran long) while trimming:
@@ -1058,7 +1206,6 @@ final class NowPlayingManager {
     private func runLyricSegments(track: Track, cover: UIImage,
                                   generation: Int,
                                   token: CoverWorkToken) async {
-        let segmentLength = LyricCoverRenderer.segmentSeconds
         func current() -> Bool {
             generation == dynamicArtworkGeneration && !Task.isCancelled
                 && !token.isCancelled
@@ -1069,7 +1216,8 @@ final class NowPlayingManager {
         var mountedAny = false
         while current() {
             if case .upgraded = lyricWholeState { return }
-            guard let lyrics = PlayerService.shared.lyrics,
+            guard PlayerService.shared.currentTrack?.id == track.id,
+                  let lyrics = PlayerService.shared.lyrics,
                   !lyrics.synchronizedLines.isEmpty else {
                 // Lyrics may land after the cover layer is chosen.
                 try? await Task.sleep(for: .seconds(1))
@@ -1088,6 +1236,14 @@ final class NowPlayingManager {
             // current position and renders at once — no waiting
             // for a future boundary while the static cover shows.
             let start = segmentStart ?? max(0, lyricPosition())
+            // First segment short (8 s) so lyrics appear fast;
+            // later segments 20 s — still inside the system's
+            // preferred <30 s loop, but a new artworkID (and a
+            // fresh system artwork load) every 20 s instead of
+            // every 8 s, with a wider pre-render window.
+            let segmentLength = mountedAny
+                ? LyricCoverRenderer.subsequentSegmentSeconds
+                : LyricCoverRenderer.segmentSeconds
             let segmentToken = CoverWorkToken()
             lyricSegmentToken = segmentToken
             token.onCancel { segmentToken.cancel() }
@@ -1124,7 +1280,7 @@ final class NowPlayingManager {
                 // Pre-extract the preview frame while waiting for
                 // the boundary: doing it after would mount every
                 // segment late by the decode time.
-                _ = await Self.previewImage(for: url, fallback: cover)
+                _ = await Self.previewImage(for: url)
                 let result = await mountLyricSegment(
                     url, start: start, duration: segmentLength,
                     track: track, cover: cover,
@@ -1258,7 +1414,7 @@ final class NowPlayingManager {
                 url, source: "lyric-\(Int((start * 1000).rounded()))",
                 note: "迟到段裁剪失败（\(reason)），先挂原段")
         case .success(let trimmed):
-            _ = await Self.previewImage(for: trimmed, fallback: cover)
+            _ = await Self.previewImage(for: trimmed)
             let deadline = Date().addingTimeInterval(2)
             while lyricPosition() < target - 0.02, Date() < deadline,
                   current(), player?.isPlaying == true {
@@ -1315,7 +1471,7 @@ final class NowPlayingManager {
         info[tallKey] = nil
         info[squareKey] = nil
         mountedArtworkIDs = [:]
-        publishInfo()
+        publishInfo(reason: "清除动态封面")
     }
 
     /// Mounts one video as animated artwork on every key the
@@ -1364,12 +1520,27 @@ final class NowPlayingManager {
         if !supported.contains(tallKey) {
             Self.recordLockDiagnostic("系统只支持方形动态封面键，锁屏可能不显示")
         }
-        let ratio = await Self.aspectRatio(of: video)
+        // Validate the file BEFORE claiming a mount. The old
+        // path defaulted an unreadable file's aspect to 0.75,
+        // fell back to a cover-filled preview when frame zero
+        // would not decode, published anyway, and returned
+        // true — which cancelled the lyric layer for the rest
+        // of the song behind a file the system could only
+        // ignore (stale/corrupt official cache, bad trim).
+        // A refusal here lets the caller fall through to the
+        // lyric layer instead.
+        guard let probe = await Self.probeAsset(video) else {
+            Self.noteMount("挂载被拒（\(source)）：文件不可读或无视频轨 "
+                + video.lastPathComponent)
+            return false
+        }
         guard stillCurrent() else { return false }
+        let ratio = probe.ratio
 
-        // One variant: convert if needed, extract the preview,
-        // mount and publish. True when this key now holds exactly
-        // this artwork (including "already mounted").
+        // One variant: convert if needed, validate, extract the
+        // preview, stage the file, mount and publish. True
+        // when this key now holds exactly this artwork
+        // (including "already mounted").
         func mountVariant(_ variantKey: String, targetSize: CGSize,
                           nativeRatio: Double) async -> Bool {
             let url: URL
@@ -1379,23 +1550,72 @@ final class NowPlayingManager {
                 of: video, targetSize: targetSize) {
                 url = converted
             } else {
+                Self.noteMount("挂载被拒（\(source)）：比例转换失败 "
+                    + "\(probe.width)x\(probe.height)")
                 return false
             }
             guard stillCurrent() else { return false }
-            let artworkID = "\(key)-\(source)-\(url.lastPathComponent)"
-            // Already mounted exactly this: no preview extraction,
-            // no now-playing rewrite, no system artwork re-read.
+            guard let finalProbe = await Self.probeAsset(url),
+                  abs(finalProbe.ratio - nativeRatio) <= 0.06 else {
+                // A corrupt converted cache would otherwise be
+                // reused (and refused) for this song forever.
+                if url != video { try? FileManager.default.removeItem(at: url) }
+                Self.noteMount("挂载被拒（\(source)）：挂载文件校验失败 "
+                    + url.lastPathComponent)
+                return false
+            }
+            // Short opaque ID. The old ID embedded the whole
+            // artwork key (album/artist/cover URL with slashes);
+            // the system only needs a stable change detector.
+            // File identity is included so changed content under
+            // the same name still gets a fresh ID.
+            let artworkID = Self.artworkID(
+                key: key, source: source, targetSize: targetSize,
+                identity: Self.fileIdentity(url))
             if mountedArtworkIDs[variantKey] == artworkID { return true }
-            let preview = await Self.previewImage(
-                for: url, fallback: cover, targetSize: targetSize)
+            guard let preview = await Self.previewImage(
+                for: url, targetSize: targetSize) else {
+                // No first frame, no mount: a cover-filled
+                // substitute preview neither matches frame zero
+                // nor shows the lyric column, and the system
+                // may reject the artwork for the mismatch.
+                Self.noteMount("挂载被拒（\(source)）：首帧预览抽取失败 "
+                    + "\(finalProbe.description)")
+                return false
+            }
+            guard stillCurrent() else { return false }
+            // Stage outside Caches: the handler's file URL must
+            // stay valid for the artwork's whole lifetime, but
+            // the render caches prune old segments and iOS may
+            // purge Caches under storage pressure — either one
+            // deletes the mounted file from under the system.
+            guard let staged = Self.stageArtworkFile(url, artworkID: artworkID)
+            else {
+                Self.noteMount("挂载被拒（\(source)）：文件暂存失败 "
+                    + url.lastPathComponent)
+                return false
+            }
             guard stillCurrent() else { return false }
             info[variantKey] = MPMediaItemAnimatedArtwork(
                 artworkID: artworkID,
-                previewImageRequestHandler: { _ in preview },
-                videoAssetFileURLRequestHandler: { _ in url }
+                previewImageRequestHandler: { size in
+                    Self.noteHandlerRequest(
+                        kind: "预览", artworkID: artworkID, size: size,
+                        file: nil)
+                    return preview
+                },
+                videoAssetFileURLRequestHandler: { size in
+                    Self.noteHandlerRequest(
+                        kind: "视频", artworkID: artworkID, size: size,
+                        file: staged)
+                    return staged
+                }
             )
             mountedArtworkIDs[variantKey] = artworkID
-            publishInfo()
+            Self.noteMount("\(source) id=\(artworkID) \(finalProbe.description)"
+                + (finalProbe.duration > 30
+                    ? "（超系统偏好的 30s，系统可能忽略）" : ""))
+            publishInfo(reason: "动态封面挂载(\(source))")
             return true
         }
 
@@ -1421,46 +1641,110 @@ final class NowPlayingManager {
         return tallMounted
     }
 
-    /// Square variant mount for the background task above; split
-    /// out because the nested `mountVariant` closure cannot be
-    /// captured by the unstructured task. Re-checks that the tall
-    /// artwork it belongs to is still mounted before publishing.
-    private func mountSquareVariant(video: URL, source: String, key: String,
-                                    cover: UIImage, generation: Int,
-                                    ratio: Double,
-                                    tallArtworkID: String?) async -> Bool {
-        guard #available(iOS 26, *) else { return false }
-        let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
-        let squareKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
-        func stillCurrent() -> Bool {
-            generation == dynamicArtworkGeneration && key == currentKey
-                && mountedArtworkIDs[tallKey] == tallArtworkID
+    private struct AssetProbe {
+        let duration: TimeInterval
+        let width: Int
+        let height: Int
+        let codec: String
+        let frameRate: Double
+        let bytes: Int64
+        var ratio: Double { height > 0 ? Double(width) / Double(height) : 0 }
+        var description: String {
+            "\(width)x\(height) \(codec) "
+                + "\(String(format: "%.1f", frameRate))fps "
+                + "\(String(format: "%.1f", duration))s \(bytes / 1024)KB"
         }
-        guard stillCurrent() else { return false }
-        let size = CGSize(width: 720, height: 720)
-        let url: URL
-        if abs(ratio - 1) <= 0.06 {
-            url = video
-        } else if let converted = await Self.convertedVersion(
-            of: video, targetSize: size) {
-            url = converted
-        } else {
-            return false
+    }
+
+    /// Reads the facts a mount decision needs. Nil when the
+    /// file has no readable video track, no duration, or is
+    /// implausibly small — never a guessed aspect ratio.
+    private static func probeAsset(_ url: URL) async -> AssetProbe? {
+        let bytes = (try? FileManager.default
+            .attributesOfItem(atPath: url.path)[.size] as? NSNumber)?
+            .int64Value ?? 0
+        guard bytes >= 10_000 else { return nil }
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let duration = try? await asset.load(.duration),
+              duration.seconds > 0.2,
+              let size = try? await track.load(.naturalSize),
+              let transform = try? await track.load(.preferredTransform)
+        else { return nil }
+        let rect = CGRect(origin: .zero, size: size).applying(transform)
+        let width = Int(abs(rect.width).rounded())
+        let height = Int(abs(rect.height).rounded())
+        guard width > 0, height > 0 else { return nil }
+        var codec = "未知编码"
+        if let descriptions = try? await track.load(.formatDescriptions),
+           let first = descriptions.first {
+            let subtype = CMFormatDescriptionGetMediaSubType(first)
+            let chars = [24, 16, 8, 0].map {
+                Character(UnicodeScalar(UInt8((subtype >> $0) & 0xFF)))
+            }
+            codec = String(chars)
         }
-        guard stillCurrent() else { return false }
-        let artworkID = "\(key)-\(source)-\(url.lastPathComponent)"
-        if mountedArtworkIDs[squareKey] == artworkID { return true }
-        let preview = await Self.previewImage(
-            for: url, fallback: cover, targetSize: size)
-        guard stillCurrent() else { return false }
-        info[squareKey] = MPMediaItemAnimatedArtwork(
-            artworkID: artworkID,
-            previewImageRequestHandler: { _ in preview },
-            videoAssetFileURLRequestHandler: { _ in url }
-        )
-        mountedArtworkIDs[squareKey] = artworkID
-        publishInfo()
-        return true
+        let frameRate = (try? await track.load(.nominalFrameRate)) ?? 0
+        return AssetProbe(duration: duration.seconds, width: width,
+                          height: height, codec: codec,
+                          frameRate: Double(frameRate), bytes: bytes)
+    }
+
+    private static func artworkID(key: String, source: String,
+                                  targetSize: CGSize,
+                                  identity: String) -> String {
+        let material = "\(key)|\(source)|"
+            + "\(Int(targetSize.width))x\(Int(targetSize.height))|\(identity)"
+        var hash: UInt64 = 1469598103934665603
+        for byte in material.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 1099511628211
+        }
+        return "maoyue-\(String(hash, radix: 16))"
+    }
+
+    /// Hard-links (or copies) the mounted file into Application
+    /// Support under its artworkID, so cache pruning and Caches
+    /// purges cannot delete it while the system holds the URL.
+    /// Keeps the three newest staged files; the just-mounted
+    /// one is never pruned.
+    private static func stageArtworkFile(_ url: URL,
+                                         artworkID: String) -> URL? {
+        let directory = CodaPaths.applicationSupport
+            .appendingPathComponent("now-playing-artwork", isDirectory: true)
+        let staged = directory.appendingPathComponent("\(artworkID).mp4")
+        let manager = FileManager.default
+        let sourceBytes = (try? manager.attributesOfItem(atPath: url.path)[.size]
+            as? NSNumber)?.int64Value ?? -1
+        let stagedBytes = (try? manager.attributesOfItem(atPath: staged.path)[.size]
+            as? NSNumber)?.int64Value ?? -2
+        if sourceBytes != stagedBytes {
+            try? manager.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            try? manager.removeItem(at: staged)
+            do {
+                try manager.linkItem(at: url, to: staged)
+            } catch {
+                do { try manager.copyItem(at: url, to: staged) }
+                catch { return nil }
+            }
+        }
+        if let files = try? manager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let dated = files.sorted {
+                let a = (try? $0.resourceValues(
+                    forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                let b = (try? $1.resourceValues(
+                    forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                return a > b
+            }
+            for (index, file) in dated.enumerated()
+            where index >= 3 && file != staged {
+                try? manager.removeItem(at: file)
+            }
+        }
+        return staged
     }
 
     /// Cached copy of `url` reframed to `targetSize`: the complete
@@ -1557,37 +1841,26 @@ final class NowPlayingManager {
         }
     }
 
-    /// Preview frames and aspect ratios by file identity, so
-    /// re-mounting or upgrading layers does not re-decode frame
-    /// zero from the same file every time.
+    /// Preview frames by file identity, so re-mounting or
+    /// upgrading layers does not re-decode frame zero from the
+    /// same file every time.
     private static var previewCache: [String: UIImage] = [:]
-    private static var aspectCache: [String: Double] = [:]
 
     private static func fileIdentity(_ url: URL) -> String {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return "\(url.path)|\(values?.fileSize ?? 0)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
     }
 
-    private static func aspectRatio(of url: URL) async -> Double {
-        let identity = fileIdentity(url)
-        if let cached = aspectCache[identity] { return cached }
-        let asset = AVURLAsset(url: url)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let size = try? await track.load(.naturalSize),
-              let transform = try? await track.load(.preferredTransform) else { return 0.75 }
-        let rect = CGRect(origin: .zero, size: size).applying(transform)
-        guard rect.height > 0 else { return 0.75 }
-        let ratio = Double(abs(rect.width) / abs(rect.height))
-        if aspectCache.count > 64 { aspectCache.removeAll() }
-        aspectCache[identity] = ratio
-        return ratio
-    }
-
-    /// The preview must match the video's first frame, or the system can
-    /// reject the animated artwork: extract frame zero from the file
-    /// itself instead of handing over the square cover.
-    private static func previewImage(for url: URL, fallback: UIImage,
-                                     targetSize: CGSize = CGSize(width: 720, height: 960)) async -> UIImage {
+    /// The preview must match the video's first frame, or the
+    /// system can reject the animated artwork: extract frame
+    /// zero from the file itself. Nil when frame zero will not
+    /// decode or its aspect does not match the key — the
+    /// caller refuses the mount instead of substituting a
+    /// cover-filled image that shows no lyrics and mismatches
+    /// the video.
+    private static func previewImage(
+        for url: URL,
+        targetSize: CGSize = CGSize(width: 720, height: 960)) async -> UIImage? {
         let identity = fileIdentity(url)
         if let cached = previewCache[identity] { return cached }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
@@ -1595,26 +1868,16 @@ final class NowPlayingManager {
         // Bounded decode: the preview never needs more than the
         // 720-wide video frame itself.
         generator.maximumSize = CGSize(width: 720, height: 960)
-        if let cgImage = try? await generator.image(at: .zero).image {
-            let preview = UIImage(cgImage: cgImage)
-            if previewCache.count > 24 { previewCache.removeAll() }
-            previewCache[identity] = preview
-            return preview
-        }
-        // Fallback must still match the key's aspect or the
-        // system can reject the artwork: cover-fill the static
-        // cover into the target canvas.
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1
-        return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
-            let scale = max(targetSize.width / max(fallback.size.width, 1),
-                            targetSize.height / max(fallback.size.height, 1))
-            let size = CGSize(width: fallback.size.width * scale,
-                              height: fallback.size.height * scale)
-            fallback.draw(in: CGRect(
-                x: (targetSize.width - size.width) / 2,
-                y: (targetSize.height - size.height) / 2,
-                width: size.width, height: size.height))
-        }
+        guard let cgImage = try? await generator.image(at: .zero).image
+        else { return nil }
+        let preview = UIImage(cgImage: cgImage)
+        let ratio = preview.size.height > 0
+            ? Double(preview.size.width / preview.size.height) : 0
+        let targetRatio = Double(targetSize.width / targetSize.height)
+        guard abs(ratio - targetRatio) <= 0.06 else { return nil }
+        if previewCache.count > 24 { previewCache.removeAll() }
+        previewCache[identity] = preview
+        return preview
     }
     #endif
 
@@ -1622,8 +1885,9 @@ final class NowPlayingManager {
     /// from the player. Every write goes through here: a write
     /// carrying a stale elapsed makes the system card's progress
     /// (and the animated artwork clock) jump backwards.
-    private func publishInfo() {
+    private func publishInfo(reason: String) {
         guard currentKey != nil, !info.isEmpty else { return }
+        Self.notePublish(reason: reason)
         if let player {
             let elapsed = clampedElapsed(player.livePlaybackTime)
             let rate = player.isPlaying ? 1.0 : 0.0
@@ -1641,6 +1905,8 @@ final class NowPlayingManager {
     }
 
     private var lastOwnershipHeartbeat: Date?
+    private var lastHeartbeatPublish: Date?
+    private var lastReassert: (date: Date, rate: Double)?
 
     /// While audio is actually playing, periodically re-claim Now
     /// Playing ownership (throttled). Another app that played while
@@ -1668,12 +1934,28 @@ final class NowPlayingManager {
                 "心跳激活会话失败：\(error.localizedDescription)")
         }
         #endif
+        // Session activation above is the ownership claim; the
+        // whole-dictionary rewrite is not. Rewriting every 10 s
+        // (on top of the artist-row lyric line every few
+        // seconds and a new segment artworkID every segment)
+        // churns nowPlayingInfo constantly, and each rewrite is
+        // a chance for the system to restart/re-validate the
+        // animated artwork instead of ever settling on it. With
+        // animated artwork mounted, rewrite at most once a
+        // minute; without it, keep the old 10 s cadence.
+        let animatedMounted = !mountedArtworkIDs.isEmpty
+        if animatedMounted, let last = lastHeartbeatPublish,
+           Date().timeIntervalSince(last) < 60 {
+            return
+        }
+        lastHeartbeatPublish = Date()
         let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = 1.0
         lastWrittenElapsed = elapsed
         lastWrittenRate = 1.0
         lastElapsedWriteDate = Date()
+        Self.notePublish(reason: "心跳")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
     }
@@ -1720,12 +2002,19 @@ final class NowPlayingManager {
         }
         ensureLyricLineTask()
         guard target != displayedArtist else { return }
+        // Every artist-row change rewrites the whole dictionary.
+        // With animated artwork mounted, coalesce to at most one
+        // write per 1.5 s (the 200 ms poll retries, so a long
+        // line's later segments still appear, just not in a
+        // burst that churns the artwork). Without animated
+        // artwork keep the snappier 0.3 s debounce.
+        let minimumInterval = mountedArtworkIDs.isEmpty ? 0.3 : 1.5
         if !force, let last = lastLyricLinePush,
-           Date().timeIntervalSince(last) < 0.3 { return }
+           Date().timeIntervalSince(last) < minimumInterval { return }
         displayedArtist = target
         lastLyricLinePush = Date()
         info[MPMediaItemPropertyArtist] = target
-        publishInfo()
+        publishInfo(reason: "歌手行歌词")
     }
 
     /// Segment of a long lyric line for the artist row. Width is
@@ -1842,6 +2131,7 @@ final class NowPlayingManager {
         lastElapsedWriteDate = Date()
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        Self.notePublish(reason: seekJump ? "进度跳变" : "播放速率变化")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if rateChanged {
             MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
@@ -1861,12 +2151,19 @@ final class NowPlayingManager {
     /// from Now Playing ownership — there is no URL to configure.)
     func reassertOwnership(elapsed rawElapsed: TimeInterval, rate: Double) {
         guard currentKey != nil, !info.isEmpty else { return }
+        // Deck state callbacks can fire this in bursts; an
+        // identical re-assert within a second only churns the
+        // dictionary (and the animated artwork with it).
+        if let last = lastReassert, last.rate == rate,
+           Date().timeIntervalSince(last.date) < 1 { return }
+        lastReassert = (Date(), rate)
         let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         lastWrittenElapsed = elapsed
         lastWrittenRate = rate
         lastElapsedWriteDate = Date()
+        Self.notePublish(reason: "重申归属")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState =
             rate > 0 ? .playing : .paused
@@ -1895,10 +2192,13 @@ final class NowPlayingManager {
         baseArtist = ""
         displayedArtist = ""
         mountedArtworkIDs = [:]
+        lastHeartbeatPublish = nil
+        lastReassert = nil
         lastWrittenElapsed = nil
         lastWrittenRate = nil
         lastElapsedWriteDate = nil
         info = [:]
+        Self.notePublish(reason: "清除")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPRemoteCommandCenter.shared().likeCommand.isActive = false

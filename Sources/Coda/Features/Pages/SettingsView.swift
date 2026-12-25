@@ -114,6 +114,17 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "play.tv", title: "播放页官方 MV 完整播放",
                                       subtitle: "已开启：播放页静音完整播放官方 MV，点按全屏可开声；关闭后播放页只显示封面，不加载 MV。锁屏不挂 MV。",
                                       isOn: $settings.mvCoverEnabled)
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                    SettingsToggleRow(icon: "capsule", title: "底栏滚动自动收缩",
+                                      subtitle: "向下滚动页面时底栏收缩成小胶囊，向上滚动或回到顶部展开。中央胶囊下滑也可手动收缩，收缩后上滑展开。",
+                                      isOn: $settings.bottomBarScrollShrinkEnabled)
+                    SettingsToggleRow(icon: "text.bubble", title: "底栏实时同步歌词",
+                                      subtitle: "中央迷你播放胶囊第二行逐句显示当前歌词；关闭或当前无歌词时显示歌手。",
+                                      isOn: $settings.bottomBarSyncedLyricsEnabled)
+                    SettingsToggleRow(icon: "hand.tap", title: "双指长按打开快捷插件",
+                                      subtitle: "在底栏区域双指长按打开快捷插件面板；本页左上角的快捷插件入口保留。",
+                                      isOn: $settings.twoFingerLongPressQuickPanelEnabled)
+                    }
                     #endif
                     navRow(.coverFlow, icon: "rectangle.stack",
                            title: "Cover Flow", value: nil)
@@ -506,7 +517,8 @@ struct SettingsQuickPanelView: View {
             .joined(separator: "\n")
         coverDiagnostic = [MotionCoverStore.shared.lastDiagnostic,
                            OfficialDynamicCoverStore.shared.lastDiagnostic,
-                           NowPlayingManager.lastLockDiagnostic]
+                           NowPlayingManager.lastLockDiagnostic,
+                           NowPlayingManager.lockArtworkSnapshot()]
             .filter { !$0.isEmpty && $0 != "暂无记录" }
             .joined(separator: "\n")
     }

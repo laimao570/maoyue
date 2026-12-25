@@ -754,8 +754,10 @@ public struct IOSMainWindow: View {
     @StateObject private var toasts = ToastCenter.shared
     @StateObject private var updater = IOSUpdater.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
-    /// Legacy bottom-bar scroll shrink (pre-iOS 26 custom bar only).
+    /// Phone bottom-bar scroll shrink (Safari-style capsule bar, all iOS).
     @StateObject private var bottomBarShrink = BottomBarShrinkTracker()
+    /// Quick-plugin panel opened by two-finger long press on the bottom bar.
+    @State private var showQuickPanel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Mini-player artwork anchor the iMusic player cover zooms from/to (iPhone).
     @StateObject private var nowPlayingSource = IMusicNowPlayingSource()
@@ -773,7 +775,6 @@ public struct IOSMainWindow: View {
 
     @State private var showLogin = false
     @State private var homePath: [Destination] = []
-    @State private var searchPath: [Destination] = []
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
 
@@ -787,7 +788,7 @@ public struct IOSMainWindow: View {
             .environmentObject(player)
             .environmentObject(account)
         .onChange(of: account.sessionRevision) { _ in
-            homePath = []; searchPath = []; libraryPath = []; iPadPath = []
+            homePath = []; libraryPath = []; iPadPath = []
         }
             .environmentObject(settings)
             .environmentObject(toasts)
@@ -814,6 +815,9 @@ public struct IOSMainWindow: View {
                 LoginSheet()
                     .environmentObject(account)
                     .environmentObject(toasts)
+            }
+            .sheet(isPresented: $showQuickPanel) {
+                SettingsQuickPanelView()
             }
             .modifier(FirstLaunchOnboarding())
             .overlay(alignment: .top) {
@@ -985,88 +989,50 @@ public struct IOSMainWindow: View {
         .modifier(ToastOverlay())
     }
 
-    /// Availability guard for the iOS 26 tab accessory: the system
-    /// `tabViewBottomAccessory` path requires both a compiler that knows
-    /// the API (>= 6.2) and iOS 26 at runtime. Every other combination
-    /// falls back to `customTabInterface`, the existing mini player above
-    /// the custom glass tab bar — exactly one mini bar is ever mounted.
-    @ViewBuilder
+    /// Phone interface (every iOS version): two swipeable pages —
+    /// 推荐 (HomeView) and 音乐库 (LibraryView, the existing 我的 page
+    /// with playlists, collections, account and the settings gear) —
+    /// under the Safari-style bottom bar (round 推荐 / 音乐库 glass
+    /// buttons around the mini-player capsule). 探索 is no longer a
+    /// page of its own: swiping the capsule up pushes SearchView (search
+    /// field + 精选 shelves, its own settings gear included) onto the
+    /// current stack, so no entry is lost. Settings stay where they
+    /// were: the gear in each page's toolbar, arrangement untouched.
     private var tabInterface: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            iOS26TabInterface
-        } else {
-            customTabInterface
-        }
-        #else
-        customTabInterface
-        #endif
-    }
-
-    #if compiler(>=6.2)
-    @available(iOS 26.0, *)
-    private var iOS26TabInterface: some View {
-        iOS26TabView
-            // Like iMusic: the tab bar shrinks away while scrolling down a
-            // list and comes back on scroll up.
-            .tabBarMinimizeBehavior(.onScrollDown)
-            .modifier(MiniPlayerAccessoryModifier(
-                transitionNamespace: nowPlayingTransition,
-                colorScheme: resolvedColorScheme
-            ))
-    }
-
-    @available(iOS 26.0, *)
-    private var iOS26TabView: some View {
-        TabView(selection: $selectedTab) {
-            Tab("推荐", systemImage: "house", value: .home) {
-                tabStack(.home) { HomeView() }
-            }
-            // A regular tab: the search field lives in the page, not the bar,
-            // and the 精选 playlist shelves sit under it.
-            Tab("探索", systemImage: "magnifyingglass", value: .search) {
-                tabStack(.search) { SearchView(query: "").id(account.sessionRevision) }
-            }
-            Tab("我的", systemImage: "person.crop.circle", value: .library) {
-                tabStack(.library) { LibraryView(showLogin: $showLogin) }
-            }
-        }
-    }
-    #endif
-
-    /// Pre-iOS 26 fallback: the existing custom mini player + glass tab bar.
-    /// `tabViewBottomAccessory` is never referenced on this path.
-    private var customTabInterface: some View {
         ZStack(alignment: .bottom) {
-            ZStack {
-                page(.home) { tabStack(.home) { HomeView() } }
-                page(.search) { tabStack(.search) { SearchView(query: "").id(account.sessionRevision) } }
-                page(.library) { tabStack(.library) { LibraryView(showLogin: $showLogin) } }
+            TabView(selection: $selectedTab) {
+                tabStack(.home) { HomeView() }
+                    .tag(IOSTab.home)
+                tabStack(.library) { LibraryView(showLogin: $showLogin) }
+                    .tag(IOSTab.library)
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
 
-            legacyBottomBar
-                .padding(.bottom, 6)
+            PhoneBottomChromeHost(
+                tracker: bottomBarShrink,
+                selection: $selectedTab,
+                scrollShrinkEnabled: settings.bottomBarScrollShrinkEnabled,
+                showsSyncedLyrics: settings.bottomBarSyncedLyricsEnabled,
+                twoFingerLongPressEnabled: settings.twoFingerLongPressQuickPanelEnabled,
+                transitionNamespace: nowPlayingTransition,
+                reduceMotion: reduceMotion,
+                onReselect: popToRoot,
+                onOpenExplore: { openDestination(.search("")) },
+                onTwoFingerLongPress: { showQuickPanel = true }
+            )
         }
         .environment(\.bottomBarShrinkTracker, bottomBarShrink)
         .onChange(of: selectedTab) { _ in bottomBarShrink.reset() }
-    }
-
-    /// The mini player sits above the tab bar; both shrink together after
-    /// 64pt of accumulated downward scroll on a page scrollable by at
-    /// least 96pt, with a 5% hint while accumulating, and expand after
-    /// 64pt accumulated in reverse (BottomBarShrinkPolicy). Programmatic
-    /// scrolling never triggers it.
-    private var legacyBottomBar: some View {
-        LegacyBottomChrome(tracker: bottomBarShrink, selection: $selectedTab,
-                           transitionNamespace: nowPlayingTransition,
-                           reduceMotion: reduceMotion, onReselect: popToRoot)
+        .onChange(of: settings.bottomBarScrollShrinkEnabled) { enabled in
+            if !enabled { bottomBarShrink.reset() }
+        }
     }
 
     private func popToRoot(_ tab: IOSTab) {
         switch tab {
         case .home: homePath = []
-        case .search: searchPath = []
         case .library: libraryPath = []
+        case .search: break // compact windows only; the phone has no search page
         }
     }
 
@@ -1093,51 +1059,130 @@ public struct IOSMainWindow: View {
         }
     }
 
-    @ViewBuilder
-    private func page<Content: View>(
-        _ tab: IOSTab,
-        @ViewBuilder _ content: () -> Content
-    ) -> some View {
-        content()
-            .opacity(selectedTab == tab ? 1 : 0)
-            .allowsHitTesting(selectedTab == tab)
-            .zIndex(selectedTab == tab ? 1 : 0)
-    }
-
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
         switch tab {
-        case .home: return $homePath
-        case .search: return $searchPath
+        case .home, .search: return $homePath
         case .library: return $libraryPath
         }
     }
 }
 
 /// Observes the shrink tracker in isolation so hint updates during a
-/// scroll re-render only the bottom chrome, not the whole window.
-private struct LegacyBottomChrome: View {
+/// scroll re-render only the bottom bar, not the whole window. Owns the
+/// manual shrink state: capsule swipe down shrinks, swipe up expands a
+/// shrunk bar first and only opens 探索 once expanded (Safari order).
+private struct PhoneBottomChromeHost: View {
     @ObservedObject var tracker: BottomBarShrinkTracker
     @Binding var selection: IOSTab
+    let scrollShrinkEnabled: Bool
+    let showsSyncedLyrics: Bool
+    let twoFingerLongPressEnabled: Bool
     let transitionNamespace: Namespace.ID
     let reduceMotion: Bool
     let onReselect: (IOSTab) -> Void
+    let onOpenExplore: () -> Void
+    let onTwoFingerLongPress: () -> Void
+
+    @State private var manuallyShrunk = false
+
+    private var isShrunk: Bool {
+        manuallyShrunk || (scrollShrinkEnabled && tracker.isShrunk)
+    }
+
+    private var collapseFraction: CGFloat {
+        max(manuallyShrunk ? 1 : 0,
+            scrollShrinkEnabled ? tracker.collapseFraction : 0)
+    }
 
     var body: some View {
-        let fraction = tracker.collapseFraction
-        VStack(spacing: Theme.Layout.FloatingChrome.barSpacing - 4 * fraction) {
-            IOSMiniPlayerBar(presentation: .legacyOverlay, collapseFraction: fraction)
-                .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight - 12 * fraction)
-                .nowPlayingTransitionSource(in: transitionNamespace)
-
-            GlassTabBar(items: IOSTab.barItems, selection: $selection, onReselect: onReselect,
-                        collapseFraction: fraction)
-                .frame(height: Theme.Layout.FloatingChrome.tabBarHeight - 14 * fraction)
+        PhoneBottomChrome(
+            selection: $selection,
+            onReselect: onReselect,
+            collapseFraction: collapseFraction,
+            showsSyncedLyrics: showsSyncedLyrics,
+            transitionNamespace: transitionNamespace,
+            onSwipeUpCapsule: swipeUpCapsule,
+            onSwipeDownCapsule: { manuallyShrunk = true }
+        )
+        .padding(.bottom, PhoneBottomChromeMetrics.bottomMargin)
+        .background {
+            TwoFingerLongPress(isEnabled: twoFingerLongPressEnabled,
+                               action: onTwoFingerLongPress)
         }
-        .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin + 18 * fraction)
+        // The keyboard covers the bar instead of pushing it up over the
+        // search results.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         // The 5% hint tracks the finger directly; only the shrink/expand
         // flip itself springs.
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.82),
-                   value: tracker.isShrunk)
+                   value: isShrunk)
+        .onChange(of: selection) { _ in manuallyShrunk = false }
+    }
+
+    private func swipeUpCapsule() {
+        if isShrunk {
+            manuallyShrunk = false
+            tracker.reset()
+        } else {
+            onOpenExplore()
+        }
+    }
+}
+
+/// Two-finger long press on the bottom bar opens the quick-plugin panel.
+/// SwiftUI's LongPressGesture has no touch count, so this attaches a
+/// UIKit recognizer to the bar's container view: ancestor recognizers
+/// still receive touches that land on the buttons inside, and with
+/// `delaysTouchesBegan` / `cancelsTouchesInView` off, taps, capsule
+/// swipes and page swipes are untouched.
+private struct TwoFingerLongPress: UIViewRepresentable {
+    var isEnabled: Bool
+    var action: () -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.action = action
+        view.isEnabled = isEnabled
+    }
+
+    final class Probe: UIView {
+        var action: () -> Void = {}
+        var isEnabled = true {
+            didSet { recognizer?.isEnabled = isEnabled }
+        }
+        private var recognizer: UILongPressGestureRecognizer?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            guard let container = superview else { return }
+            if let recognizer, recognizer.view === container { return }
+            if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer) }
+            let recognizer = UILongPressGestureRecognizer(
+                target: self, action: #selector(handleLongPress(_:)))
+            recognizer.numberOfTouchesRequired = 2
+            recognizer.minimumPressDuration = 0.45
+            recognizer.allowableMovement = 24
+            recognizer.delaysTouchesBegan = false
+            recognizer.cancelsTouchesInView = false
+            recognizer.isEnabled = isEnabled
+            container.addGestureRecognizer(recognizer)
+            self.recognizer = recognizer
+        }
+
+        @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            action()
+        }
     }
 }
 
@@ -1161,43 +1206,6 @@ private struct NowPlayingLoginPresenter: ViewModifier {
             }
     }
 }
-
-// MARK: - Mini player bar for iOS
-
-#if compiler(>=6.2)
-@available(iOS 26.0, *)
-private struct MiniPlayerAccessoryModifier: ViewModifier {
-    let transitionNamespace: Namespace.ID
-    let colorScheme: ColorScheme
-
-    /// Always attached so the TabView keeps its identity: adding the
-    /// accessory later would rebuild every tab on first playback.
-    func body(content: Content) -> some View {
-        content.tabViewBottomAccessory {
-            IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace)
-                .environment(\.colorScheme, colorScheme)
-        }
-    }
-}
-
-@available(iOS 26.0, *)
-private struct IOSMiniPlayerAccessory: View {
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-    let transitionNamespace: Namespace.ID
-
-    var body: some View {
-        IOSMiniPlayerBar(presentation: presentation)
-            .nowPlayingTransitionSource(in: transitionNamespace)
-    }
-
-    private var presentation: IOSMiniPlayerBar.Presentation {
-        let placementIsInline = placement.map { $0 == .inline }
-        return NowPlayingPresentationMetrics.shouldUseInlineMiniPlayerLayout(
-            placementIsInline: placementIsInline
-        ) ? .inlineAccessory : .bottomAccessory
-    }
-}
-#endif
 
 extension View {
     @ViewBuilder

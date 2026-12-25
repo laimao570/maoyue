@@ -139,32 +139,24 @@ enum LyricCoverTiming {
 /// zero on the system's clock and loops at its end, so alignment
 /// can only be chosen at mount time, by what frame zero shows.
 ///
-/// Root-cause architecture: segments first, whole song as a
-/// background upgrade. The whole-song-only design left the
-/// static cover up for the entire first render (no timeout, and
-/// the render held the serial heavy-work slot), and a long file
-/// the system silently refuses still reported as mounted. The
-/// 8 s segment pipeline alone could not reliably render inside
-/// one segment on a locked, throttled phone, so mounts landed
-/// late and the column fell behind. Combined: the first segment
+/// Root-cause architecture: segments, sized to the system's
+/// preferred <30 s loop. The whole-song-only design left the
+/// static cover up for the entire first render, and a long
+/// file the system silently refuses still reported as mounted
+/// (1.2.0's whole-song upgrade cancelled the working segments
+/// behind exactly such a file). Now: the first segment (8 s)
 /// renders the moment lyrics arrive and mounts as soon as it
-/// lands (a late segment is passthrough-trimmed to the current
-/// position instead of discarded, so it can never livelock),
-/// while the WHOLE song (720x960 tall 3:4, 12 fps timeline,
-/// H.264, sparse frames at visual-change times, cached per
-/// track + lyrics version + translation/ambience/duet settings)
-/// renders behind it at low priority — it never takes the
-/// heavy-work slot and pauses feeding frames whenever a segment
-/// render is pending, so segments always win the CPU. When the
-/// whole file lands it is trimmed to the current position and
-/// replaces the segments (frame zero is the current lyric, no
-/// further boundaries to miss; seek/resume re-trims). A whole
-/// render that times out or fails is cancelled and the segments
-/// simply continue. Trade-off, stated plainly: a whole-song
-/// file is longer than Apple's preferred loop length, so a
-/// system-side refusal would show in the settings diagnostic
-/// as mounted-but-static; the segment layer underneath is what
-/// the user sees until the upgrade actually lands.
+/// lands — a late segment is trimmed to the current position
+/// instead of discarded, so it can never livelock — and later
+/// segments run 20 s, so the artworkID changes (and the
+/// system reloads the artwork) every 20 s, not every 8 s. A
+/// whole-song file mounts only when its trimmed remainder
+/// fits the <30 s preference (short songs); longer songs stay
+/// on segments and no whole render burns CPU behind them.
+/// Trims are validated (presented duration + frame-zero
+/// decode) with a re-encode fallback, because a passthrough
+/// edit list the artwork player ignores reads as mounted
+/// while showing the static cover.
 ///
 /// The original cover fills the 720x960 canvas moderately blurred
 /// and darkened — its shapes and colours still read as atmosphere,
@@ -182,11 +174,16 @@ enum LyricCoverTiming {
 enum LyricCoverRenderer {
     private static let log = Logger(subsystem: "com.maoyue.app", category: "lyric-cover")
     private static let ciContext = CIContext()
-    /// Segment length on the song timeline: 8 s (was 16 s). The
-    /// next segment pre-renders inside the current one, and a
-    /// shorter segment bounds how far a missed/late mount can
-    /// drift from the song before the next exact boundary.
+    /// First segment length on the song timeline: 8 s, so the
+    /// lyric column appears as soon as possible after lyrics
+    /// arrive.
     static let segmentSeconds: TimeInterval = 8
+    /// Later segment length: 20 s, still inside the system's
+    /// preferred <30 s animated-artwork loop, but a new
+    /// artworkID — and a fresh system artwork load — every
+    /// 20 s instead of every 8 s, with a wider window for the
+    /// next segment to pre-render on a throttled phone.
+    static let subsequentSegmentSeconds: TimeInterval = 20
     /// 12 fps, not 24: the render must finish inside one 8 s
     /// segment on a locked, throttled phone or the pipeline can
     /// never mount on boundary and the column falls behind the
@@ -313,50 +310,103 @@ enum LyricCoverRenderer {
         let startMS = Int((start * 1000).rounded())
         let output = directory.appendingPathComponent(
             "lyric-trim-\(stableHash(whole.lastPathComponent))-\(startMS).mp4")
-        if usable(output) { return .success(output) }
         let asset = AVURLAsset(url: whole)
         guard let duration = try? await asset.load(.duration) else {
             return .failure("读取渲染文件时长失败")
         }
-        guard duration.seconds - start > 0.5 else {
+        let expected = duration.seconds - start
+        guard expected > 0.5 else {
             return .failure("裁剪后剩余不足 0.5 秒")
+        }
+        if usable(output) {
+            if await trimIsValid(output, expectedDuration: expected) {
+                return .success(output)
+            }
+            // A cached trim that no longer validates (bad edit
+            // list from an older export) must not be reused.
+            try? FileManager.default.removeItem(at: output)
         }
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
-        let temporary = directory.appendingPathComponent(
-            ".\(output.lastPathComponent).tmp.mp4")
-        try? FileManager.default.removeItem(at: temporary)
-        guard let session = AVAssetExportSession(
-            asset: asset, presetName: AVAssetExportPresetPassthrough)
-        else { return .failure("裁剪导出器初始化失败") }
-        session.outputURL = temporary
-        session.outputFileType = .mp4
-        session.timeRange = CMTimeRange(
-            start: CMTime(seconds: start, preferredTimescale: 600),
-            duration: CMTime(seconds: duration.seconds - start,
-                             preferredTimescale: 600))
-        token.onCancel { session.cancelExport() }
-        let completed: Bool = await withCheckedContinuation { continuation in
-            session.exportAsynchronously {
-                continuation.resume(returning: session.status == .completed)
-            }
-        }
-        guard completed, usable(temporary) else {
-            try? FileManager.default.removeItem(at: temporary)
+        // Passthrough first (sample copy, fast). Its result is
+        // validated, not trusted: a passthrough timeRange
+        // export carries an edit list, and if the presented
+        // duration is off or frame zero will not decode, the
+        // animated-artwork player may ignore the file while we
+        // report it mounted. Then re-encode the trim, which
+        // writes clean timestamps from zero.
+        var lastFailure = "裁剪导出失败"
+        for preset in [AVAssetExportPresetPassthrough,
+                       AVAssetExportPresetHighestQuality] {
             if token.isCancelled { return .cancelled }
-            return .failure("裁剪导出失败："
-                + (session.error?.localizedDescription
-                   ?? "状态 \(session.status.rawValue)"))
-        }
-        try? FileManager.default.removeItem(at: output)
-        do {
-            try FileManager.default.moveItem(at: temporary, to: output)
-        } catch {
+            let temporary = directory.appendingPathComponent(
+                ".\(output.lastPathComponent).tmp.mp4")
             try? FileManager.default.removeItem(at: temporary)
-            return .failure("裁剪文件落盘失败：\(error.localizedDescription)")
+            guard let session = AVAssetExportSession(
+                asset: asset, presetName: preset) else {
+                lastFailure = "裁剪导出器初始化失败"
+                continue
+            }
+            session.outputURL = temporary
+            session.outputFileType = .mp4
+            session.timeRange = CMTimeRange(
+                start: CMTime(seconds: start, preferredTimescale: 600),
+                duration: CMTime(seconds: expected,
+                                 preferredTimescale: 600))
+            token.onCancel { session.cancelExport() }
+            let completed: Bool = await withCheckedContinuation { continuation in
+                session.exportAsynchronously {
+                    continuation.resume(returning: session.status == .completed)
+                }
+            }
+            if token.isCancelled {
+                try? FileManager.default.removeItem(at: temporary)
+                return .cancelled
+            }
+            guard completed, usable(temporary) else {
+                lastFailure = "裁剪导出失败："
+                    + (session.error?.localizedDescription
+                       ?? "状态 \(session.status.rawValue)")
+                try? FileManager.default.removeItem(at: temporary)
+                continue
+            }
+            guard await trimIsValid(temporary, expectedDuration: expected)
+            else {
+                lastFailure = preset == AVAssetExportPresetPassthrough
+                    ? "透传裁剪校验失败（时长/首帧），改重编码"
+                    : "重编码裁剪校验仍失败"
+                try? FileManager.default.removeItem(at: temporary)
+                continue
+            }
+            try? FileManager.default.removeItem(at: output)
+            do {
+                try FileManager.default.moveItem(at: temporary, to: output)
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                return .failure("裁剪文件落盘失败：\(error.localizedDescription)")
+            }
+            pruneCache(keeping: output)
+            return .success(output)
         }
-        pruneCache(keeping: output)
-        return .success(output)
+        return .failure(lastFailure)
+    }
+
+    /// A trimmed file is only mountable when its presented
+    /// duration matches the requested remainder and frame zero
+    /// actually decodes (the preview extraction and the
+    /// system's artwork player both start there).
+    private static func trimIsValid(_ url: URL,
+                                    expectedDuration: TimeInterval) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let duration = try? await asset.load(.duration),
+              abs(duration.seconds - expectedDuration) <= 1.0,
+              let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              size.width > 0, size.height > 0 else { return false }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 360, height: 480)
+        return (try? await generator.image(at: .zero).image) != nil
     }
 
     static func trimmedRemaining(of whole: URL,

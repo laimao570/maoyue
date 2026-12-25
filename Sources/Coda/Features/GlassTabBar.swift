@@ -5,7 +5,9 @@ enum IOSTab: Hashable {
 }
 
 extension IOSTab {
-    /// Bottom navigation order shared by iPhone and compact windows.
+    /// Bottom navigation order for compact windows (iPad / Mac). The phone
+    /// uses `PhoneBottomChrome` instead: 推荐 / 音乐库 circles around the
+    /// mini-player capsule, 探索 reached by swiping the capsule up.
     static let barItems: [GlassTabBar.Item] = [
         .init(tab: .home, title: "推荐", icon: "house"),
         .init(tab: .search, title: "探索", icon: "magnifyingglass"),
@@ -163,6 +165,108 @@ struct GlassTabBar: View {
     }
 }
 
+/// Safari-style minimal phone bottom bar: a round glass button on each
+/// side （推荐 left, 音乐库 right) and the floating mini-player capsule in
+/// the middle. Every element is its own glass surface with its own
+/// outline; nothing shares a container that would fuse them together.
+/// Colours come from the system (primary / secondary / accent), so the
+/// bar follows light and dark appearance automatically.
+enum PhoneBottomChromeMetrics {
+    static let circleDiameter: CGFloat = 56
+    static let capsuleHeight: CGFloat = 56
+    /// Safari-shrunk size while scrolling (or after a downward swipe on
+    /// the capsule): circles and capsule settle at this height.
+    static let shrunkHeight: CGFloat = 44
+    static let spacing: CGFloat = 10
+    static let horizontalMargin: CGFloat = 12
+    static let bottomMargin: CGFloat = 6
+    /// Bottom clearance scrollable pages reserve so the last row can
+    /// scroll clear of the expanded bar.
+    static var clearance: CGFloat { capsuleHeight + bottomMargin + 12 }
+}
+
+struct PhoneBottomChrome: View {
+    @Binding var selection: IOSTab
+    var onReselect: (IOSTab) -> Void = { _ in }
+    /// 0 = expanded, 1 = shrunk (scroll policy hint / manual swipe).
+    var collapseFraction: CGFloat = 0
+    /// Second capsule line shows the synced lyric instead of the artist.
+    var showsSyncedLyrics = false
+    var transitionNamespace: Namespace.ID?
+    /// Capsule swiped up (open 探索， or expand while shrunk) / down (shrink).
+    var onSwipeUpCapsule: () -> Void = {}
+    var onSwipeDownCapsule: () -> Void = {}
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fraction: CGFloat { min(max(collapseFraction, 0), 1) }
+    private var circleDiameter: CGFloat {
+        PhoneBottomChromeMetrics.circleDiameter
+            - (PhoneBottomChromeMetrics.circleDiameter - PhoneBottomChromeMetrics.shrunkHeight) * fraction
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: PhoneBottomChromeMetrics.spacing) {
+            circleButton(tab: .home, title: "推荐", icon: "house")
+            IOSMiniPlayerBar(presentation: .phoneCapsule,
+                             collapseFraction: fraction,
+                             showsSyncedLyrics: showsSyncedLyrics,
+                             onSwipeUp: onSwipeUpCapsule,
+                             onSwipeDown: onSwipeDownCapsule)
+                .frame(maxWidth: .infinity)
+                .modifier(PhoneMiniTransitionSource(namespace: transitionNamespace))
+            circleButton(tab: .library, title: "音乐库", icon: "music.note.list")
+        }
+        .padding(.horizontal, PhoneBottomChromeMetrics.horizontalMargin)
+    }
+
+    private func circleButton(tab: IOSTab, title: LocalizedStringKey, icon: String) -> some View {
+        let isSelected = selection == tab
+        return Button {
+            if selection == tab {
+                onReselect(tab)
+            } else {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                              : .spring(response: 0.35, dampingFraction: 0.82)) {
+                    selection = tab
+                }
+            }
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 22 - 3 * fraction, weight: .semibold))
+                .symbolVariant(isSelected ? .fill : .none)
+                .foregroundStyle(isSelected
+                                 ? AnyShapeStyle(Theme.accent)
+                                 : AnyShapeStyle(Color.primary.opacity(0.8)))
+                .frame(width: circleDiameter, height: circleDiameter)
+                .background {
+                    if isSelected {
+                        Circle().fill(Theme.accent.opacity(0.14))
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .independentGlass(in: Circle())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// The player zoom still grows out of the mini capsule on the phone.
+private struct PhoneMiniTransitionSource: ViewModifier {
+    let namespace: Namespace.ID?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.nowPlayingTransitionSource(in: namespace)
+        #else
+        content
+        #endif
+    }
+}
+
 /// Shared floating glass material for the tab capsule.
 struct LegacyTabSurface: ViewModifier {
     func body(content: Content) -> some View {
@@ -182,18 +286,36 @@ struct IOSMiniPlayerBar: View {
         case inlineAccessory
         case legacyOverlay
         case compactOverlay
+        /// Phone bottom bar centre: cover, title, artist (or synced lyric)
+        /// and the play button inside one floating glass capsule. No
+        /// previous/next buttons — left/right swipe skips instead.
+        case phoneCapsule
 
         var isInline: Bool { self == .inlineAccessory || self == .compactOverlay }
-        var drawsBackground: Bool { self == .legacyOverlay || self == .compactOverlay }
+        var drawsBackground: Bool {
+            self == .legacyOverlay || self == .compactOverlay || self == .phoneCapsule
+        }
+        /// Track capsule and transport buttons each draw their own glass.
+        var drawsSeparateControls: Bool {
+            self == .legacyOverlay || self == .compactOverlay
+        }
     }
 
     @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
     #if os(iOS)
     @Environment(\.imusicNowPlayingSource) private var nowPlayingSource
     #endif
     let presentation: Presentation
-    /// Scroll-shrink fraction for the legacy overlay (0 expanded, 1 shrunk).
+    /// Scroll-shrink fraction (0 expanded, 1 shrunk).
     var collapseFraction: CGFloat = 0
+    /// Phone capsule only: second line is the realtime synced lyric.
+    var showsSyncedLyrics = false
+    /// Phone capsule vertical swipes. When set, swipe up no longer expands
+    /// the player page (tap still does): up opens 探索 / expands the bar,
+    /// down shrinks it.
+    var onSwipeUp: (() -> Void)?
+    var onSwipeDown: (() -> Void)?
 
     /// Horizontal swipe-to-skip (1.1.7): follows the finger, a
     /// short swipe springs back, past the threshold it skips.
@@ -226,21 +348,59 @@ struct IOSMiniPlayerBar: View {
 
     @ViewBuilder
     private func independentControl<Control: View>(_ control: Control) -> some View {
-        if presentation.drawsBackground {
+        if presentation.drawsSeparateControls {
             control.independentGlass(in: Circle())
         } else {
             control
         }
     }
 
-    // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
+    @ViewBuilder
     private var content: some View {
+        if presentation == .phoneCapsule {
+            phoneCapsuleContent
+        } else {
+            standardContent
+        }
+    }
+
+    /// One capsule, one glass surface, one outline: cover + title +
+    /// artist/lyric + play button. Tap opens the player page, left/right
+    /// swipe skips, up/down swipe is handed to the bottom bar.
+    private var phoneCapsuleContent: some View {
+        HStack(spacing: 6) {
+            Button(action: showNowPlaying) {
+                trackSummary
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(nowPlayingAccessibilityLabel)
+            .accessibilityHint("打开正在播放，上滑打开探索，下滑收缩底栏，左右滑切歌")
+
+            PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
+                                  size: controlIconSize, width: controlSize,
+                                  tint: PlayerControlAppearance.barTint,
+                                  height: controlSize,
+                                  action: { if !tapSuppressed { player.togglePlayPause() } })
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+        .frame(height: PhoneBottomChromeMetrics.capsuleHeight
+               - (PhoneBottomChromeMetrics.capsuleHeight - PhoneBottomChromeMetrics.shrunkHeight)
+               * min(max(collapseFraction, 0), 1))
+        .contentShape(Capsule())
+        .onTapGesture { showNowPlaying() }
+        .independentGlass(in: Capsule())
+        .accessibilityAction(named: "打开探索") { onSwipeUp?() }
+    }
+
+    // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
+    private var standardContent: some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             Button(action: showNowPlaying) {
                 trackSummary
                     .padding(.horizontal, presentation.drawsBackground ? 10 : 0)
                     .padding(.vertical, presentation.drawsBackground ? 6 - 2 * collapseFraction : 0)
-                    .modifier(TrackCapsuleGlass(enabled: presentation.drawsBackground))
+                    .modifier(TrackCapsuleGlass(enabled: presentation.drawsSeparateControls))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(nowPlayingAccessibilityLabel)
@@ -301,20 +461,47 @@ struct IOSMiniPlayerBar: View {
 
                 // The compact inline accessory has room for the title only.
                 if !presentation.isInline {
-                    Text(player.currentTrack?.artistNames ?? "猫乐")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if let syncedLyricLine {
+                        Text(syncedLyricLine)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                            .contentTransition(.opacity)
+                    } else {
+                        Text(player.currentTrack?.artistNames ?? "猫乐")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.easeInOut(duration: 0.25), value: syncedLyricLine)
         }
         .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Realtime synced lyric for the phone capsule's second line, from the
+    /// same cursor the player page and desktop lyrics follow. No lyric
+    /// (interlude, paused before the first line, lyrics not loaded) falls
+    /// back to the artist name instead of showing a blank line.
+    private var syncedLyricLine: String? {
+        guard presentation == .phoneCapsule, showsSyncedLyrics,
+              player.hasCurrentTrack,
+              let lyrics = player.lyrics,
+              let index = lyricsCursor.activeIndex,
+              lyrics.lines.indices.contains(index) else { return nil }
+        let text = lyrics.lines[index].text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     private var artworkSize: CGFloat {
-        (presentation.isInline ? 30 : 40) - (presentation.drawsBackground ? 8 * collapseFraction : 0)
+        if presentation == .phoneCapsule {
+            return 40 - 8 * min(max(collapseFraction, 0), 1)
+        }
+        return (presentation.isInline ? 30 : 40) - (presentation.drawsBackground ? 8 * collapseFraction : 0)
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol.
@@ -336,7 +523,11 @@ struct IOSMiniPlayerBar: View {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                dragOffset = max(-90, min(90, value.translation.width * 0.6))
+                // The phone capsule sits between the two round buttons, so
+                // it only nudges toward the finger instead of sliding over
+                // them; the skip threshold is unchanged.
+                let limit: CGFloat = presentation == .phoneCapsule ? 28 : 90
+                dragOffset = max(-limit, min(limit, value.translation.width * 0.6))
                 if abs(value.translation.width) > 12 {
                     suppressTapUntil = Date().addingTimeInterval(0.35)
                 }
@@ -358,6 +549,18 @@ struct IOSMiniPlayerBar: View {
                         if !player.isFMMode { player.next() }
                     } else if width > 60 || predicted > 130 {
                         if !player.isFMMode { player.previous() }
+                    }
+                    return
+                }
+                // Phone capsule: up opens 探索 (or expands a shrunk bar),
+                // down shrinks the bar. Tap still opens the player page.
+                if onSwipeUp != nil || onSwipeDown != nil {
+                    if value.translation.height < -24
+                        || value.predictedEndTranslation.height < -60 {
+                        onSwipeUp?()
+                    } else if value.translation.height > 24
+                        || value.predictedEndTranslation.height > 60 {
+                        onSwipeDown?()
                     }
                     return
                 }
