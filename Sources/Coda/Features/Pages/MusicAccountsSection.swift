@@ -24,6 +24,39 @@ struct MusicAccountsSection: View {
     @State private var stackOrder: [String] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var stackExtra: CGFloat { CGFloat(min(max(0, stackedItems.count - 1), 5)) }
+    private var stackWidth: CGFloat { 132 + stackExtra * 30 }
+    private var stackHeight: CGFloat { 214 + stackExtra * 7 }
+
+    @ViewBuilder
+    private var accountStack: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
+                stackedCard(item, depth: depth)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stackedCard(_ item: StackItem, depth: Int) -> some View {
+        let d: CGFloat = CGFloat(min(depth, 5))
+        let isTop: Bool = depth == 0
+        let opacity: Double = isTop ? 1 : max(0.62, 1 - Double(d) * 0.09)
+        let saturation: Double = isTop ? 1 : max(0.55, 1 - Double(d) * 0.11)
+        let shadowColor: Color = item.brandColor.opacity(isTop ? 0.38 : 0.18)
+        let shadowRadius: CGFloat = isTop ? 16 : 8
+        let shadowX: CGFloat = isTop ? 0 : 3
+        let shadowY: CGFloat = isTop ? 8 : 4
+        stackCard(item, isTop: isTop)
+            .offset(x: d * 30, y: d * 7)
+            .scaleEffect(1 - d * 0.022, anchor: .topLeading)
+            .rotation3DEffect(.degrees(Double(d) * -5), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
+            .opacity(opacity)
+            .saturation(saturation)
+            .shadow(color: shadowColor, radius: shadowRadius, x: shadowX, y: shadowY)
+            .zIndex(Double(stackedItems.count - depth))
+    }
+
     var body: some View {
         Section("账号管理") {
             // Stacked cards (洋洋定版): the current account sits on top,
@@ -35,21 +68,8 @@ struct MusicAccountsSection: View {
             // each deeper card shifts right and slightly down so its edge
             // peeks out, with perspective tilt, dimming and brand colour
             // kept so every exposed edge reads clearly. No fan rotation.
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
-                    let d = CGFloat(min(depth, 5))
-                    stackCard(item, isTop: depth == 0)
-                        .offset(x: d * 30, y: d * 7)
-                        .scaleEffect(1 - d * 0.022, anchor: .topLeading)
-                        .rotation3DEffect(.degrees(Double(d) * -5), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
-                        .opacity(depth == 0 ? 1 : max(0.62, 1 - Double(d) * 0.09))
-                        .saturation(depth == 0 ? 1 : max(0.55, 1 - Double(d) * 0.11))
-                        .shadow(color: item.brandColor.opacity(depth == 0 ? 0.38 : 0.18),
-                                radius: depth == 0 ? 16 : 8, x: depth == 0 ? 0 : 3, y: depth == 0 ? 8 : 4)
-                        .zIndex(Double(stackedItems.count - depth))
-                }
-            }
-            .frame(width: 132 + CGFloat(min(max(0, stackedItems.count - 1), 5)) * 30, height: 214 + CGFloat(min(max(0, stackedItems.count - 1), 5)) * 7, alignment: .topLeading)
+            accountStack
+            .frame(width: stackWidth, height: stackHeight, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, 12)
             .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.72), value: stackOrder)

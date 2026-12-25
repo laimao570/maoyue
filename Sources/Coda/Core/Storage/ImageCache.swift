@@ -474,10 +474,12 @@ struct CachedAsyncImage<Placeholder: View>: View {
             // the whole session: fall through to the cache load, which
             // revalidates it (hourly at most).
             if let memoryHit {
-                let limit = url.localImagePixelLimit
-                    ?? URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                        .queryItems?.first(where: { $0.name == "param" })?.value
-                        .split(separator: "y").first.flatMap { Int($0) } ?? 0
+                let paramValue: String? = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "param" })?.value
+                let paramLimit: Int? = paramValue.flatMap { value in
+                    value.split(separator: "y").first.flatMap { Int($0) }
+                }
+                let limit: Int = url.localImagePixelLimit ?? paramLimit ?? 0
                 let undersized = limit >= 512
                     && max(memoryHit.size.width, memoryHit.size.height) < CGFloat(min(limit, 1280) * 3 / 5)
                 guard undersized else { return }
