@@ -1,5 +1,14 @@
 import Foundation
 
+/// Remote play counts can exceed Int range (or arrive as NaN/infinity);
+/// clamp instead of trapping. `Int(clamping:)` only accepts integers.
+private func clampedPlayCount(_ value: Double) -> Int {
+    if value.isNaN { return 0 }
+    if value >= Double(Int.max) { return Int.max }
+    if value <= Double(Int.min) { return Int.min }
+    return Int(value)
+}
+
 // MARK: - User
 
 struct UserProfile: Codable, Hashable {
@@ -139,7 +148,7 @@ struct PlaylistDetail: Codable, Hashable {
         creator = try? c.decode(PlaylistCreator.self, forKey: .creator)
         description = try? c.decode(String.self, forKey: .description)
         trackCount = (try? c.decode(Int.self, forKey: .trackCount)) ?? 0
-        playCount = Int(clamping: (try? c.decode(Double.self, forKey: .playCount)) ?? 0)
+        playCount = clampedPlayCount((try? c.decode(Double.self, forKey: .playCount)) ?? 0)
         subscribedCount = (try? c.decode(Int.self, forKey: .subscribedCount)) ?? 0
         subscribed = (try? c.decode(Bool.self, forKey: .subscribed)) ?? false
         trackIds = (try? c.decode([TrackIDRef].self, forKey: .trackIds)) ?? []
@@ -322,7 +331,7 @@ struct ToplistItem: Decodable, Hashable, Identifiable {
         coverImgUrl = try? c.decode(String.self, forKey: .coverImgUrl)
         updateFrequency = try? c.decode(String.self, forKey: .updateFrequency)
         tracks = (try? c.decode([ToplistTrackPreview].self, forKey: .tracks)) ?? []
-        playCount = Int(clamping: (try? c.decode(Double.self, forKey: .playCount)) ?? 0)
+        playCount = clampedPlayCount((try? c.decode(Double.self, forKey: .playCount)) ?? 0)
         toplistType = try? c.decode(String.self, forKey: .toplistType)
     }
 }
