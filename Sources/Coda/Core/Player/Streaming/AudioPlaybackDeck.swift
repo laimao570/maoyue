@@ -47,7 +47,11 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
     private func attachSampleSink() {
         guard let player else { return }
         player.frameFiltering.remove(entry: "coda.spectrum")
-        attachSampleSink()
+        if let sampleSink {
+            player.frameFiltering.add(entry: "coda.spectrum") { buffer, _ in
+                sampleSink(buffer)
+            }
+        }
     }
 
     var hasCurrentItem: Bool { itemID != nil }
