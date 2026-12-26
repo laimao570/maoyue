@@ -34,6 +34,7 @@ enum WidgetPublisher {
     /// 小组件还停在上一首，必须点一下才刷新）.
     private static var mergedReloadPending = false
     private static var mergedWindowStart: Date?
+    private static var lastTrackReloadAt: Date?
     private static var artworkPendingTrackID: Int?
     /// Reloads actually requested today, for Settings diagnostics.
     private(set) static var reloadCountToday: Int {
@@ -49,7 +50,12 @@ enum WidgetPublisher {
     }
     static func requestReload() {
         reloadCountToday += 1
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSharedStore.widgetKind)
+        // Reload every timeline, not only the expected kind: after
+        // re-signing, an extension can be re-registered under the
+        // same bundle while WidgetKit still holds the old kind
+        // registration, and a kind-scoped reload then reaches
+        // nothing the user actually placed on the Home Screen.
+        WidgetCenter.shared.reloadAllTimelines()
     }
     /// Continuation publish scheduled before the 60 pre-scheduled
     /// lyric entries run out; without it a long song's widget froze
@@ -193,7 +199,22 @@ enum WidgetPublisher {
         )
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
         if trackChanged {
-            scheduleMergedReload()
+            // Reload NOW with the new title/artist. The previous
+            // design waited 1.2-3.5s to merge lyrics/artwork into
+            // a single reload, but that delayed Task is exactly
+            // what iOS suspends when the user skips a song and
+            // immediately goes Home / locks the phone: the reload
+            // never fired and the widget stayed on the old song
+            // until tapped. Rapid skipping still coalesces: only
+            // the first change in a 2s burst reloads immediately,
+            // later ones ride the trailing merged reload.
+            if let last = lastTrackReloadAt, now.timeIntervalSince(last) < 2 {
+                scheduleMergedReload()
+            } else {
+                lastTrackReloadAt = now
+                requestReload()
+                scheduleMergedReload()
+            }
         } else if critical && (forceCritical || !mergedReloadPending || !player.isPlaying) {
             // Pause / seek / user action: immediate. A play-state
             // or buffering critical inside the merged window only

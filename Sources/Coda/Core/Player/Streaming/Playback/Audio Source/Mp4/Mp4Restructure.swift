@@ -132,12 +132,21 @@ final class Mp4Restructure {
 
     /// Returns `nil` if the data is optimized otherwise `Mp4OptimizeInfo`
     func checkIsOptimized(data: Data) throws -> Mp4OptimizeInfo? {
-        while atomOffset < UInt64(data.count) {
+        while atomOffset + 8 <= data.count {
             var atomSize = try Int(getInteger(data: data, offset: atomOffset) as UInt32)
             let atomType = try Int(getInteger(data: data, offset: atomOffset + 4) as UInt32)
+            // Remote/truncated data: a declared size below the header
+            // or past the bytes in hand must fail, not slice-crash or
+            // spin forever on a zero size.
+            guard atomSize >= 8 || atomSize == 1 else {
+                throw Mp4RestructureError.invalidAtomSize
+            }
             switch atomType {
             case Atoms.ftyp:
-                let ftypData = data[Int(atomOffset) ..< atomSize]
+                guard atomOffset + atomSize <= data.count else {
+                    throw Mp4RestructureError.invalidAtomSize
+                }
+                let ftypData = data[atomOffset ..< atomOffset + atomSize]
                 let ftyp = MP4Atom(type: atomType, size: atomSize, offset: atomOffset, data: ftypData)
                 self.ftyp = ftyp
                 atoms.append(ftyp)
@@ -146,7 +155,11 @@ final class Mp4Restructure {
                 // This atom can be quite large, and may exceed 2^32 bytes, in which case the size field will be set to 1, 
                 // and the header will contain a 64-bit extended size field.
                 if atomSize == 1 {
-                    atomSize = Int(try getInteger(data: data, offset: atomOffset + 8) as UInt64)
+                    guard let extended = Int(exactly: try getInteger(data: data, offset: atomOffset + 8) as UInt64),
+                          extended >= 16 else {
+                        throw Mp4RestructureError.invalidAtomSize
+                    }
+                    atomSize = extended
                 }
                 let mdat = MP4Atom(type: atomType, size: atomSize, offset: atomOffset)
                 atoms.append(mdat)
@@ -272,7 +285,7 @@ final class Mp4Restructure {
 
     func getInteger<T: FixedWidthInteger>(data: Data, offset: Int) throws -> T {
         let sizeOfInteger = MemoryLayout<T>.size
-        guard sizeOfInteger <= data.count else {
+        guard offset >= 0, offset + sizeOfInteger <= data.count else {
             throw ByteBuffer.Error.eof
         }
         let _offset = offset + sizeOfInteger

@@ -143,6 +143,14 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
     /// The FLAC seek table, read from the first bytes of a request from byte 0.
     private var seekTableCollector = FLACSeekTableCollector()
     private var triedTwinHost = false
+    /// The server answered a Range request with a full 200 body
+    /// once; later seeks go straight to decode-from-byte-0
+    /// instead of paying for the same refusal again.
+    private var rangeUnsupported = false
+    /// Target of the seek in flight, so a Range refusal can
+    /// restart from byte 0 and discard PCM up to the same time.
+    private var seekTargetSeconds: TimeInterval = 0
+    private var seekPrimingSeconds: TimeInterval = 0
 
     // Backpressure state. Suspending never touches the URLSession task:
     // suspending a data task whose transfer is finishing races with the
@@ -319,16 +327,18 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         guard !cancelled, !failed, let streamID,
               deliveryGeneration.withLock({ $0 }) == generation else { return }
         decodingGeneration = generation
+        seekTargetSeconds = seconds
         statLock.lock()
         completed = false
         let offsetBase = dataOffset
         statLock.unlock()
         let primingSeconds = asbd.mSampleRate > 0 ? Double(primingFrames) / asbd.mSampleRate : 0
+        seekPrimingSeconds = primingSeconds
         let packetDuration = asbd.mSampleRate > 0 ? Double(asbd.mFramesPerPacket) / asbd.mSampleRate : 0
         var byteOffset: Int64 = 0
         var decodedStart: TimeInterval = 0
         // Decode a short pre-roll for codecs such as MP3 with a bit reservoir.
-        if seconds > 0, packetDuration > 0 {
+        if !rangeUnsupported, seconds > 0, packetDuration > 0 {
             let packet = max(0, Int64(floor((seconds + primingSeconds) / packetDuration)) - 10)
             var flags = AudioFileStreamSeekFlags()
             var offset: Int64 = 0
@@ -340,7 +350,7 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         }
         // FLAC offsets are only ever estimated; the stream's own seek table
         // gives an exact frame to start from instead of byte 0.
-        if byteOffset == 0, typeHint == kAudioFileFLACType,
+        if !rangeUnsupported, byteOffset == 0, typeHint == kAudioFileFLACType,
            let table = seekTableCollector.table,
            let point = table.point(atOrBefore: seconds + primingSeconds) {
             byteOffset = table.byteOffset(of: point)
@@ -356,14 +366,7 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         if let converter { AudioConverterReset(converter) }
         if byteOffset == 0 {
             // Re-read headers too: FLAC/VBR offsets cannot identify a timestamp.
-            AudioFileStreamClose(streamID)
-            self.streamID = nil
-            if let converter { AudioConverterDispose(converter); self.converter = nil }
-            let clientData = Unmanaged.passUnretained(self).toOpaque()
-            var reopened: AudioFileStreamID?
-            let status = AudioFileStreamOpen(clientData, loaderPropertyProc, loaderPacketsProc, typeHint, &reopened)
-            guard status == noErr, let reopened else { fail(LoaderError.parseFailed(status)); return }
-            self.streamID = reopened
+            guard reopenParserFromZero() else { return }
         }
         seekFramesToDiscard = AVAudioFramePosition((max(0, seconds + primingSeconds - decodedStart)
             * outputFormat.sampleRate).rounded())
@@ -375,6 +378,53 @@ final class ProgressiveLoader: NSObject, @unchecked Sendable {
         clearBacklog()
         networkDone = false
         startRequest(rangeOffset: byteOffset > 0 ? byteOffset : nil)
+    }
+
+    /// Fresh parser + converter for a restart at byte 0. The old
+    /// converter is disposed with the parser: feeding file
+    /// headers into a stream that expects mid-file packets (or a
+    /// converter primed for them) corrupts the timeline.
+    /// Returns false after reporting the failure.
+    private func reopenParserFromZero() -> Bool {
+        if let streamID { AudioFileStreamClose(streamID) }
+        streamID = nil
+        if let converter { AudioConverterDispose(converter); self.converter = nil }
+        statLock.lock()
+        converterReady = false
+        statLock.unlock()
+        let clientData = Unmanaged.passUnretained(self).toOpaque()
+        var reopened: AudioFileStreamID?
+        let status = AudioFileStreamOpen(clientData, loaderPropertyProc, loaderPacketsProc, typeHint, &reopened)
+        guard status == noErr, let reopened else {
+            fail(LoaderError.parseFailed(status))
+            return false
+        }
+        streamID = reopened
+        return true
+    }
+
+    /// The server ignored Range and answered 200 from byte 0.
+    /// Instead of failing the seek (the old behaviour: playback
+    /// died on a server that simply does not do Range), restart
+    /// from byte 0 and discard decoded PCM up to the target —
+    /// slower, but the seek lands where the user asked.
+    private func restartFromZeroAfterRangeRefusal() {
+        rangeUnsupported = true
+        if seekTableCollector.isCollecting {
+            seekTableCollector = FLACSeekTableCollector()
+        }
+        guard reopenParserFromZero() else { return }
+        seekFramesToDiscard = AVAudioFramePosition(
+            (max(0, seekTargetSeconds + seekPrimingSeconds)
+             * outputFormat.sampleRate).rounded())
+        pendingPacketBytes.removeAll()
+        pendingPacketDescs.removeAll()
+        resetAccum()
+        needsDiscontinuity = false
+        suspended = false
+        clearBacklog()
+        networkDone = false
+        startRequest(rangeOffset: nil)
     }
 
     private func startRequest(rangeOffset: Int64?) {
@@ -731,10 +781,13 @@ extension ProgressiveLoader: URLSessionDataDelegate {
                 return
             }
             if expectPartialContent && http.statusCode != 206 {
-                // A 200 restarts from byte 0 while we assume mid-file; the
-                // position mapping would be wrong, so treat it as a failure.
+                // A 200 restarts from byte 0 while we assumed
+                // mid-file. Do not splice it onto the seek
+                // position and do not kill playback either:
+                // cancel this body and reconnect from byte 0,
+                // discarding PCM up to the seek target.
                 completionHandler(.cancel)
-                fail(LoaderError.rangeNotSupported)
+                restartFromZeroAfterRangeRefusal()
                 return
             }
         }

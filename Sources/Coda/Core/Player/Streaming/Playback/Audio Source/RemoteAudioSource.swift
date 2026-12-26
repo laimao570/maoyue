@@ -9,8 +9,22 @@ import AVFoundation
 import Foundation
 import Network
 
-enum RemoteAudioSourceError: Error {
+enum RemoteAudioSourceError: LocalizedError {
     case mp4NotSeekable
+    /// The server answered a Range request with a full 200 body:
+    /// feeding byte 0 as if it were the seek offset would corrupt
+    /// the timeline, so the seek fails visibly instead.
+    case rangeIgnored
+    /// The first probe (or a reconnect) never produced a response.
+    case probeFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .mp4NotSeekable: return "This stream is not seekable"
+        case .rangeIgnored: return "The audio source ignored the Range request"
+        case .probeFailed: return "The audio source did not respond"
+        }
+    }
 }
 
 public class RemoteAudioSource: AudioStreamSource {
@@ -37,6 +51,23 @@ public class RemoteAudioSource: AudioStreamSource {
     private var relativePosition: Int
     private var seekOffset: Int
     private var supportsSeek: Bool
+
+    /// Whether a byte-range seek can be honoured. Only a 206 to
+    /// the opening probe proves it; a 200 proves the opposite,
+    /// whatever `Accept-Ranges` claims. The seek processor reads
+    /// this and falls back to decoding from byte 0 (discarding
+    /// frames up to the target) when it is false.
+    var supportsByteRangeSeek: Bool { supportsSeek }
+
+    /// Bumped by every close/seek so a probe or retry belonging
+    /// to a superseded open can never resurrect a stream the
+    /// user has already moved away from.
+    private var openGeneration = 0
+    private var probeTask: NetworkDataStream?
+    /// Bytes received since the last failure; only sustained
+    /// progress earns a fresh retry budget, so a server that
+    /// accepts then drops at the same spot still exhausts it.
+    private var bytesSinceFailure = 0
 
     var metadataStreamProcessor: MetadataStreamSource
 
@@ -139,9 +170,18 @@ public class RemoteAudioSource: AudioStreamSource {
     }
 
     public func close() {
-        retrierTimeout.cancel()
+        openGeneration += 1
+        // Stop the pending retry but keep its spent budget: the
+        // retry reconnects through seek(), and resetting here
+        // would make the retry limit unreachable.
+        retrierTimeout.stop()
         streamOperationQueue.isSuspended = false
         streamOperationQueue.cancelAllOperations()
+        if let probeTask {
+            probeTask.cancel()
+            networkingClient.remove(task: probeTask)
+        }
+        probeTask = nil
         if let streamTask = streamRequest {
             streamTask.cancel()
             networkingClient.remove(task: streamTask)
@@ -150,17 +190,29 @@ public class RemoteAudioSource: AudioStreamSource {
     }
 
     public func seek(at offset: Int) {
+        seek(at: offset, resetRetryBudget: true)
+    }
+
+    private func seek(at offset: Int, resetRetryBudget: Bool) {
         close()
+        if resetRetryBudget { retrierTimeout.reset() }
 
         relativePosition = 0
         seekOffset = offset
 
-        if !supportsSeek, offset != relativePosition {
+        // No silent death: a non-Range source used to return here
+        // with the stream already closed, leaving the player in
+        // waitingForDataAfterSeek forever. The seek processor now
+        // routes known non-Range sources through byte 0, so an
+        // offset reaching this point means Range was expected;
+        // fail visibly instead of hanging.
+        if !supportsSeek, offset != 0 {
+            delegate?.errorOccurred(source: self,
+                                    error: RemoteAudioSourceError.rangeIgnored)
             return
         }
 
         mp4Restructure.clear()
-        retrierTimeout.cancel()
         metadataStreamProcessor.reset()
         icycastHeadersProcessor.reset()
         shouldTryParsingIcycastHeaders = false
@@ -191,12 +243,23 @@ public class RemoteAudioSource: AudioStreamSource {
 
     private func performOpen(seek seekOffset: Int) {
         if seekOffset == 0 {
-            initialRequest { [weak self] in
-                guard let self else { return }
-                if self.parsedHeaderOutput?.isMp4 == true {
-                    self.handleMp4Files()
-                } else {
-                    self.doPerfomOpen(seek: 0)
+            let generation = openGeneration
+            initialRequest { [weak self] result in
+                guard let self, self.openGeneration == generation else { return }
+                switch result {
+                case .success:
+                    if self.parsedHeaderOutput?.isMp4 == true {
+                        self.handleMp4Files()
+                    } else {
+                        self.doPerfomOpen(seek: 0)
+                    }
+                case .failure(let error):
+                    // The probe failed before any response: this
+                    // used to be swallowed, completion never fired
+                    // and the player buffered forever. Treat it as
+                    // the stream failure it is — bounded retry,
+                    // then a visible error.
+                    self.handleStreamFailure(error)
                 }
             }
         } else {
@@ -221,17 +284,69 @@ public class RemoteAudioSource: AudioStreamSource {
         metadataStreamProcessor.delegate = self
     }
 
-    private func initialRequest(completion: @escaping () -> Void) {
+    /// Opening probe (`Range: bytes=0-1`): learns the length,
+    /// format and whether byte ranges work. Every outcome —
+    /// response, transport failure, completion without a
+    /// response, or no event at all within the watchdog — must
+    /// settle the completion exactly once; the old version only
+    /// handled `.response` and hung playback on any failure.
+    private func initialRequest(
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
         let urlRequest = fetchUrlForPartialContent(with: url)
         let task: NetworkDataStream = networkingClient.stream(request: urlRequest)
+        probeTask = task
+        let settleLock = NSLock()
+        var settled = false
+        var watchdog: DispatchWorkItem?
+        func settle(_ result: Result<Void, Error>) {
+            settleLock.lock()
+            guard !settled else { settleLock.unlock(); return }
+            settled = true
+            settleLock.unlock()
+            watchdog?.cancel()
+            task.cancel()
+            networkingClient.remove(task: task)
+            if probeTask === task { probeTask = nil }
+            completion(result)
+        }
+        // A stalled socket may deliver no event at all; the
+        // request timeout alone is an inactivity timer some
+        // servers keep resetting, so bound the probe outright.
+        let item = DispatchWorkItem {
+            settle(.failure(RemoteAudioSourceError.probeFailed))
+        }
+        watchdog = item
+        DispatchQueue.global(qos: .userInitiated)
+            .asyncAfter(deadline: .now() + 15, execute: item)
         task.responseStream { [weak self] event in
             switch event {
             case let .response(urlResponse):
-                self?.parseResponseHeader(response: urlResponse)
-                task.cancel()
-                completion()
-            default:
-                break
+                guard let self else {
+                    settle(.failure(RemoteAudioSourceError.probeFailed))
+                    return
+                }
+                if let status = urlResponse?.statusCode, status >= 300 {
+                    settle(.failure(NetworkError.serverError))
+                    return
+                }
+                self.parseResponseHeader(response: urlResponse)
+                // Only a 206 proves Range works. A 200 to
+                // `bytes=0-1` proves it does not, even when the
+                // response advertises Accept-Ranges.
+                if urlResponse?.statusCode != 206 {
+                    self.supportsSeek = false
+                }
+                settle(.success(()))
+            case let .stream(.failure(error)):
+                settle(.failure(error))
+            case let .complete(event):
+                settle(.failure(event.error
+                                ?? RemoteAudioSourceError.probeFailed))
+            case .stream(.success):
+                // Data without a response event cannot be parsed
+                // for length/format; do not wait for more.
+                settle(.failure(RemoteAudioSourceError.probeFailed))
             }
         }.resume()
     }
@@ -261,15 +376,42 @@ public class RemoteAudioSource: AudioStreamSource {
     private func handleResponse(event: NetworkDataStream.ResponseEvent) {
         switch event {
         case let .response(urlResponse):
+            // Range was requested (seekOffset > 0) but the server
+            // answered 200 from byte 0. Mark the source non-Range
+            // (later seeks decode from byte 0) and fail this seek
+            // visibly rather than feeding byte 0 as the offset.
+            if seekOffset > 0, urlResponse?.statusCode == 200 {
+                supportsSeek = false
+                if let streamRequest {
+                    streamRequest.cancel()
+                    networkingClient.remove(task: streamRequest)
+                }
+                streamRequest = nil
+                delegate?.errorOccurred(
+                    source: self, error: RemoteAudioSourceError.rangeIgnored)
+                return
+            }
+            if let status = urlResponse?.statusCode,
+               status >= 300, status != 416 {
+                // An error body is not audio: do not feed it to
+                // the parser after reporting the error.
+                if let streamRequest {
+                    streamRequest.cancel()
+                    networkingClient.remove(task: streamRequest)
+                }
+                streamRequest = nil
+                handleStreamFailure(NetworkError.serverError)
+                return
+            }
             parseResponseHeader(response: urlResponse)
             streamOperationQueue.isSuspended = false
         case let .stream(.success(response)):
             handleSuccessfulStreamEvent(response: response)
         case let .stream(.failure(error)):
-            handleFailedStreamEvent(error: error)
+            handleStreamFailure(error)
         case let .complete(event):
             if let error = event.error {
-                delegate?.errorOccurred(source: self, error: error)
+                handleStreamFailure(error)
             } else {
                 addCompletionOperation { [weak self] in
                     guard let self = self else { return }
@@ -280,6 +422,13 @@ public class RemoteAudioSource: AudioStreamSource {
     }
 
     private func handleSuccessfulStreamEvent(response: NetworkDataStream.Response) {
+        if let count = response.data?.count {
+            bytesSinceFailure += count
+            if bytesSinceFailure >= 512 * 1024 {
+                bytesSinceFailure = 0
+                retrierTimeout.reset()
+            }
+        }
         guard let audioData = response.data else {
             delegate?.errorOccurred(source: self, error: NetworkError.missingData)
             return
@@ -305,13 +454,14 @@ public class RemoteAudioSource: AudioStreamSource {
         }
     }
 
-    private func handleFailedStreamEvent(error _: Error) {
+    private func handleStreamFailure(_ error: Error) {
+        bytesSinceFailure = 0
         if !netStatusService.isConnected {
             waitingForNetwork = true
             return
         }
         waitingForNetwork = false
-        retryOnError()
+        retryOnError(error)
     }
 
     /// Processing audio data, extracting metadata if needed.
@@ -391,7 +541,7 @@ public class RemoteAudioSource: AudioStreamSource {
         var urlRequest = URLRequest(url: url)
         urlRequest.networkServiceType = .avStreaming
         urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
-        urlRequest.timeoutInterval = 60
+        urlRequest.timeoutInterval = 15
         urlRequest.httpMethod = httpMethod
         urlRequest.httpBody = httpBody
 
@@ -405,10 +555,17 @@ public class RemoteAudioSource: AudioStreamSource {
         return urlRequest
     }
 
-    private func retryOnError() {
+    private func retryOnError(_ error: Error) {
+        let generation = openGeneration
         retrierTimeout.retry { [weak self] in
-            guard let self = self else { return }
-            self.seek(at: self.supportsSeek ? self.position : 0)
+            guard let self, self.openGeneration == generation else { return }
+            // Internal reconnect: must not restore the budget it
+            // is spending, or the cap is unreachable.
+            self.seek(at: self.supportsSeek ? self.position : 0,
+                      resetRetryBudget: false)
+        } onExhausted: { [weak self] in
+            guard let self, self.openGeneration == generation else { return }
+            self.delegate?.errorOccurred(source: self, error: error)
         }
     }
 

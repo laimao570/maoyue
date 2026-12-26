@@ -75,6 +75,13 @@ enum AudioSourceChainOrder: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    /// 只列真正不同的四种：官方在中间/最后在竞速里等价，
+    /// 六种里有两对选了没区别，设置里不再摆出来骗人。
+    static var allCases: [AudioSourceChainOrder] {
+        [.officialCustomCross, .officialCrossCustom,
+         .customCrossOfficial, .crossCustomOfficial]
+    }
+
     var tiers: [AudioSourceTier] {
         rawValue.split(separator: ",").compactMap { AudioSourceTier(rawValue: String($0)) }
     }

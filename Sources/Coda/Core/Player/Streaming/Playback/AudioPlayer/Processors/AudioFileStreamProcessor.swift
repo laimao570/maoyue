@@ -102,8 +102,16 @@ final class AudioFileStreamProcessor {
         var byteOffset: Int64 = 0
         var decodedStart: Double = 0
 
+        // A source without byte-range seek (server ignored the
+        // opening Range probe) cannot start mid-file: asking it
+        // to used to close the stream and return silently, and
+        // the player waited for data after the seek forever.
+        // Force the byte-0 path below — decode from the start
+        // and discard frames up to the target.
+        let canRangeSeek = entry.supportsByteRangeSeek
+
         // Warm the decoder before the target packet (MP3 uses a bit reservoir).
-        if target > 0, entry.packetDuration > 0 {
+        if canRangeSeek, target > 0, entry.packetDuration > 0 {
             let packet = max(Int64(floor((target + priming) / entry.packetDuration)) - 10, 0)
             var flags = AudioFileStreamSeekFlags()
             var offset: Int64 = 0
@@ -116,7 +124,7 @@ final class AudioFileStreamProcessor {
 
         // FLAC offsets are only ever estimated; the stream's own seek table
         // names an exact frame and its sample, so decoding starts there.
-        if byteOffset == 0, let table = entry.flacSeekTable,
+        if canRangeSeek, byteOffset == 0, let table = entry.flacSeekTable,
            let point = table.point(atOrBefore: target + priming) {
             byteOffset = table.byteOffset(of: point)
             decodedStart = table.time(of: point)

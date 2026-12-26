@@ -17,6 +17,10 @@
 		D9F91CD66CD84FCA9C9D1BF7 /* ThirdPartyNotices in Resources */ = {isa = PBXBuildFile; fileRef = AC5271E2EF9EB2DAABE700F6 /* ThirdPartyNotices */; };
 		F0DD9710241D4A0C3C2100D9 /* CodaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 132004D72BE5242D792F7076 /* CodaCore */; };
 		F8599876FBD0CC842D0B5E84 /* CarPlayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D3392DE1AE24C9863DD9E48 /* CarPlayTests.swift */; };
+		4CDAC1BCEB269E547ED1A411 /* MaoyueWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAA49215DCECDD3D3086AEE2 /* MaoyueWidgets.swift */; };
+		E257FA2A7C2458D3BE26B69E /* WidgetSharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67E16A45BA4E5199C38656BD /* WidgetSharedStore.swift */; };
+		1DE8E45BDB063DD9D1C9A56F /* WidgetPlaybackIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73924633690BD8C233E42B84 /* WidgetPlaybackIntents.swift */; };
+		54DFB1FD8011CA79A52CFAE2 /* MaoyueWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = C8AD5C1EC258F6D07D7FA774 /* MaoyueWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -27,7 +31,28 @@
 			remoteGlobalIDString = 96483245763A5282848511CE;
 			remoteInfo = Heartbeat;
 		};
+		323DDD60B0B74C72C8838B75 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7A4D419366FFBB9BCA87E059 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3810D493C136776099D4040E;
+			remoteInfo = MaoyueWidgets;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E66F063ED972B50F6FD406E0 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				54DFB1FD8011CA79A52CFAE2 /* MaoyueWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		4F4C6821CD0A5450563AE1EF /* HeartbeatCoreTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HeartbeatCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -45,6 +70,12 @@
 		DE922B3FD74800DAA3596CB9 /* Tests.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Tests.xcconfig; sourceTree = "<group>"; };
 		E2D57F7E6C3F5136DAF6322F /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		F5E2B88CF2AA16179D9F69E8 /* COPYING */ = {isa = PBXFileReference; path = COPYING; sourceTree = "<group>"; };
+		C8AD5C1EC258F6D07D7FA774 /* MaoyueWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MaoyueWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		FAA49215DCECDD3D3086AEE2 /* MaoyueWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaoyueWidgets.swift; sourceTree = "<group>"; };
+		D301B20A5FC367CBF861E3AB /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		00F918A23717E121CE86126C /* MaoyueWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MaoyueWidgets.entitlements; sourceTree = "<group>"; };
+		67E16A45BA4E5199C38656BD /* WidgetSharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WidgetSharedStore.swift; path = "../Sources/Coda/Features/Widgets/WidgetSharedStore.swift"; sourceTree = SOURCE_ROOT; };
+		73924633690BD8C233E42B84 /* WidgetPlaybackIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WidgetPlaybackIntents.swift; path = "../Sources/Coda/Features/Widgets/WidgetPlaybackIntents.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -61,6 +92,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				F0DD9710241D4A0C3C2100D9 /* CodaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DE0E204A54BE5D954DA8AAA0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -135,6 +173,7 @@
 			isa = PBXGroup;
 			children = (
 				71BE902DF48C9652E0BC1163 /* Heartbeat.app */,
+				C8AD5C1EC258F6D07D7FA774 /* MaoyueWidgets.appex */,
 				4F4C6821CD0A5450563AE1EF /* HeartbeatCoreTests.xctest */,
 				779EB0DAAFDB96CBE879E3D4 /* HeartbeatUITests.xctest */,
 			);
@@ -146,6 +185,7 @@
 			children = (
 				740558CDDA39D33906E0EF9A /* Coda */,
 				CA5FA9E3098CFA3BF58778E2 /* Heartbeat */,
+				8C067D413E8ED46A0E459E30 /* MaoyueWidgets */,
 				16A9A00F556B790BBDE1C94D /* HeartbeatUITests */,
 				BA1033F9F966A89957E8D579 /* Packages */,
 				A23FA285C6D4761E4FE84773 /* Products */,
@@ -185,6 +225,18 @@
 			path = "iOS&iPadOS";
 			sourceTree = "<group>";
 		};
+		8C067D413E8ED46A0E459E30 /* MaoyueWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				FAA49215DCECDD3D3086AEE2 /* MaoyueWidgets.swift */,
+				67E16A45BA4E5199C38656BD /* WidgetSharedStore.swift */,
+				73924633690BD8C233E42B84 /* WidgetPlaybackIntents.swift */,
+				D301B20A5FC367CBF861E3AB /* Info.plist */,
+				00F918A23717E121CE86126C /* MaoyueWidgets.entitlements */,
+			);
+			path = MaoyueWidgets;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -214,10 +266,12 @@
 				91EC136582BF779CFE626C2C /* Sources */,
 				FBBC62CA24B748C5B6839C08 /* Resources */,
 				00A1DB2AECD549A3374C46B6 /* Frameworks */,
+				E66F063ED972B50F6FD406E0 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				6BE6AFAC5BE139ADD3CAAB7C /* PBXTargetDependency */,
 			);
 			name = Heartbeat;
 			packageProductDependencies = (
@@ -245,6 +299,23 @@
 			productReference = 779EB0DAAFDB96CBE879E3D4 /* HeartbeatUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		3810D493C136776099D4040E /* MaoyueWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 11CBA623E8618A13D9B83D18 /* Build configuration list for PBXNativeTarget "MaoyueWidgets" */;
+			buildPhases = (
+				D254C201B56BF7172CC31D62 /* Sources */,
+				DE0E204A54BE5D954DA8AAA0 /* Frameworks */,
+				502EA715D138C0E45C08550E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MaoyueWidgets;
+			productName = MaoyueWidgets;
+			productReference = C8AD5C1EC258F6D07D7FA774 /* MaoyueWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -262,6 +333,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					D5EFED5B949AEA5FA3DBAF7D = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					3810D493C136776099D4040E = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
@@ -285,6 +360,7 @@
 			projectRoot = "";
 			targets = (
 				96483245763A5282848511CE /* Heartbeat */,
+				3810D493C136776099D4040E /* MaoyueWidgets */,
 				7C6D7277A32475D977434568 /* HeartbeatCoreTests */,
 				D5EFED5B949AEA5FA3DBAF7D /* HeartbeatUITests */,
 			);
@@ -301,6 +377,13 @@
 				08B0DE0148ADA0B394AB613F /* LICENSE in Resources */,
 				0A2B4E3E38405A59DBC1AEA2 /* PrivacyInfo.xcprivacy in Resources */,
 				D9F91CD66CD84FCA9C9D1BF7 /* ThirdPartyNotices in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		502EA715D138C0E45C08550E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -331,6 +414,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D254C201B56BF7172CC31D62 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4CDAC1BCEB269E547ED1A411 /* MaoyueWidgets.swift in Sources */,
+				E257FA2A7C2458D3BE26B69E /* WidgetSharedStore.swift in Sources */,
+				1DE8E45BDB063DD9D1C9A56F /* WidgetPlaybackIntents.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -338,6 +431,11 @@
 			isa = PBXTargetDependency;
 			target = 96483245763A5282848511CE /* Heartbeat */;
 			targetProxy = 1BC3B8BD3E5F425E6ADFBF9D /* PBXContainerItemProxy */;
+		};
+		6BE6AFAC5BE139ADD3CAAB7C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3810D493C136776099D4040E /* MaoyueWidgets */;
+			targetProxy = 323DDD60B0B74C72C8838B75 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -553,6 +651,50 @@
 			};
 			name = Debug;
 		};
+		C1334B2E67AE65B588A4C7F0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 977AC5BC0767B03AD12C37A3 /* Debug.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = MaoyueWidgets/MaoyueWidgets.entitlements;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MaoyueWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "猫乐";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CODA_BUNDLE_IDENTIFIER).widgets";
+				PRODUCT_NAME = MaoyueWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		3CE961ABD05D080B44CB3091 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B00277ADAC538A9623C07E30 /* Release.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = MaoyueWidgets/MaoyueWidgets.entitlements;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MaoyueWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "猫乐";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CODA_BUNDLE_IDENTIFIER).widgets";
+				PRODUCT_NAME = MaoyueWidgets;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -588,6 +730,15 @@
 			buildConfigurations = (
 				CCF361D258D13322F7F32CF0 /* Debug */,
 				6953BE5DDF40886DA228FC03 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		11CBA623E8618A13D9B83D18 /* Build configuration list for PBXNativeTarget "MaoyueWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C1334B2E67AE65B588A4C7F0 /* Debug */,
+				3CE961ABD05D080B44CB3091 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

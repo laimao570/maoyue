@@ -121,7 +121,7 @@ struct SettingsView: View {
                                       subtitle: "关闭后歌词将整句提亮。",
                                       isOn: $settings.lyricsWordJumpEnabled)
                     SettingsToggleRow(icon: "play.tv", title: "播放页官方 MV 完整播放",
-                                      subtitle: "已开启：播放页静音完整播放官方 MV，点按全屏可开声；关闭后播放页只显示封面，不加载 MV。锁屏不挂 MV。",
+                                      subtitle: "已开启：播放页静音完整播放官方 MV，点按全屏可开声；关闭后不加载 MV，封面按动态封面设置显示。锁屏不挂 MV。",
                                       isOn: $settings.mvCoverEnabled)
                     if UIDevice.current.userInterfaceIdiom == .phone {
                     SettingsToggleRow(icon: "capsule", title: "底栏滚动自动收缩",
@@ -172,7 +172,7 @@ struct SettingsView: View {
                                          subtitle: "长按桌面或锁屏添加「猫乐正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
                     }
                     SettingsInfoRow(icon: "car", title: "车载 CarPlay",
-                                    subtitle: "连接 CarPlay 后可在车机屏幕上浏览与播放；锁屏与灵动岛显示在「播放器界面」里设置。")
+                                    subtitle: "CarPlay 需签名证书开通车载权限才会在车机上出现；未签名包直接装通常没有。锁屏与灵动岛显示在「播放器界面」里设置。")
                     Text("一键更新：设置 › 关于 › 检查更新。装有巨魔时自动安装新版；否则下载 IPA 后导入签名工具。")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
@@ -181,7 +181,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     #else
                     SettingsInfoRow(icon: "car", title: "车载与锁屏",
-                                    subtitle: "iPhone 上连接 CarPlay 后可在车机屏幕上浏览与播放，锁屏与灵动岛显示在 iPhone 设置里调整。")
+                                    subtitle: "iPhone 上 CarPlay 需签名证书开通车载权限；锁屏与灵动岛显示在 iPhone 设置里调整。")
                     #endif
                 } header: {
                     SettingsGroupHeader("车载、耳机与锁屏")

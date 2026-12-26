@@ -1587,9 +1587,9 @@ final class NowPlayingManager {
     /// Asset aspect must match its key or the system ignores it:
     /// a native 3:4 video mounts as-is, anything else (square
     /// NetEase covers, wide MV highlights) is converted once to a
-    /// cached 720x960 file — complete frame centred over a blurred
-    /// fill of itself, never cropped, never stretched. Same for
-    /// the square variant at 720x720.
+    /// cached 720x960 full-bleed file: scale-to-fill centred, so
+    /// no blurred top/bottom bands and nothing stretched. Same
+    /// for the square variant at 720x720.
     ///
     /// The tall variant publishes FIRST and the square variant
     /// follows in the background: converting a lyric segment to
@@ -1895,9 +1895,9 @@ final class NowPlayingManager {
         var hash: UInt64 = 1469598103934665603
         for byte in identity.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("artwork-v2", isDirectory: true)
+            .appendingPathComponent("artwork-v3", isDirectory: true)
         let output = directory.appendingPathComponent(
-            "artwork-v2-\(Int(targetSize.width))x\(Int(targetSize.height))-\(String(hash, radix: 16)).mp4")
+            "artwork-v3-\(Int(targetSize.width))x\(Int(targetSize.height))-\(String(hash, radix: 16)).mp4")
         if FileManager.default.fileExists(atPath: output.path) { return output }
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
@@ -1920,33 +1920,22 @@ final class NowPlayingManager {
                     to: CGRect(origin: .zero, size: targetSize)), context: nil)
                 return
             }
-            // Normalise to origin zero, then: blurred fill behind
-            // (scale to cover), complete frame in front (scale to
-            // fit, centred).
+            // Full-bleed scale-to-fill, centred: the old
+            // fit-over-blurred-fill left large blurred bands
+            // above/below a square cover on the tall lock key,
+            // which looked squashed and awkward on device.
+            // Aspect is preserved (never stretched); only the
+            // overflowing edges are cropped, like a wallpaper.
             let frame = source.transformed(by: CGAffineTransform(
                 translationX: -extent.origin.x, y: -extent.origin.y))
             let fillScale = max(targetSize.width / extent.width,
                                 targetSize.height / extent.height)
-            let background = frame
-                .transformed(by: CGAffineTransform(scaleX: fillScale, y: fillScale)
+            let filled = frame.transformed(
+                by: CGAffineTransform(scaleX: fillScale, y: fillScale)
                     .concatenating(CGAffineTransform(
                         translationX: (targetSize.width - extent.width * fillScale) / 2,
                         y: (targetSize.height - extent.height * fillScale) / 2)))
-                .clampedToExtent()
-                .applyingGaussianBlur(sigma: 36)
-                .applyingFilter("CIColorControls", parameters: [
-                    kCIInputBrightnessKey: -0.12,
-                    kCIInputSaturationKey: 1.1,
-                ])
-                .cropped(to: CGRect(origin: .zero, size: targetSize))
-            let fitScale = min(targetSize.width / extent.width,
-                               targetSize.height / extent.height)
-            let foreground = frame.transformed(
-                by: CGAffineTransform(scaleX: fitScale, y: fitScale)
-                    .concatenating(CGAffineTransform(
-                        translationX: (targetSize.width - extent.width * fitScale) / 2,
-                        y: (targetSize.height - extent.height * fitScale) / 2)))
-            request.finish(with: foreground.composited(over: background)
+            request.finish(with: filled
                 .cropped(to: CGRect(origin: .zero, size: targetSize)), context: nil)
         }
         videoComposition.renderSize = targetSize
@@ -2009,7 +1998,7 @@ final class NowPlayingManager {
         }
         let directory = FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("framed-cover-v1", isDirectory: true)
+            .appendingPathComponent("framed-cover-v2", isDirectory: true)
         let output = directory.appendingPathComponent(
             "framed-\(String(hash, radix: 16)).mp4")
         if FileManager.default.fileExists(atPath: output.path) {
@@ -2058,64 +2047,23 @@ final class NowPlayingManager {
 
     private nonisolated static func framedCoverImage(
         cover: UIImage, size: CGSize) -> UIImage? {
-        guard let cgCover = cover.cgImage else { return nil }
-        let source = CIImage(cgImage: cgCover)
-        let extent = source.extent
-        guard extent.width > 0, extent.height > 0 else { return nil }
-        let canvas = CGRect(origin: .zero, size: size)
-        let fillScale = max(size.width / extent.width,
-                            size.height / extent.height)
-        let background = source
-            .transformed(by: CGAffineTransform(
-                translationX: -extent.origin.x, y: -extent.origin.y))
-            .transformed(by: CGAffineTransform(
-                scaleX: fillScale, y: fillScale)
-                .concatenating(CGAffineTransform(
-                    translationX: (size.width - extent.width * fillScale) / 2,
-                    y: (size.height - extent.height * fillScale) / 2)))
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: 48)
-            .applyingFilter("CIColorControls", parameters: [
-                kCIInputBrightnessKey: -0.18,
-                kCIInputSaturationKey: 1.15,
-            ])
-            .cropped(to: canvas)
-        let context = CIContext(options: [.useSoftwareRenderer: false])
-        guard let backgroundImage = context.createCGImage(
-            background, from: canvas) else { return nil }
+        // Full-bleed scale-to-fill centred crop. The old inset
+        // complete-cover-over-blur left big blurred bands above
+        // and below square covers (device feedback: awkward,
+        // squashed-looking). Aspect preserved, never stretched.
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format)
-            .image { renderer in
-                UIImage(cgImage: backgroundImage).draw(in: canvas)
-                // Complete cover, aspect-fit inside an inset so
-                // the blurred fill frames it on every side.
-                let inset: CGFloat = 54
-                let available = CGSize(
-                    width: size.width - inset * 2,
-                    height: size.height - inset * 2)
-                let scale = min(available.width / cover.size.width,
-                                available.height / cover.size.height)
-                let foregroundSize = CGSize(
-                    width: cover.size.width * scale,
-                    height: cover.size.height * scale)
-                let rect = CGRect(
-                    x: (size.width - foregroundSize.width) / 2,
-                    y: (size.height - foregroundSize.height) / 2,
-                    width: foregroundSize.width,
-                    height: foregroundSize.height)
-                let path = UIBezierPath(
-                    roundedRect: rect, cornerRadius: 36)
-                renderer.cgContext.setShadow(
-                    offset: CGSize(width: 0, height: 24), blur: 48,
-                    color: UIColor.black.withAlphaComponent(0.45).cgColor)
-                UIColor.black.setFill()
-                path.fill()
-                renderer.cgContext.setShadow(
-                    offset: .zero, blur: 0, color: nil)
-                path.addClip()
-                cover.draw(in: rect)
+            .image { _ in
+                let scale = max(size.width / cover.size.width,
+                                size.height / cover.size.height)
+                let drawn = CGSize(width: cover.size.width * scale,
+                                   height: cover.size.height * scale)
+                cover.draw(in: CGRect(
+                    x: (size.width - drawn.width) / 2,
+                    y: (size.height - drawn.height) / 2,
+                    width: drawn.width, height: drawn.height))
             }
     }
 

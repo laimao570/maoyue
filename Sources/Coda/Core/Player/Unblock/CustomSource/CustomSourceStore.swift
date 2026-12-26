@@ -534,6 +534,16 @@ final class CustomSourceStore: ObservableObject {
     private func loadCapabilities(of id: String) async throws -> LXScriptRuntime.Capabilities {
         if let task = loading[id] { return try await task.value }
         guard let source = sources.first(where: { $0.id == id }) else { throw LXScriptRuntime.RuntimeError.notLoaded }
+        // A poisoned runtime's queue is stuck in a synchronous
+        // script loop and will never answer again. Evict it and
+        // load a fresh context below instead of handing the dead
+        // runtime to every later track (and, through the serial
+        // load chain, delaying every other script behind it).
+        if let existing = runtimes[id], existing.isPoisoned {
+            runtimes.removeValue(forKey: id)
+            existing.close()
+            statuses[id] = .idle
+        }
         if runtimes[id] != nil { return source.capabilities ?? [:] }
 
         let runtime = LXScriptRuntime(name: source.name)

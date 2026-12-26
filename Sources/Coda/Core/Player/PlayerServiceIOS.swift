@@ -2098,7 +2098,11 @@ final class PlayerService: ObservableObject {
         }
         let deck = AudioPlaybackDeck()
         deck.volume = 0
-        deck.sampleSink = AudioSpectrum.shared.makeStreamingSink()
+        // No sampleSink here: makeStreamingSink() replaces the shared
+        // spectrum store, so arming a preload would point the progress
+        // bar at this silent spare deck and freeze its rhythm for the
+        // rest of the current song. installEngineCallbacks assigns
+        // the sink when this deck actually becomes current.
         let installationID = UUID()
         deck.onEnded = { [weak self] in
             // The spare finished before the swap (its song is shorter than

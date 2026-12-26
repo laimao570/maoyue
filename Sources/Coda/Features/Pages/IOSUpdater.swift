@@ -28,16 +28,21 @@ final class IOSUpdater: NSObject, ObservableObject {
     @Published var phase: Phase = .idle
     @Published var showSheet = false
 
-    private var downloadTask: URLSessionDownloadTask?
-    private var progressContinuation: CheckedContinuation<URL, Error>?
-    /// Destination filename for the current download. Set on the main actor in
-    /// `download(_:)` before the task starts, then read once from the download
-    /// delegate queue — the download is single-flight, so this hand-off is safe.
-    nonisolated(unsafe) private var pendingDownloadFilename = "maoyue.ipa"
+    /// The one in-flight download, if any. Continuation, task and session
+    /// live together so a second download can never overwrite the first
+    /// one's continuation (leaving it unresumed forever) or filename.
+    private var activeDownload: (continuation: CheckedContinuation<URL, Error>,
+                                 task: URLSessionDownloadTask,
+                                 session: URLSession)?
 
     func check(interactive: Bool) {
         // Keep a network update sheet from stealing input during transition UI tests.
         if !interactive && ProcessInfo.processInfo.environment["CODA_PLAYER_TRANSITION_DIAGNOSTICS"] == "1" { return }
+        // A check must not clobber an in-flight download's phase.
+        if case .downloading = phase {
+            if interactive { showSheet = true }
+            return
+        }
         phase = .checking
         if interactive { showSheet = true }
         Task {
@@ -96,11 +101,14 @@ final class IOSUpdater: NSObject, ObservableObject {
             openReleasePage(release)
             return
         }
-        pendingDownloadFilename = "maoyue-\(release.version).ipa"
+        // Single-flight: a second tap/call while downloading is ignored
+        // instead of replacing the first download's continuation.
+        guard activeDownload == nil else { return }
+        if case .downloading = phase { return }
         phase = .downloading(0)
         Task {
             do {
-                let localURL = try await downloadIPA(from: ipaURL)
+                let localURL = try await downloadIPA(from: ipaURL, filename: "maoyue-\(release.version).ipa")
                 phase = .readyToInstall(localURL)
                 share(localURL)
             } catch {
@@ -115,14 +123,31 @@ final class IOSUpdater: NSObject, ObservableObject {
 
     // MARK: - Download (non-TrollStore fallback)
 
-    private func downloadIPA(from url: URL) async throws -> URL {
+    private func downloadIPA(from url: URL, filename: String) async throws -> URL {
+        guard activeDownload == nil else {
+            throw NSError(domain: "IOSUpdater", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: String(localized: "正在下载更新，请稍候")])
+        }
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         return try await withCheckedThrowingContinuation { continuation in
-            progressContinuation = continuation
             let task = session.downloadTask(with: url)
-            downloadTask = task
+            // The destination filename travels with the task itself, so the
+            // delegate never reads shared mutable state.
+            task.taskDescription = filename
+            activeDownload = (continuation, task, session)
             task.resume()
         }
+    }
+
+    /// Resumes the active download's continuation exactly once. The active
+    /// slot is cleared before resuming, so the success callback and the
+    /// trailing `didCompleteWithError` cannot resume it twice, and a stale
+    /// task's callback cannot resume a newer download.
+    private func finishDownload(task: URLSessionTask, result: Result<URL, Error>) {
+        guard let active = activeDownload, active.task === task else { return }
+        activeDownload = nil
+        active.session.finishTasksAndInvalidate()
+        active.continuation.resume(with: result)
     }
 
     /// Present the system share sheet for the downloaded IPA. This offers both
@@ -157,6 +182,7 @@ extension IOSUpdater: URLSessionDownloadDelegate {
         guard totalBytesExpectedToWrite > 0 else { return }
         let fraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
         Task { @MainActor in
+            guard self.activeDownload?.task === downloadTask else { return }
             if case .downloading = self.phase { self.phase = .downloading(fraction) }
         }
     }
@@ -170,13 +196,12 @@ extension IOSUpdater: URLSessionDownloadDelegate {
                                                 appropriateFor: nil,
                                                 create: true))
             ?? FileManager.default.temporaryDirectory
-        let dest = dir.appendingPathComponent(pendingDownloadFilename)
+        let dest = dir.appendingPathComponent(downloadTask.taskDescription ?? "maoyue.ipa")
         try? FileManager.default.removeItem(at: dest)
         let moved = (try? { try FileManager.default.moveItem(at: location, to: dest); return true }()) ?? false
         let result = moved ? dest : location
         Task { @MainActor in
-            self.progressContinuation?.resume(returning: result)
-            self.progressContinuation = nil
+            self.finishDownload(task: downloadTask, result: .success(result))
         }
     }
 
@@ -184,8 +209,7 @@ extension IOSUpdater: URLSessionDownloadDelegate {
                                 didCompleteWithError error: Error?) {
         guard let error else { return }
         Task { @MainActor in
-            self.progressContinuation?.resume(throwing: error)
-            self.progressContinuation = nil
+            self.finishDownload(task: task, result: .failure(error))
         }
     }
 }

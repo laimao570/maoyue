@@ -14,34 +14,51 @@ final class KugouMusicAuth: ObservableObject {
 
     private let defaults = ProviderCredentialDefaults.shared
     private let key = "beans.kugou.auth.v2"
-    private var auth: [String: String] = [:]
+    /// Guards `authStorage` (and the DEBUG persistence flag): API callers read
+    /// credentials from arbitrary executors while login/logout write them.
+    /// Never held across `updatePublishedState` (which syncs to the main
+    /// queue) or notification posts, whose observers may read credentials.
+    private let stateLock = NSLock()
+    private var authStorage: [String: String] = [:]
+    /// Bumped by every write that publishes state, so a delayed publish from
+    /// an older write cannot overwrite a newer login/logout on the main queue.
+    private var publishSequence: UInt64 = 0
 
     private init() {
         if let saved = defaults.dictionary(forKey: key) as? [String: String] {
-            auth = saved
-            apply(saved)
+            authStorage = saved
+            apply(saved, sequence: 0)
         }
     }
 
-    var exportedCredentials: [String: String] { auth }
-    func restore(_ value: [String: String]) { auth = value; save(value) }
+    private var authSnapshot: [String: String] {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return authStorage
+    }
 
-    var token: String { auth["token"] ?? "" }
-    var mid: String { auth["KUGOU_API_MID"] ?? auth["mid"] ?? Self.defaultMid }
-    var dfid: String { auth["dfid"] ?? auth["DFID"] ?? "-" }
-    var guid: String { auth["KUGOU_API_GUID"] ?? "" }
-    var vipType: Int { Int(auth["vipType"] ?? auth["vip_type"] ?? "0") ?? 0 }
+    var exportedCredentials: [String: String] { authSnapshot }
+    func restore(_ value: [String: String]) { save(value) }
+
+    var token: String { authSnapshot["token"] ?? "" }
+    var mid: String { let auth = authSnapshot; return auth["KUGOU_API_MID"] ?? auth["mid"] ?? Self.defaultMid }
+    var dfid: String { let auth = authSnapshot; return auth["dfid"] ?? auth["DFID"] ?? "-" }
+    var guid: String { authSnapshot["KUGOU_API_GUID"] ?? "" }
+    var vipType: Int { let auth = authSnapshot; return Int(auth["vipType"] ?? auth["vip_type"] ?? "0") ?? 0 }
 
     var cookieHeader: String {
+        // One snapshot for the whole header, so a concurrent login/logout
+        // cannot mix one account's userid with another's token.
+        let auth = authSnapshot
+        let vip = Int(auth["vipType"] ?? auth["vip_type"] ?? "0") ?? 0
         var items = [
-            ("userid", userId),
-            ("token", token),
-            ("KUGOU_API_MID", mid),
-            ("dfid", dfid),
+            ("userid", (auth["userid"] ?? auth["user_id"] ?? "").filter(\.isNumber)),
+            ("token", auth["token"] ?? ""),
+            ("KUGOU_API_MID", auth["KUGOU_API_MID"] ?? auth["mid"] ?? Self.defaultMid),
+            ("dfid", auth["dfid"] ?? auth["DFID"] ?? "-"),
         ]
-        if vipType > 0 {
-            items.append(("vipType", "\(vipType)"))
-            items.append(("viptype", "\(vipType)"))
+        if vip > 0 {
+            items.append(("vipType", "\(vip)"))
+            items.append(("viptype", "\(vip)"))
         }
         return items
             .filter { !$0.1.isEmpty }
@@ -50,24 +67,32 @@ final class KugouMusicAuth: ObservableObject {
     }
 
     func prepareDevice() {
-        var next = auth
-        _ = Self.ensureDevice(&next)
-        guard next != auth else { return }
-        save(next)
+        // Atomic read-modify-write: a concurrent token refresh must not be
+        // lost by writing back a snapshot taken before it landed.
+        commit { next in
+            _ = Self.ensureDevice(&next)
+            return true
+        }
     }
 
     func saveDeviceDFID(_ dfid: String) {
         guard !dfid.isEmpty else { return }
-        guard auth["dfid"] != dfid else { return }
-        var next = auth
-        next["dfid"] = dfid
-        save(next)
+        commit { next in
+            guard next["dfid"] != dfid else { return false }
+            next["dfid"] = dfid
+            return true
+        }
     }
 
     func logout() {
-        auth = [:]
+        stateLock.lock()
+        authStorage = [:]
+        publishSequence &+= 1
+        let sequence = publishSequence
         defaults.removeObject(forKey: key)
+        stateLock.unlock()
         updatePublishedState {
+            guard self.isCurrentPublish(sequence) else { return }
             self.isLoggedIn = false
             self.userId = ""
             self.nickname = ""
@@ -81,26 +106,57 @@ final class KugouMusicAuth: ObservableObject {
     private var persistenceDisabled = false
     /// 仅供联网测试：在内存中使用给定账号，之后的任何更新都不写入钥匙串。
     func useInMemoryForTesting(_ value: [String: String]) {
+        stateLock.lock()
         persistenceDisabled = true
-        auth = value
-        apply(value)
+        authStorage = value
+        publishSequence &+= 1
+        let sequence = publishSequence
+        stateLock.unlock()
+        apply(value, sequence: sequence)
     }
     #endif
 
     private func save(_ value: [String: String]) {
-        auth = value
+        commit { next in
+            next = value
+            return true
+        }
+    }
+
+    /// One serialized write transaction: mutate the dictionary and persist
+    /// the result under `stateLock` (so disk order matches dictionary order),
+    /// then publish outside the lock. `mutate` returns false to abort with
+    /// no write at all.
+    private func commit(_ mutate: (inout [String: String]) -> Bool) {
+        stateLock.lock()
+        let original = authStorage
+        var next = original
+        guard mutate(&next), next != original else {
+            stateLock.unlock()
+            return
+        }
+        authStorage = next
+        publishSequence &+= 1
+        let sequence = publishSequence
         #if DEBUG
-        if !persistenceDisabled { defaults.set(value, forKey: key) }
+        if !persistenceDisabled { defaults.set(next, forKey: key) }
         #else
-        defaults.set(value, forKey: key)
+        defaults.set(next, forKey: key)
         #endif
-        apply(value)
+        stateLock.unlock()
+        apply(next, sequence: sequence)
         updatePublishedState {
+            guard self.isCurrentPublish(sequence) else { return }
             NotificationCenter.default.post(name: .kugouLoginDidUpdate, object: nil)
         }
     }
 
-    private func apply(_ value: [String: String]) {
+    private func isCurrentPublish(_ sequence: UInt64) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return publishSequence == sequence
+    }
+
+    private func apply(_ value: [String: String], sequence: UInt64) {
         let nextUserId = (value["userid"] ?? value["user_id"] ?? "").filter(\.isNumber)
         let token = value["token"] ?? ""
         let nextIsLoggedIn = !nextUserId.isEmpty && !token.isEmpty
@@ -112,6 +168,7 @@ final class KugouMusicAuth: ObservableObject {
         // observes these properties, so publish the complete auth snapshot on the
         // main thread as one transaction instead of mutating @Published directly.
         updatePublishedState {
+            guard self.isCurrentPublish(sequence) else { return }
             if self.userId != nextUserId { self.userId = nextUserId }
             if self.isLoggedIn != nextIsLoggedIn { self.isLoggedIn = nextIsLoggedIn }
             if self.nickname != nextNickname { self.nickname = nextNickname }

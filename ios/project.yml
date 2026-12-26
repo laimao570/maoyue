@@ -63,8 +63,9 @@ targets:
         CODE_SIGN_ENTITLEMENTS: MaoyueWidgets/MaoyueWidgets.entitlements
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: 猫乐
-        MARKETING_VERSION: $(MARKETING_VERSION)
-        CURRENT_PROJECT_VERSION: $(CURRENT_PROJECT_VERSION)
+        # MARKETING_VERSION / CURRENT_PROJECT_VERSION inherited from the
+        # project-level xcconfig (release.yml overrides both on the
+        # xcodebuild command line, which applies to every target).
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
   HeartbeatCoreTests:

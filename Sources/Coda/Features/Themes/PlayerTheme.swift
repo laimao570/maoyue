@@ -78,13 +78,13 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
         )
     }
 
-    /// Soft wash laid over the player backdrop. Kept faint so lyric
+    /// Soft wash laid over the player backdrop. Strong enough to read at a glance while lyric
     /// contrast and the artwork background stay dominant.
     var backdropWash: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: accent.opacity(0.18), location: 0),
-                .init(color: secondary.opacity(0.07), location: 0.45),
+                .init(color: accent.opacity(0.38), location: 0),
+                .init(color: secondary.opacity(0.18), location: 0.45),
                 .init(color: .clear, location: 0.85),
             ],
             startPoint: .topLeading,

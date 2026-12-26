@@ -34,7 +34,21 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
     private var playbackRate: Float = 1
     private var outputVolume: Float = 1
     var httpDataSink: ((HTTPAudioDataChunk) -> Void)?
-    var sampleSink: ((AVAudioPCMBuffer) -> Void)?
+    var sampleSink: ((AVAudioPCMBuffer) -> Void)? {
+        didSet { attachSampleSink() }
+    }
+
+    /// Attach (or replace) the spectrum tap on the live player.
+    /// A preloaded spare deck must not claim the spectrum while the
+    /// current song is still playing, so its sink is only assigned
+    /// when it becomes the current deck — by then `load()` has
+    /// already built the player, hence attaching here as well as
+    /// in `load()`.
+    private func attachSampleSink() {
+        guard let player else { return }
+        player.frameFiltering.remove(entry: "coda.spectrum")
+        attachSampleSink()
+    }
 
     var hasCurrentItem: Bool { itemID != nil }
     var sourceURL: URL? { source }
@@ -128,9 +142,7 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         // MeloX's deck).
         equalizer.update(configuration: SettingsManager.shared.equalizer.configuration)
         equalizer.attach(to: player)
-        if let sampleSink {
-            player.frameFiltering.add(entry: "coda.spectrum") { buffer, _ in sampleSink(buffer) }
-        }
+        attachSampleSink()
         // Cancellation must resume the continuation: a load
         // whose caller went away (skip during a stalled
         // network load) otherwise hung until some later

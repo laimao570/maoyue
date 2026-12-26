@@ -316,6 +316,13 @@ struct IMusicPlayerPage: View {
     @ObservedObject private var lyricPiP = LyricPiPController.shared
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
+    @AppStorage(PlayerAppearanceKeys.playerSkin)
+    private var playerSkinRaw = PlayerSkin.classic.rawValue
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
+    private var playerTheme: PlayerColorTheme {
+        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
+    }
     @StateObject private var motionFrameRate = IMusicFrameRateLease()
 
     let onOpenDestination: (Destination) -> Void
@@ -451,6 +458,7 @@ struct IMusicPlayerPage: View {
 
     private var backdrop: some View {
         artworkBackdrop
+            .overlay(playerTheme.backdropWash)
             .background(.black)
             .modifier(IMusicPlayerCardClip())
             .ignoresSafeArea()
@@ -1139,11 +1147,12 @@ struct IMusicPlayerPage: View {
     private func accessoryGlyph(_ systemName: String, isActive: Bool) -> some View {
         Image(systemName: systemName)
             .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(.white.opacity(isActive ? 1 : 0.78))
+            .foregroundStyle(isActive ? Color.white : playerTheme.secondary.opacity(0.92))
             .frame(width: 44, height: 44)
             .background {
                 if isActive {
-                    Circle().fill(.white.opacity(0.28))
+                    Circle().fill(playerTheme.gradient)
+                        .shadow(color: playerTheme.accent.opacity(0.55), radius: 10)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -1190,7 +1199,8 @@ struct IMusicPlayerPage: View {
             }
             .accessibilityLabel("下一首")
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(playerTheme.gradient)
+        .shadow(color: playerTheme.accent.opacity(0.45), radius: 12)
         .buttonStyle(.imusicPlayerTransport)
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity)
@@ -1203,8 +1213,11 @@ struct IMusicPlayerPage: View {
             player.togglePlayPause()
         } label: {
             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 44, weight: .regular))
+                .font(.system(size: 40, weight: .regular))
                 .foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background(Circle().fill(playerTheme.gradient)
+                    .shadow(color: playerTheme.accent.opacity(0.65), radius: 16))
                 .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
                 .animation(reduceMotion ? nil : IMusicPressMotion.release, value: player.isPlaying)
                 .frame(width: 72, height: 72)
@@ -1280,7 +1293,7 @@ struct IMusicPlayerPage: View {
                     } label: {
                         Image(systemName: liked ? "star.fill" : "star")
                             .font(.system(size: compact ? 15 : 20, weight: .semibold))
-                            .foregroundStyle(.white.opacity(liked ? 1 : 0.9))
+                            .foregroundStyle(liked ? playerTheme.accent : .white.opacity(0.9))
                             .modifier(PlayerSymbolTransition(symbol: liked ? "star.fill" : "star"))
                             .modifier(PlayerSymbolBounce(trigger: liked ? 1 : 0))
                             .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
@@ -1375,7 +1388,16 @@ struct IMusicPlayerPage: View {
             .accessibilityIdentifier(identifier)
         // Snap-back pinch peek (double-tap 1 <-> 2.5, pinch max 5, release
         // springs back); inert at header sizes, coexists with swipe-skip.
-        let peekable = artwork.modifier(CoverPeekModifier(
+        // The portrait iPhone page is the player most people actually
+        // see; the skin must be applied here, not only in the alternate
+        // portrait artwork view, or switching skins changes nothing.
+        let skinned = artwork.playerSkin(
+            PlayerSkin(rawValue: playerSkinRaw) ?? .classic,
+            isPlaying: player.isPlaying,
+            accent: playerTheme.accent,
+            size: size
+        )
+        let peekable = skinned.modifier(CoverPeekModifier(
             size: size, trackID: player.currentTrack?.id,
             onZoomActiveChange: { coverPeekZoomActive = $0 }))
         if anchorsCollapse {
@@ -1392,6 +1414,21 @@ struct IMusicPlayerPage: View {
     @ViewBuilder
     private var lyricsColumn: some View {
         if let lyrics = player.lyrics, !lyrics.isEmpty {
+            // 合唱分列接进常用播放页（此前只在备用页生效）：
+            // 男左女右、合唱居中，独唱歌保持原样左对齐。
+            let duetSides: [Int: LyricDuetSide] =
+                settings.duetLyricsEnabled ? {
+                    let timeline = lyrics.synchronizedLines
+                    let byID = LyricDuetLayout.sides(
+                        for: timeline,
+                        artists: player.currentTrack?.artists
+                            .map(\.name) ?? [])
+                    return Dictionary(uniqueKeysWithValues:
+                        timeline.enumerated().compactMap {
+                            index, line in
+                            byID[line.id].map { (index, $0) }
+                        })
+                }() : [:]
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
@@ -1400,8 +1437,13 @@ struct IMusicPlayerPage: View {
                             // line already sits on the reading target, so the
                             // opening lines no longer leave half the screen blank.
                             Color.clear.frame(height: lyricTopHeadroom)
-                            ForEach(lyrics.lines) { line in
-                                bigLyricLine(line, isActive: line.id == activeIndex)
+                            ForEach(Array(lyrics.lines.enumerated()),
+                                    id: \.element.id) { index, line in
+                                bigLyricLine(
+                                    line,
+                                    isActive: line.id == activeIndex,
+                                    duetSide: duetSides.isEmpty ? .left
+                                        : duetSides[index] ?? .center)
                                     .id(line.id)
                             }
                             Color.clear.frame(height: geometry.size.height * 0.78)
@@ -1519,8 +1561,13 @@ struct IMusicPlayerPage: View {
         return min(1.0 + (distance - 1) * 0.8, 3.4)
     }
 
-    private func bigLyricLine(_ line: LyricLine, isActive: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func bigLyricLine(_ line: LyricLine, isActive: Bool,
+                              duetSide: LyricDuetSide = .center)
+        -> some View {
+        let alignment: HorizontalAlignment =
+            duetSide == .right ? .trailing
+            : duetSide == .center ? .center : .leading
+        return VStack(alignment: alignment, spacing: 6) {
             if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                 Text(romaji)
                     .font(.callout.weight(.semibold))
@@ -1538,9 +1585,15 @@ struct IMusicPlayerPage: View {
                     .foregroundStyle(.white.opacity(isActive ? 0.9 : 0.3))
             }
         }
-        .multilineTextAlignment(.leading)
-        .scaleEffect(isActive ? Self.activeLyricScale : 1, anchor: .leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(
+            duetSide == .right ? .trailing
+            : duetSide == .center ? .center : .leading)
+        .scaleEffect(isActive ? Self.activeLyricScale : 1,
+                     anchor: duetSide == .right ? .trailing
+                     : duetSide == .center ? .center : .leading)
+        .frame(maxWidth: .infinity,
+               alignment: duetSide == .right ? .trailing
+               : duetSide == .center ? .center : .leading)
         .contentShape(Rectangle())
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named("lyricsPage"))
@@ -2400,15 +2453,28 @@ struct DancingWaveformBars: View {
                         startPoint: .zero,
                         endPoint: CGPoint(x: 0, y: 24)))
         } else {
+            // 特效拉满：双层辉光打底——宽晕铺开融入背景，
+            // 窄晕贴着轨道提亮，真实光感不是贴图硬边。
+            var wideAura = ctx
+            wideAura.addFilter(.blur(radius: 9))
+            wideAura.fill(Path(roundedRect: CGRect(
+                          x: 2, y: 1, width: max(width - 4, 0),
+                          height: 22), cornerRadius: 11),
+                      with: .linearGradient(
+                        Gradient(colors: [
+                            glow.opacity(0.34 + energy * 0.20),
+                            top.opacity(0.30)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: width, y: 24)))
             var aura = ctx
-            aura.addFilter(.blur(radius: 6))
+            aura.addFilter(.blur(radius: 3.2))
             aura.fill(Path(roundedRect: CGRect(
                           x: 6, y: 4, width: max(width - 12, 0),
                           height: 16), cornerRadius: 8),
                       with: .linearGradient(
                         Gradient(colors: [
-                            top.opacity(0.42),
-                            bottom.opacity(0.30)]),
+                            top.opacity(0.62),
+                            bottom.opacity(0.48)]),
                         startPoint: .zero,
                         endPoint: CGPoint(x: 0, y: 24)))
         }
@@ -2420,7 +2486,7 @@ struct DancingWaveformBars: View {
                           x: -10, y: 14, width: headX + 20,
                           height: 16)),
                        with: .color(glow.opacity(
-                           0.20 + energy * 0.14)))
+                           0.30 + energy * 0.22)))
         }
         // Glass highlight streak along the top (tube only).
         if tube {
@@ -2732,6 +2798,26 @@ struct DancingWaveformBars: View {
                                  with: .color(.white.opacity(0.10)))
                     }
                 }
+            }
+            // 星座连线：已播峰值点连成一条发光波浪线。
+            if progress > 0.02 {
+                var link = Path()
+                let steps = 48
+                for i in 0...steps {
+                    let u = progress * Double(i) / Double(steps)
+                    let y = 12 - (levelAt(values, u) - 0.42)
+                        * 13 * (0.75 + energy * 0.45)
+                    let pt = CGPoint(x: width * u,
+                                     y: min(max(y, 2), 22))
+                    if i == 0 { link.move(to: pt) }
+                    else { link.addLine(to: pt) }
+                }
+                ctx.stroke(link,
+                           with: .color(Color(red: 0.75, green: 0.82,
+                                              blue: 1)
+                               .opacity(0.35 + energy * 0.30)),
+                           style: StrokeStyle(lineWidth: 0.8,
+                                              lineCap: .round))
             }
             // Orbit-ring head.
             glowBlob(ctx, center: CGPoint(x: headX, y: 12),
@@ -3258,6 +3344,21 @@ struct DancingWaveformBars: View {
                              color: .white, alpha: 0.5 * (1 - t))
                 }
             }
+            // 彗星拖尾：进度头后拖一串渐淡星点。
+            for k in 1...14 {
+                let tu = progress - Double(k) * 0.009
+                guard tu > 0 else { break }
+                let tx = width * tu
+                let ty = 12 + sin(tu * 4.2 + 0.6) * 4.2
+                let tr = 1.9 * (1 - Double(k) / 15)
+                    * (0.6 + energy * 0.6)
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: tx - tr, y: ty - tr,
+                            width: tr * 2, height: tr * 2)),
+                         with: .color(Color(red: 0.75, green: 0.86,
+                                            blue: 1)
+                             .opacity(0.75 * (1 - Double(k) / 15))))
+            }
             // Brightest star head.
             glowBlob(ctx, center: CGPoint(x: headX, y: 12),
                      radius: 14 + CGFloat(energy) * 6,
@@ -3365,6 +3466,22 @@ struct DancingWaveformBars: View {
                              color: Color(red: 0.90, green: 0.65,
                                           blue: 1),
                              alpha: 0.45, rise: 1.0)
+            // 脉冲光圈：随真律动相位从进度头扩散，没声音冻结。
+            if !reduceMotion && energy > 0.01 {
+                for k in 0..<3 {
+                    let phase = (clock * 0.9 + Double(k) / 3)
+                        .truncatingRemainder(dividingBy: 1)
+                    let rr = 6 + phase * 16
+                    ctx.stroke(
+                        Path(ellipseIn: CGRect(
+                            x: headX - rr, y: 12 - rr * 0.62,
+                            width: rr * 2, height: rr * 1.24)),
+                        with: .color(Color(red: 1, green: 0.67,
+                                           blue: 0.92)
+                            .opacity(0.55 * (1 - phase) * energy)),
+                        style: StrokeStyle(lineWidth: 1.1))
+                }
+            }
             // Plasma orb head.
             let headY = 12
                 - (levelAt(values, progress) - 0.42) * 6.0
@@ -3708,44 +3825,43 @@ struct DancingWaveformBars: View {
             .frame(width: width, height: 24, alignment: .leading)
     }
 
-    /// 版本十 虹彩琉璃：玻璃管里虹彩液体晃荡——双层液面、
-    /// 气泡升腾、管下焦散彩光、液面星光，弯月面珍珠
-    /// 进度头带虹彩光环。宝石色调压饱和保高级。
+    /// 虹彩琉璃（恢复上一版效果）：一支玻璃管，已播段是管内
+    /// 虹彩液体，液面随音律晃荡，弯月面在进度头处发亮，管身
+    /// 玻璃高光与管下焦散彩光；未播段是空管，只透极淡虹影。
+    /// 宝石色调压饱和，液体纵向光影与内发光。时钟仍走真律动
+    /// motionPhase：没声音不动、暂停不动。
     private func rainbowMarquee(values: [Double]) -> some View {
         let clock = reduceMotion ? 0 : motionPhase
         let energy = bounceEnergy(position: position)
         let headU = min(max(progress, 0), 1)
-        let tubeY: CGFloat = isDragging ? 1 : 2
-        let tubeH: CGFloat = isDragging ? 22 : 20
-        let tube = Path(roundedRect: CGRect(x: 0, y: tubeY,
-                                            width: width,
+        let tubeY: CGFloat = isDragging ? 3 : 4.5
+        let tubeH: CGFloat = isDragging ? 18 : 15
+        let tube = Path(roundedRect: CGRect(x: 0.5, y: tubeY,
+                                            width: width - 1,
                                             height: tubeH),
                         cornerRadius: tubeH / 2)
-        func surfaceY(_ u: Double, phase: Double) -> CGFloat {
+        func surfaceY(_ u: Double) -> CGFloat {
             let lv = levelAt(values, u)
             let amp = reduceMotion ? 0
                 : 0.6 + lv * 1.8 + energy * 2.6
-            let wave = sin(u * .pi * 6 - clock * 7.5 + phase) * amp
-                + sin(u * .pi * 13 + clock * 11 + phase) * amp * 0.45
+            let wave = sin(u * .pi * 6 - clock * 7.5) * amp
+                + sin(u * .pi * 13 + clock * 11) * amp * 0.45
             return tubeY + tubeH * 0.30 + CGFloat(wave)
         }
-        func liquidPath(phase: Double, lift: CGFloat) -> Path {
+        func liquidPath() -> Path {
             var path = Path()
             let samples = 72
             path.move(to: CGPoint(x: 0, y: tubeY + tubeH))
-            path.addLine(to: CGPoint(
-                x: 0, y: surfaceY(0, phase: phase) + lift))
+            path.addLine(to: CGPoint(x: 0, y: surfaceY(0)))
             for i in 1...samples {
                 let u = headU * Double(i) / Double(samples)
-                path.addLine(to: CGPoint(
-                    x: width * u,
-                    y: surfaceY(u, phase: phase) + lift))
+                path.addLine(to: CGPoint(x: width * u,
+                                         y: surfaceY(u)))
             }
             path.addQuadCurve(
                 to: CGPoint(x: headX, y: tubeY + tubeH),
-                control: CGPoint(
-                    x: headX + 3,
-                    y: surfaceY(headU, phase: phase) + lift + 2))
+                control: CGPoint(x: headX + 3,
+                                 y: surfaceY(headU) + 2))
             path.closeSubpath()
             return path
         }
@@ -3753,24 +3869,19 @@ struct DancingWaveformBars: View {
             (0...8).map { i in
                 let raw = Double(i) / 8 * 0.85 + clock * 0.03
                 return Color(hue: raw - raw.rounded(.down),
-                             saturation: 0.52, brightness: 0.90)
+                             saturation: 0.52, brightness: 0.88)
                     .opacity(opacity)
             }
         }
         let headRaw = headU * 0.85 + clock * 0.03
         let headColor = Color(
             hue: headRaw - headRaw.rounded(.down),
-            saturation: 0.52, brightness: 0.94)
+            saturation: 0.52, brightness: 0.92)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
-            let ctx = drawBackdrop(
-                context,
-                top: Color(red: 0.06, green: 0.05, blue: 0.12),
-                bottom: Color(red: 0.03, green: 0.02, blue: 0.07),
-                glow: headColor, energy: energy, tube: true)
             // Caustic rainbow light pooled under the tube.
             if headU > 0.02 {
-                var caustic = ctx
+                var caustic = context
                 caustic.addFilter(.blur(radius: 4 + energy * 3))
                 caustic.fill(
                     Path(roundedRect: CGRect(
@@ -3779,40 +3890,34 @@ struct DancingWaveformBars: View {
                          cornerRadius: 2.5),
                     with: .linearGradient(
                         Gradient(colors: spectrum(
-                            opacity: 0.24 + energy * 0.24)),
+                            opacity: 0.20 + energy * 0.22)),
                         startPoint: .zero,
                         endPoint: CGPoint(x: width, y: 0)))
             }
-            // Empty glass with ghost spectrum.
-            context.fill(tube, with: .color(.white.opacity(0.06)))
-            var ghost = ctx
+            // Empty glass: faint body, ghost spectrum, rim.
+            context.fill(tube, with: .color(tint.opacity(0.07)))
+            var ghost = context
             ghost.clip(to: tube)
             ghost.fill(Path(CGRect(x: 0, y: tubeY, width: width,
                                    height: tubeH)),
                        with: .linearGradient(
-                        Gradient(colors: spectrum(opacity: 0.12)),
+                        Gradient(colors: spectrum(opacity: 0.10)),
                         startPoint: .zero,
                         endPoint: CGPoint(x: width, y: 0)))
+            // Liquid inside the played length.
             if headU > 0.005 {
-                var glass = ctx
+                var glass = context
                 glass.clip(to: tube)
-                // Back liquid layer, deeper and offset in phase.
-                glass.fill(liquidPath(phase: 2.1, lift: 2.2),
-                           with: .linearGradient(
-                            Gradient(colors: spectrum(opacity: 0.55)),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: width, y: 0)))
-                // Front liquid with inner glow.
-                let liquid = liquidPath(phase: 0, lift: 0)
+                let liquid = liquidPath()
                 var glow = glass
                 glow.addFilter(.blur(radius: 2.5 + energy * 2.5))
                 glow.fill(liquid, with: .linearGradient(
                     Gradient(colors: spectrum(
-                        opacity: 0.50 + energy * 0.28)),
+                        opacity: 0.45 + energy * 0.25)),
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 0)))
                 glass.fill(liquid, with: .linearGradient(
-                    Gradient(colors: spectrum(opacity: 0.96)),
+                    Gradient(colors: spectrum(opacity: 0.95)),
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 0)))
                 var shade = glass
@@ -3822,121 +3927,94 @@ struct DancingWaveformBars: View {
                                        height: tubeH)),
                            with: .linearGradient(
                             Gradient(stops: [
-                                .init(color: .white.opacity(0.40),
+                                .init(color: .white.opacity(0.38),
                                       location: 0),
                                 .init(color: .clear,
                                       location: 0.45),
-                                .init(color: .black.opacity(0.32),
+                                .init(color: .black.opacity(0.30),
                                       location: 1),
                             ]),
                             startPoint: CGPoint(x: 0, y: tubeY),
                             endPoint: CGPoint(
                                 x: 0, y: tubeY + tubeH)))
-                // Bubbles rising through the liquid.
+                // 气泡在液体里缓缓上升（特效拉满预览）；
+                // clock 是真律动相位，没声音/暂停时冻结。
                 for i in 0..<26 {
-                    let u = hash01(i * 37 + 5) * headU
-                    let riseCycle = reduceMotion ? hash01(i * 41)
-                        : (hash01(i * 41) + clock * (0.05
-                           + hash01(i * 43) * 0.09))
-                            .truncatingRemainder(dividingBy: 1)
-                    let bx = u * Double(width)
-                    let by = Double(tubeY + tubeH - 2.5)
-                        - riseCycle * Double(tubeH - 7)
-                    let br = 0.7 + hash01(i * 47) * 1.5
-                    shade.stroke(Path(ellipseIn: CGRect(
-                                    x: bx - br, y: by - br,
-                                    width: br * 2, height: br * 2)),
-                                 with: .color(.white.opacity(
-                                    0.55 * (1 - riseCycle * 0.6))),
-                                 style: StrokeStyle(lineWidth: 0.7))
-                    shade.fill(Path(ellipseIn: CGRect(
-                                  x: bx - br * 0.35,
-                                  y: by - br * 0.55,
-                                  width: br * 0.55,
-                                  height: br * 0.55)),
-                               with: .color(.white.opacity(0.8)))
+                    let bu = hash01(i * 37 + 11)
+                    guard bu < headU - 0.01 else { continue }
+                    let rise = (hash01(i * 53 + 7)
+                        + clock * 0.05 * (0.3 + energy))
+                        .truncatingRemainder(dividingBy: 1)
+                    let bx = width * bu
+                    let by = tubeY + tubeH - 2
+                        - CGFloat(rise) * (tubeH - 5)
+                    let br = 0.7 + hash01(i * 71) * 1.3
+                    glass.stroke(
+                        Path(ellipseIn: CGRect(
+                            x: bx - br, y: by - br,
+                            width: br * 2, height: br * 2)),
+                        with: .color(.white.opacity(0.55)),
+                        style: StrokeStyle(lineWidth: 0.6))
                 }
-                // Bright surface line + sparkles on the wave.
+                // Bright surface line riding the wave.
                 var surface = Path()
                 let samples = 72
-                surface.move(to: CGPoint(
-                    x: 0, y: surfaceY(0, phase: 0)))
+                surface.move(to: CGPoint(x: 0, y: surfaceY(0)))
                 for i in 1...samples {
                     let u = headU * Double(i) / Double(samples)
                     surface.addLine(to: CGPoint(
-                        x: width * u,
-                        y: surfaceY(u, phase: 0)))
+                        x: width * u, y: surfaceY(u)))
                 }
                 glass.stroke(surface,
                              with: .color(.white.opacity(
-                                0.60 + energy * 0.30)),
+                                0.55 + energy * 0.30)),
                              style: StrokeStyle(
-                                lineWidth: 1.4, lineCap: .round,
+                                lineWidth: 1.3, lineCap: .round,
                                 lineJoin: .round))
-                for i in 0..<7 {
-                    let u = hash01(i * 53 + 11) * headU
-                    sparkle(glass,
-                            center: CGPoint(
-                                x: width * u,
-                                y: surfaceY(u, phase: 0)),
-                            arm: 2.4 + CGFloat(energy) * 1.6,
-                            color: .white, alpha: 0.8)
-                }
             }
-            // Glass rim + highlight streak.
-            context.stroke(tube, with: .color(
-                .white.opacity(0.34 + energy * 0.14)),
+            // Glass rim + top highlight streak.
+            context.stroke(tube, with: .linearGradient(
+                Gradient(colors: spectrum(
+                    opacity: 0.38 + energy * 0.14)),
+                startPoint: .zero,
+                endPoint: CGPoint(x: width, y: 0)),
                 style: StrokeStyle(lineWidth: 1))
-            var streak = ctx
+            var streak = context
             streak.clip(to: tube)
             streak.fill(Path(roundedRect: CGRect(
                 x: 6, y: tubeY + 1.6, width: width - 12,
                 height: 2.6), cornerRadius: 1.3),
                 with: .linearGradient(
                     Gradient(colors: [
-                        .white.opacity(0.60),
+                        .white.opacity(0.55),
                         .white.opacity(0.10)]),
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 0)))
-            sheenSweep(ctx, clock: clock, alpha: 0.07)
-            // Meniscus pearl head with spectrum halo ring.
+            // Meniscus pearl at the liquid edge.
             if headU > 0.005 {
                 let pearl = CGPoint(x: headX, y: tubeY + tubeH / 2)
-                glowBlob(ctx, center: pearl,
-                         radius: 13 + CGFloat(energy) * 5,
-                         color: headColor,
-                         alpha: 0.45 + energy * 0.26)
-                let ringR: CGFloat = isDragging ? 8.4 : 7.4
-                ctx.stroke(Path(ellipseIn: CGRect(
-                              x: pearl.x - ringR,
-                              y: pearl.y - ringR,
-                              width: ringR * 2, height: ringR * 2)),
-                           with: .linearGradient(
-                            Gradient(colors: spectrum(opacity: 0.95)),
-                            startPoint: CGPoint(
-                                x: pearl.x - ringR, y: pearl.y),
-                            endPoint: CGPoint(
-                                x: pearl.x + ringR, y: pearl.y)),
-                           style: StrokeStyle(
-                               lineWidth: 1.4,
-                               dash: [4.5, 3],
-                               dashPhase: reduceMotion ? 0
-                                   : CGFloat(clock * 6)))
-                let pearlR: CGFloat = isDragging ? 5.2 : 4.5
-                ctx.fill(Path(ellipseIn: CGRect(
-                            x: pearl.x - pearlR,
-                            y: pearl.y - pearlR,
-                            width: pearlR * 2, height: pearlR * 2)),
-                         with: .radialGradient(
-                            Gradient(colors: [.white, headColor]),
-                            center: CGPoint(x: pearl.x - 1.5,
-                                            y: pearl.y - 1.6),
-                            startRadius: 0, endRadius: pearlR * 1.6))
-                sparkle(ctx, center: pearl,
-                        arm: 7 + CGFloat(energy) * 3,
-                        color: .white, alpha: 0.9)
+                let haloR = 8 + energy * 4
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: pearl.x - haloR, y: pearl.y - haloR,
+                        width: haloR * 2, height: haloR * 2)),
+                    with: .color(headColor.opacity(
+                        0.18 + energy * 0.16)))
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: pearl.x - 4, y: pearl.y - 4,
+                        width: 8, height: 8)),
+                    with: .radialGradient(
+                        Gradient(colors: [.white, headColor]),
+                        center: CGPoint(x: pearl.x - 1.4,
+                                        y: pearl.y - 1.4),
+                        startRadius: 0, endRadius: 5))
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: pearl.x - 2.2, y: pearl.y - 2.6,
+                        width: 2.2, height: 2.2)),
+                    with: .color(.white.opacity(0.95)))
             }
-            drawRim(context, color: headColor, energy: energy)
         }
         .frame(width: width, height: 24)
         chorusMarker(values: values)
@@ -4564,6 +4642,11 @@ struct DancingWaveformBars: View {
 struct IMusicScrubber: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var settings = SettingsManager.shared
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
+    private var playerTheme: PlayerColorTheme {
+        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
+    }
     let showsRemainingTime: Bool
     let onSeek: (() -> Void)?
 
@@ -4719,6 +4802,10 @@ struct IMusicScrubber: View {
                     // until then (morphing over when they land),
                     // heights bouncing with the live spectrum.
                     // No plain-bar phase.
+                    Capsule()
+                        .fill(playerTheme.gradient.opacity(0.30))
+                        .frame(width: max(24, width * progress), height: 24)
+                        .blur(radius: 10)
                     DancingWaveformBars(
                         width: width, progress: progress,
                         position: position,
@@ -4802,10 +4889,10 @@ struct IMusicScrubber: View {
                         Text(qualityBadgeText)
                     }
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .background(playerTheme.gradient.opacity(0.88), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .frame(minHeight: 32)
                         .padding(.horizontal, 8)
                         .contentShape(Rectangle())
@@ -4956,6 +5043,11 @@ struct AutoMixTransitionStatusPill: View {
 
 private struct IMusicVolumeControl: View {
     @EnvironmentObject private var settings: SettingsManager
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
+    private var playerTheme: PlayerColorTheme {
+        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
+    }
     @ObservedObject private var player = PlayerService.shared
     @StateObject private var volume = IMusicSystemVolume()
     @GestureState private var isTouching = false
@@ -5006,7 +5098,7 @@ private struct IMusicVolumeControl: View {
                         .fill(.white.opacity(0.22))
                         .frame(height: trackHeight)
                     Capsule()
-                        .fill(.white.opacity(isDragging ? 1 : 0.72))
+                        .fill(playerTheme.gradient.opacity(isDragging ? 1 : 0.92))
                         .frame(width: max(trackHeight, width * min(max(level, 0), 1)), height: trackHeight)
                         .transaction { transaction in
                             transaction.animation = nil
@@ -5046,7 +5138,7 @@ private struct IMusicVolumeControl: View {
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
         }
-        .foregroundStyle(.white.opacity(0.7))
+        .foregroundStyle(playerTheme.secondary.opacity(0.95))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(settings.volumeControlMode == .independent ? "独立音量" : "系统音量")
     }
@@ -5091,21 +5183,21 @@ private struct IMusicVolumeControl: View {
 /// `MPVolumeView` slider; reads come from `AVAudioSession.outputVolume` KVO
 /// and a light poll while the bar is on screen.
 ///
-/// The `MPVolumeView` is **not** kept in the view hierarchy: a slider-bearing
-/// `MPVolumeView` in the hierarchy tells iOS to suppress the system volume
-/// HUD, so dragging the bar never showed it. Instead the view is only added
-/// to the key window long enough for its slider to be created, then taken
-/// back out — the slider is held alive and keeps working for writes, and
-/// with nothing suppressing it iOS shows the system HUD on volume changes
-/// (the flutter_volume_controller `showSystemUI` pattern).
+/// The `MPVolumeView` must stay in a window for its slider to actually
+/// change the system volume: taking it back out of the hierarchy after
+/// capturing the slider (the old HUD-preserving trick) leaves a slider
+/// that accepts setValue/sendActions but moves nothing — the bar
+/// dragged and the volume never changed. So the view stays parked
+/// off-screen in the key window while the bar is on screen (invisible,
+/// blank slider images), and is removed on disappear. Trade-off: iOS
+/// suppresses its own volume HUD while a slider-bearing MPVolumeView
+/// is in the hierarchy; the custom bar itself shows the level.
 @MainActor
 private final class IMusicSystemVolume: ObservableObject {
     @Published private(set) var level: Float = AVAudioSession.sharedInstance().outputVolume
     private var observation: NSKeyValueObservation?
     private var pollTask: Task<Void, Never>?
     private var lastLocalSet: TimeInterval = 0
-    /// Held strongly: the view is out of the hierarchy (so the HUD is not
-    /// suppressed) but its slider must stay alive for writes.
     private var volumeView: MPVolumeView?
     private var slider: UISlider?
 
@@ -5118,7 +5210,7 @@ private final class IMusicSystemVolume: ObservableObject {
 
     func set(_ value: Float) {
         ensureSlider()
-        guard let slider else { return }
+        guard let slider, volumeView?.window != nil else { return }
         let clamped = min(max(value, 0), 1)
         lastLocalSet = ProcessInfo.processInfo.systemUptime
         level = clamped
@@ -5126,55 +5218,31 @@ private final class IMusicSystemVolume: ObservableObject {
         slider.sendActions(for: .valueChanged)
     }
 
-    /// Build the slider once. The `MPVolumeView` only creates its slider
-    /// after joining a window, so add it to the key window, lay it out, grab
-    /// the slider, then remove the view again so iOS shows the system HUD.
-    /// If the slider is not there yet, the view stays in the window and a
-    /// later call retries the capture — writes then fall back to the old
-    /// in-hierarchy path (HUD suppressed, same as before).
-    ///
-    /// The view is added off-screen: the slider is created asynchronously,
-    /// so a zero frame at the window origin would leave its white thumb
-    /// painting at the top-left corner until the capture succeeds (the
-    /// white dot seen on the player page).
+    /// Park the MPVolumeView off-screen in the key window and capture
+    /// its slider. The view stays in the window (see type comment);
+    /// if it was removed or never added, (re)add it before writing.
     private func ensureSlider() {
-        if slider != nil { return }
-        if let view = volumeView {
-            if view.window == nil {
-                // Detached (removed by stopTracking, or never added); drop it
-                // and build a fresh one below.
-                volumeView = nil
-            } else {
-                captureSlider(from: view)
-                if slider != nil {
-                    view.removeFromSuperview()
-                    return
-                }
-                return
-            }
+        if let view = volumeView, view.window != nil {
+            captureSlider(from: view)
+            return
         }
         guard let window = Self.keyWindow else { return }
-        let view = MPVolumeView(frame: CGRect(x: -200, y: -200, width: 1, height: 1))
+        let view = volumeView ?? MPVolumeView(frame: CGRect(x: -200, y: -200, width: 1, height: 1))
+        view.frame = CGRect(x: -200, y: -200, width: 1, height: 1)
         view.showsRouteButton = false
         view.showsVolumeSlider = true
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
         volumeView = view
         window.addSubview(view)
         view.layoutIfNeeded()
         captureSlider(from: view)
-        if slider != nil {
-            view.removeFromSuperview()
-        }
     }
 
     private func captureSlider(from view: MPVolumeView) {
         guard slider == nil else { return }
         guard let captured = view.subviews.compactMap({ $0 as? UISlider }).first else { return }
         slider = captured
-        // Blank the slider's own rendering: while hatching, the
-        // MPVolumeView sits in the key window, and its white thumb would
-        // otherwise paint at the window's top-left corner (the white dot).
-        // Blank images keep it invisible even if the view lingers; writes
-        // are programmatic (setValue + sendActions) so they are unaffected.
         let blank = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
         captured.setMinimumTrackImage(blank, for: .normal)
         captured.setMaximumTrackImage(blank, for: .normal)
@@ -5196,14 +5264,9 @@ private final class IMusicSystemVolume: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self else { return }
-                // Retry the hatch: the slider is created asynchronously, so
-                // the first attempt often misses it and the view lingers in
-                // the key window — grab it (and take the view back out) as
-                // soon as the slider appears. No-op once captured.
+                // Slider creation is asynchronous; retry capture until
+                // it appears, and re-park the view if the window changed.
                 self.ensureSlider()
-                // Read the true system value, not the hidden slider's lagging
-                // mirror: the two disagreed and the bar jumped back and
-                // forth after hardware-button presses.
                 self.receive(AVAudioSession.sharedInstance().outputVolume)
             }
         }
@@ -5212,12 +5275,9 @@ private final class IMusicSystemVolume: ObservableObject {
     func stopTracking() {
         pollTask?.cancel()
         pollTask = nil
-        // If the slider never materialised, the fallback view is still in
-        // the window doing nothing but suppressing the HUD — take it out.
-        // The next startTracking builds a fresh one.
-        if slider == nil {
-            volumeView?.removeFromSuperview()
-        }
+        volumeView?.removeFromSuperview()
+        volumeView = nil
+        slider = nil
     }
 
     private func receive(_ value: Float) {

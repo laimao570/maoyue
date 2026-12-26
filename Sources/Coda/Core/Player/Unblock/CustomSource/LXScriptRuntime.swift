@@ -12,6 +12,21 @@ import Security
 ///
 /// All JavaScript runs on `queue`, so the context is never touched from two
 /// threads at once.
+///
+/// Timeout isolation: a script stuck in a synchronous JS loop
+/// blocks `queue` forever — JavaScriptCore has no public
+/// interrupt — so a timeout scheduled *on* `queue` (the old
+/// design) never fired, the caller hung, `close()` queued
+/// behind the loop, and the store's serial load chain waited on
+/// this script before loading any other: one bad script
+/// poisoned every custom source. Watchdogs therefore run off
+/// `queue`, continuations are resumed under a lock from any
+/// thread, and a runtime whose queue stops answering is marked
+/// poisoned: pending callers fail at once, new calls fail fast
+/// instead of queueing behind the loop, and the store evicts
+/// it so the next use builds a fresh context on a fresh queue.
+/// The loop itself cannot be killed in-process; it is abandoned
+/// on its own queue, which nothing else shares.
 final class LXScriptRuntime: @unchecked Sendable {
     /// Platform code (`wy`, `tx`, `kg`, `kw`, `mg`, `qs`) → the quality
     /// tokens the script declares for `musicUrl`. The `qsvip` alias some
@@ -74,10 +89,33 @@ final class LXScriptRuntime: @unchecked Sendable {
     private let sessionConfiguration: URLSessionConfiguration
     private let key = UUID().uuidString
     private var context: JSContext?
+    private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    /// Queue-confined mirror of `closedFlag` for context paths.
+    private var isClosed = false
+
+    /// Guards everything a watchdog or cancellation may touch
+    /// from off `queue`: the continuations and the closed /
+    /// poisoned flags. Resuming happens outside the lock.
+    private let stateLock = NSLock()
     private var initContinuation: CheckedContinuation<Capabilities, Error>?
     private var calls: [String: CheckedContinuation<MusicURLResult, Error>] = [:]
-    private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
-    private var isClosed = false
+    private var closedFlag = false
+    private var poisonedFlag = false
+
+    /// True once the script's queue stopped answering (a
+    /// synchronous loop). The store evicts a poisoned runtime
+    /// instead of handing it out again.
+    var isPoisoned: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return poisonedFlag
+    }
+
+    private var isUnavailable: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return closedFlag || poisonedFlag
+    }
 
     init(name: String) {
         self.name = name
@@ -96,21 +134,43 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     /// Evaluates the script and waits for its `inited` event.
     func load(script: String, info: [String: String]) async throws -> Capabilities {
+        guard !isUnavailable else { throw RuntimeError.notLoaded }
+        // One runtime loads once; reject before arming a watchdog
+        // that would otherwise govern the first load's deadline.
+        guard !hasPendingInit else { throw CancellationError() }
+        // Arm the watchdog before queueing, off `queue`: if the
+        // script loops during evaluation the queue block below
+        // never returns and nothing scheduled inside it can fire.
+        armWatchdog(after: Self.initTimeout,
+                    isPending: { [weak self] in self?.hasPendingInit ?? false },
+                    expire: { [weak self] in
+                        self?.finishInit(.failure(RuntimeError.initTimedOut))
+                    },
+                    timeoutError: .initTimedOut)
         // Cancellation must resume the continuation: without this,
         // unloading/reloading a script mid-init hung its load task
         // (and the row) in 加载中 forever.
-        try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capabilities, Error>) in
+            // Register before queueing so the watchdog sees the
+            // pending init from the start, even if the queue
+            // block itself is delayed. One runtime loads once: a
+            // second load must not overwrite the first caller.
+            stateLock.lock()
+            let alreadyLoading = initContinuation != nil
+            if !alreadyLoading { initContinuation = continuation }
+            stateLock.unlock()
+            guard !alreadyLoading else {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
             queue.async { [self] in
-                // One runtime loads once. A second load would
-                // overwrite initContinuation and leak the first
-                // caller forever (its continuation never resumes).
-                guard !isClosed, context == nil, initContinuation == nil else {
-                    continuation.resume(throwing: CancellationError())
+                guard !isClosed, !isUnavailable, context == nil else {
+                    finishInit(.failure(CancellationError()))
                     return
                 }
                 guard let context = JSContext(virtualMachine: JSVirtualMachine()) else {
-                    continuation.resume(throwing: RuntimeError.unavailable)
+                    finishInit(.failure(RuntimeError.unavailable))
                     return
                 }
                 context.name = "Heartbeat custom source: \(name)"
@@ -120,7 +180,6 @@ final class LXScriptRuntime: @unchecked Sendable {
                     Self.log.error("script=\(name, privacy: .public) exception=\(exception?.toString() ?? "", privacy: .public)")
                 }
                 self.context = context
-                initContinuation = continuation
                 installHost(in: context)
                 context.evaluateScript(LXHostPreload.script)
                 context.objectForKeyedSubscript("__coda_setup__")?.call(withArguments: [key, info])
@@ -133,9 +192,9 @@ final class LXScriptRuntime: @unchecked Sendable {
                     finishInit(.failure(RuntimeError.script(String(localized: "脚本错误：\(error)"))))
                     return
                 }
-                queue.asyncAfter(deadline: .now() + Self.initTimeout) { [weak self] in
-                    self?.finishInit(.failure(RuntimeError.initTimedOut))
-                }
+                // No queue-side timeout here: the off-queue
+                // watchdog armed in `load` owns the deadline, so
+                // it fires even if evaluation never returned.
             }
             }
         } onCancel: {
@@ -150,48 +209,168 @@ final class LXScriptRuntime: @unchecked Sendable {
             "id": id, "source": platform, "action": "musicUrl",
             "info": ["type": quality, "musicInfo": musicInfo],
         ]
+        guard !isUnavailable else { throw RuntimeError.notLoaded }
+        // Off-queue watchdog, armed before queueing: a handler
+        // that loops synchronously blocks `queue`, so a timeout
+        // scheduled on `queue` after `callJS` would never exist.
+        armWatchdog(after: Self.callTimeout,
+                    isPending: { [weak self] in self?.hasPendingCall(id) ?? false },
+                    expire: { [weak self] in
+                        self?.finishCall(id, .failure(RuntimeError.requestTimedOut))
+                    },
+                    timeoutError: .requestTimedOut)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MusicURLResult, Error>) in
+                // Register before queueing so the watchdog sees
+                // the call even if the queue is already stuck
+                // behind an earlier script invocation.
+                stateLock.lock()
+                calls[id] = continuation
+                stateLock.unlock()
                 queue.async { [self] in
-                    guard context != nil, !isClosed else {
-                        continuation.resume(throwing: RuntimeError.notLoaded)
+                    guard hasPendingCall(id) else { return }
+                    guard context != nil, !isClosed, !isUnavailable else {
+                        finishCall(id, .failure(RuntimeError.notLoaded))
                         return
                     }
-                    calls[id] = continuation
                     callJS("call", payload)
-                    queue.asyncAfter(deadline: .now() + Self.callTimeout) { [weak self] in
-                        self?.finishCall(id, .failure(RuntimeError.requestTimedOut))
-                    }
                 }
             }
         } onCancel: {
-            queue.async { [weak self] in self?.finishCall(id, .failure(CancellationError())) }
+            // Resume directly, not via `queue`: cancellation must
+            // work precisely when the queue is stuck.
+            finishCall(id, .failure(CancellationError()))
         }
     }
 
-    /// Stops every request and releases the context.
+    /// Stops every request and releases the context. Pending
+    /// callers are resumed immediately from the calling thread:
+    /// queueing that behind a stuck script made unload/reload
+    /// hang on exactly the scripts that needed unloading.
     func close() {
+        stateLock.lock()
+        closedFlag = true
+        let initPending = initContinuation
+        initContinuation = nil
+        let pendingCalls = calls
+        calls.removeAll()
+        stateLock.unlock()
+        initPending?.resume(throwing: RuntimeError.notLoaded)
+        for continuation in pendingCalls.values {
+            continuation.resume(throwing: RuntimeError.notLoaded)
+        }
         queue.async { [self] in
             isClosed = true
             tasks.values.forEach { $0.task.cancel() }
             tasks.removeAll()
-            finishInit(.failure(RuntimeError.notLoaded))
-            for id in Array(calls.keys) { finishCall(id, .failure(RuntimeError.notLoaded)) }
             context = nil
         }
     }
 
-    // MARK: - Queue-confined helpers
+    // MARK: - Watchdog (off-queue timeout isolation)
+
+    private var hasPendingInit: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return initContinuation != nil
+    }
+
+    private func hasPendingCall(_ id: String) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return calls[id] != nil
+    }
+
+    /// At the deadline, distinguish a slow script from a stuck
+    /// one: ping `queue`; if it answers within the grace period
+    /// the script is merely slow, so only that call/init times
+    /// out and the runtime stays usable. If the ping never runs,
+    /// the script is looping synchronously — poison the runtime
+    /// so every pending and future caller fails fast and the
+    /// store replaces it, instead of all of them queueing
+    /// behind the loop one timeout at a time.
+    private func armWatchdog(after timeout: TimeInterval,
+                             isPending: @escaping () -> Bool,
+                             expire: @escaping () -> Void,
+                             timeoutError: RuntimeError) {
+        DispatchQueue.global(qos: .userInitiated)
+            .asyncAfter(deadline: .now() + timeout) { [weak self] in
+                guard let self, isPending() else { return }
+                let pingLock = NSLock()
+                var pinged = false
+                queue.async {
+                    pingLock.lock()
+                    pinged = true
+                    pingLock.unlock()
+                }
+                DispatchQueue.global(qos: .userInitiated)
+                    .asyncAfter(deadline: .now() + 2) { [weak self] in
+                        guard let self, isPending() else { return }
+                        pingLock.lock()
+                        let queueAlive = pinged
+                        pingLock.unlock()
+                        if queueAlive {
+                            // Only the call/init that hit its own
+                            // deadline expires; younger pending
+                            // calls keep their own budgets.
+                            expire()
+                        } else {
+                            poison(with: timeoutError)
+                        }
+                    }
+            }
+    }
+
+    /// The queue is dead. Fail everyone now, refuse new work,
+    /// and let the store evict this runtime; the abandoned loop
+    /// keeps only its own queue and context.
+    private func poison(with error: RuntimeError) {
+        stateLock.lock()
+        guard !poisonedFlag else { stateLock.unlock(); return }
+        poisonedFlag = true
+        closedFlag = true
+        let initPending = initContinuation
+        initContinuation = nil
+        let pendingCalls = calls
+        calls.removeAll()
+        stateLock.unlock()
+        Self.log.error("script=\(self.name, privacy: .public) queue unresponsive, runtime poisoned and isolated")
+        initPending?.resume(throwing: error)
+        for continuation in pendingCalls.values {
+            continuation.resume(throwing: error)
+        }
+        // Best-effort cleanup if the loop ever exits; never awaited.
+        queue.async { [weak self] in
+            guard let self else { return }
+            isClosed = true
+            tasks.values.forEach { $0.task.cancel() }
+            tasks.removeAll()
+            context = nil
+        }
+    }
+
+    // MARK: - Completion helpers (any thread; context stays on queue)
 
     private func finishInit(_ result: Result<Capabilities, Error>) {
-        guard let continuation = initContinuation else { return }
+        stateLock.lock()
+        let continuation = initContinuation
         initContinuation = nil
-        if case .failure = result { context = nil }
+        stateLock.unlock()
+        guard let continuation else { return }
+        if case .failure = result {
+            // Context teardown belongs on `queue`; if the queue
+            // is stuck this simply never runs, which is fine —
+            // the runtime is being discarded either way.
+            queue.async { [weak self] in self?.context = nil }
+        }
         continuation.resume(with: result)
     }
 
     private func finishCall(_ id: String, _ result: Result<MusicURLResult, Error>) {
-        calls.removeValue(forKey: id)?.resume(with: result)
+        stateLock.lock()
+        let continuation = calls.removeValue(forKey: id)
+        stateLock.unlock()
+        continuation?.resume(with: result)
     }
 
     private func takeException(_ context: JSContext) -> String? {

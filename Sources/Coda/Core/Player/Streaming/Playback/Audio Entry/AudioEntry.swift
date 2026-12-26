@@ -29,6 +29,10 @@ class AudioEntry {
         source.audioFileHint
     }
 
+    var supportsByteRangeSeek: Bool {
+        source.supportsByteRangeSeek
+    }
+
     var length: Int {
         source.length
     }

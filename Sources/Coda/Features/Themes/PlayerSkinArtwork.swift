@@ -188,27 +188,44 @@ private struct CardSkinArtwork<Content: View>: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: side * 0.07, style: .continuous)
+            // Opaque photo-card stock: unmistakably different from the
+            // bare classic cover even on a light backdrop.
+            RoundedRectangle(cornerRadius: side * 0.045, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
+                        colors: [Color(red: 1.0, green: 0.99, blue: 0.96),
+                                 Color(red: 0.94, green: 0.93, blue: 0.90)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: side * 0.07, style: .continuous)
-                        .stroke(accent.opacity(0.45), lineWidth: max(1, side * 0.005))
+                    RoundedRectangle(cornerRadius: side * 0.045, style: .continuous)
+                        .stroke(accent.opacity(0.65), lineWidth: max(1.5, side * 0.007))
                 )
-                .shadow(color: .black.opacity(0.38), radius: side * 0.06, y: side * 0.035)
+                .shadow(color: .black.opacity(0.42), radius: side * 0.06, y: side * 0.04)
             content()
-                .scaleEffect(0.86)
-                .offset(y: -side * 0.035)
-            Capsule()
-                .fill(accent.opacity(0.85))
-                .frame(width: side * 0.18, height: max(3, side * 0.012))
-                .offset(y: side * 0.445)
+                .scaleEffect(0.80)
+                .offset(y: -side * 0.065)
+                .overlay(
+                    RoundedRectangle(cornerRadius: side * 0.03, style: .continuous)
+                        .stroke(Color.black.opacity(0.14), lineWidth: 1)
+                        .scaleEffect(0.80)
+                        .offset(y: -side * 0.065)
+                )
+            HStack(spacing: side * 0.035) {
+                Capsule()
+                    .fill(accent)
+                    .frame(width: side * 0.22, height: max(4, side * 0.016))
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle()
+                        .fill(accent.opacity(0.45))
+                        .frame(width: max(4, side * 0.016), height: max(4, side * 0.016))
+                }
+            }
+            .offset(y: side * 0.435)
         }
         .frame(width: side, height: side)
+        .rotationEffect(.degrees(-1.6))
     }
 }

@@ -42,8 +42,20 @@ public protocol CoreAudioStreamSource: AnyObject {
     /// The file type, eg `mp3`, `aac`
     var audioFileHint: AudioFileTypeID { get }
 
+    /// Whether `seek(at:)` can start mid-file (HTTP Range for a
+    /// remote source). When false the seek processor decodes
+    /// from byte 0 and discards frames up to the target instead
+    /// of asking the source for an offset it cannot honour.
+    var supportsByteRangeSeek: Bool { get }
+
     /// The `DispatchQueue` network object will receive data
     var underlyingQueue: DispatchQueue { get }
+}
+
+extension CoreAudioStreamSource {
+    /// Local files can always seek; remote sources override
+    /// with what their opening probe actually proved.
+    var supportsByteRangeSeek: Bool { true }
 }
 
 protocol AudioStreamSource: CoreAudioStreamSource {

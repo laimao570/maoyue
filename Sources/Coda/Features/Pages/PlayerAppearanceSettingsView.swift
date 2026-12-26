@@ -53,8 +53,8 @@ struct PlayerAppearanceSettingsView: View {
                        isOn: $settings.motionCoverEnabled)
                 Toggle(String(localized: "播放页 · 官方 MV 完整播放"),
                        isOn: $settings.mvCoverEnabled)
-                Toggle(String(localized: "锁屏歌词氛围光晕"),
-                       isOn: $settings.lyricAmbienceEnabled)
+                Toggle(String(localized: "第三层 · 动态歌词封面"),
+                       isOn: $settings.lyricCoverEnabled)
                 Toggle(String(localized: "合唱左右分列"),
                        isOn: $settings.duetLyricsEnabled)
                 LabeledContent {

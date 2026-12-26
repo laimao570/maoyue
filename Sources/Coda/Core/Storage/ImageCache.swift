@@ -192,7 +192,7 @@ actor ImageCache {
     private func store(_ image: PlatformImage, url: URL, fetchedAt: Date, generation: UInt64) {
         guard self.generation == generation else { return }
         memory.setObject(Entry(image, fetchedAt: fetchedAt), forKey: url.absoluteString as NSString,
-                         cost: Int(image.size.width * image.size.height * 4))
+                         cost: (image.cgImage.map { $0.width * $0.height * 4 } ?? Int(image.size.width * image.size.height * 4)))
     }
 
     private nonisolated func touch(_ url: URL) {

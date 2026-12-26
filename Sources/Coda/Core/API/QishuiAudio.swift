@@ -7,6 +7,56 @@ import Foundation
 enum QishuiAudio {
     static let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Heartbeat-Qishui-Audio", isDirectory: true)
 
+    /// Decrypted songs are full audio files in the temporary directory and
+    /// were previously only ever added. Bound the folder: after each new
+    /// decryption, evict least-recently-decrypted songs past this size.
+    static let maxDecryptedBytes: Int64 = 512 * 1024 * 1024
+    /// Files written this recently may be playing or about to play (same
+    /// window `StorageSpaceModel` uses when clearing), so eviction skips them.
+    static let inUseWindow: TimeInterval = 10 * 60
+    /// A staging file this old is an orphan from a crashed decryption; a live
+    /// one is written and moved within seconds.
+    static let staleStagingAge: TimeInterval = 60 * 60
+
+    /// Evicts decrypted songs in `directory` down to `maxDecryptedBytes`,
+    /// oldest first, never touching `keep` or recently written files. Also
+    /// removes orphaned staging files. No-op for destinations elsewhere.
+    static func pruneDecrypted(keeping keep: URL, now: Date = Date()) {
+        let folder = directory.standardizedFileURL
+        guard keep.standardizedFileURL.deletingLastPathComponent().path == folder.path else { return }
+        let manager = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        guard let children = try? manager.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: keys) else { return }
+        var managed: [(url: URL, size: Int64, modified: Date)] = []
+        for child in children {
+            let info = try? child.resourceValues(forKeys: Set(keys))
+            guard info?.isRegularFile == true else { continue }
+            let modified = info?.contentModificationDate ?? .distantPast
+            if localURL(child) != nil {
+                managed.append((child, Int64(info?.fileSize ?? 0), modified))
+            } else if child.pathExtension.isEmpty,
+                      modified < now.addingTimeInterval(-staleStagingAge) {
+                try? manager.removeItem(at: child)
+            }
+        }
+        var total = managed.reduce(Int64(0)) { $0 + $1.size }
+        guard total > maxDecryptedBytes else { return }
+        let keepPath = keep.standardizedFileURL.path
+        let cutoff = now.addingTimeInterval(-inUseWindow)
+        for entry in managed.sorted(by: { $0.modified < $1.modified }) {
+            guard total > maxDecryptedBytes else { break }
+            guard entry.url.standardizedFileURL.path != keepPath,
+                  entry.modified < cutoff else { continue }
+            do {
+                try manager.removeItem(at: entry.url)
+                total -= entry.size
+            } catch {
+                continue
+            }
+        }
+    }
+
     static func localURL(_ url: URL) -> URL? {
         let path = url.standardizedFileURL
         guard url.isFileURL, path.deletingLastPathComponent().path == directory.standardizedFileURL.path,
@@ -93,8 +143,13 @@ enum QishuiAudio {
         while cursor + 8 <= bytes.count {
             var size = Int(read(bytes, bytes.startIndex + cursor))
             let type = String(decoding: bytes[(bytes.startIndex + cursor + 4)..<(bytes.startIndex + cursor + 8)], as: UTF8.self)
-            if size == 1, cursor + 16 <= bytes.count { size = Int(read(bytes, bytes.startIndex + cursor + 8, 8)) }
-            guard size >= 8 else { return nil }
+            if size == 1 {
+                guard cursor + 16 <= bytes.count,
+                      let extended = Int(exactly: read(bytes, bytes.startIndex + cursor + 8, 8)),
+                      extended >= 16 else { return nil }
+                size = extended
+            }
+            guard size >= 8, cursor + size <= bytes.count || type == "moov" else { return nil }
             if type == "moov" { return cursor + size }
             if type == "mdat" { return nil }
             cursor += size
@@ -245,6 +300,7 @@ enum QishuiAudio {
             // Another resolver may have committed the same verified asset.
             guard manager.fileExists(atPath: destination.path) else { throw error }
         }
+        pruneDecrypted(keeping: destination)
     }
 
     private final class Cipher {

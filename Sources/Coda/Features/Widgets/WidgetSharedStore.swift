@@ -177,6 +177,44 @@ enum WidgetSharedStore {
         containerURL(forWriting: true) != nil
     }
 
+    /// Every candidate container this process can write. Re-signing
+    /// can grant the app and the widget extension DIFFERENT groups
+    /// (or record a remapping only one side sees); writing only to
+    /// the first writable candidate left the widget reading a
+    /// different, stale container forever — it never followed the
+    /// song no matter how often timelines reloaded. Writing the
+    /// snapshot to every writable candidate and reading the newest
+    /// snapshot among all candidates makes both sides converge.
+    static func writableContainerURLs() -> [URL] {
+        var urls: [URL] = []
+        for groupID in candidateGroupIDs() {
+            guard let url = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: groupID)
+            else { continue }
+            let probe = url.appendingPathComponent(".widget-write-probe")
+            do {
+                try FileManager.default.createDirectory(
+                    at: url, withIntermediateDirectories: true)
+                try Data().write(to: probe, options: .atomic)
+                try? FileManager.default.removeItem(at: probe)
+                if !urls.contains(url) { urls.append(url) }
+            } catch { continue }
+        }
+        return urls
+    }
+
+    static func readableContainerURLs() -> [URL] {
+        var urls: [URL] = []
+        for groupID in candidateGroupIDs() {
+            guard let url = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: groupID),
+                  !urls.contains(url)
+            else { continue }
+            urls.append(url)
+        }
+        return urls
+    }
+
     // MARK: - Read / write
 
     /// Writes the snapshot (and artwork when supplied). Pass
@@ -190,24 +228,27 @@ enum WidgetSharedStore {
         artworkData: Data? = nil,
         clearArtwork: Bool = false
     ) -> Bool {
-        guard let container = containerURL(forWriting: true) else { return false }
-        do {
-            if let artworkData {
-                try artworkData.write(
-                    to: container.appendingPathComponent(artworkFileName),
+        let containers = writableContainerURLs()
+        guard !containers.isEmpty,
+              let data = try? JSONEncoder().encode(snapshot) else { return false }
+        var wrote = false
+        for container in containers {
+            do {
+                if let artworkData {
+                    try artworkData.write(
+                        to: container.appendingPathComponent(artworkFileName),
+                        options: .atomic)
+                } else if clearArtwork {
+                    try? FileManager.default.removeItem(
+                        at: container.appendingPathComponent(artworkFileName))
+                }
+                try data.write(
+                    to: container.appendingPathComponent(snapshotFileName),
                     options: .atomic)
-            } else if clearArtwork {
-                try? FileManager.default.removeItem(
-                    at: container.appendingPathComponent(artworkFileName))
-            }
-            let data = try JSONEncoder().encode(snapshot)
-            try data.write(
-                to: container.appendingPathComponent(snapshotFileName),
-                options: .atomic)
-            return true
-        } catch {
-            return false
+                wrote = true
+            } catch { continue }
         }
+        return wrote
     }
 
     /// Writes only the artwork file, leaving the snapshot untouched.
@@ -216,15 +257,13 @@ enum WidgetSharedStore {
     /// it back would rewind the widget.
     @discardableResult
     static func writeArtwork(_ data: Data) -> Bool {
-        guard let container = containerURL(forWriting: true) else { return false }
-        do {
-            try data.write(
+        var wrote = false
+        for container in writableContainerURLs() {
+            if (try? data.write(
                 to: container.appendingPathComponent(artworkFileName),
-                options: .atomic)
-            return true
-        } catch {
-            return false
+                options: .atomic)) != nil { wrote = true }
         }
+        return wrote
     }
 
     // MARK: - Poster style flag
@@ -234,36 +273,48 @@ enum WidgetSharedStore {
     /// Stored in the shared container so the extension's intent and
     /// timeline provider agree; defaults to the normal style.
     static var posterStyle: Bool {
-        guard let container = containerURL(forWriting: false),
-              let text = try? String(
-                  contentsOf: container.appendingPathComponent(styleFileName),
-                  encoding: .utf8)
-        else { return false }
-        return text == "1"
+        for container in readableContainerURLs() {
+            if let text = try? String(
+                contentsOf: container.appendingPathComponent(styleFileName),
+                encoding: .utf8) {
+                return text == "1"
+            }
+        }
+        return false
     }
 
     @discardableResult
     static func togglePosterStyle() -> Bool {
         let next = !posterStyle
-        guard let container = containerURL(forWriting: true) else { return next }
-        try? (next ? "1" : "0").write(
-            to: container.appendingPathComponent(styleFileName),
-            atomically: true, encoding: .utf8)
+        for container in writableContainerURLs() {
+            try? (next ? "1" : "0").write(
+                to: container.appendingPathComponent(styleFileName),
+                atomically: true, encoding: .utf8)
+        }
         return next
     }
 
     /// Snapshot + artwork for the widget. Nil when the shared container is
     /// unavailable or nothing has been written yet (placeholder state).
     static func read() -> (snapshot: WidgetNowPlayingSnapshot, artworkData: Data?)? {
-        guard let container = containerURL(forWriting: false),
-              let data = try? Data(
-                  contentsOf: container.appendingPathComponent(snapshotFileName)),
-              let snapshot = try? JSONDecoder().decode(
-                  WidgetNowPlayingSnapshot.self, from: data)
-        else { return nil }
-        let artwork = snapshot.hasArtwork
-            ? try? Data(contentsOf: container.appendingPathComponent(artworkFileName))
+        // Newest snapshot across every candidate container wins;
+        // a stale copy in a remapped group must never shadow the
+        // container the app is actually writing to.
+        var best: (container: URL, snapshot: WidgetNowPlayingSnapshot)?
+        for container in readableContainerURLs() {
+            guard let data = try? Data(
+                    contentsOf: container.appendingPathComponent(snapshotFileName)),
+                  let snapshot = try? JSONDecoder().decode(
+                      WidgetNowPlayingSnapshot.self, from: data)
+            else { continue }
+            if best == nil || snapshot.updatedAt > best!.snapshot.updatedAt {
+                best = (container, snapshot)
+            }
+        }
+        guard let best else { return nil }
+        let artwork = best.snapshot.hasArtwork
+            ? try? Data(contentsOf: best.container.appendingPathComponent(artworkFileName))
             : nil
-        return (snapshot, artwork ?? nil)
+        return (best.snapshot, artwork ?? nil)
     }
 }

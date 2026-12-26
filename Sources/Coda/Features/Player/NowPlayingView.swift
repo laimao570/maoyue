@@ -42,6 +42,13 @@ struct NowPlayingView: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
+    @AppStorage(PlayerAppearanceKeys.playerSkin)
+    private var playerSkinRaw = PlayerSkin.classic.rawValue
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
+    private var playerTheme: PlayerColorTheme {
+        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
+    }
     #if os(macOS)
     @EnvironmentObject private var artworkStore: NowPlayingArtworkStore
     #endif
@@ -237,6 +244,7 @@ struct NowPlayingView: View {
             artworkURL: player.currentTrack?.album.picUrl.flatMap(URL.init(string:)),
             isPlaying: player.isPlaying
         )
+        .overlay(playerTheme.backdropWash)
         .environment(\.colorScheme, backgroundColorScheme)
     }
 
@@ -1517,6 +1525,12 @@ struct NowPlayingView: View {
             }
         }
         .modifier(PlayerArtworkFrame(size: size, style: .detail, cornerRadius: cornerRadius))
+        .playerSkin(
+            PlayerSkin(rawValue: playerSkinRaw) ?? .classic,
+            isPlaying: player.isPlaying,
+            accent: playerTheme.accent,
+            size: size
+        )
         .shadow(color: .black.opacity(0.45), radius: 36, y: 18)
         .animation(.easeIn(duration: 0.25), value: artworkImage != nil)
         .scaleEffect(player.isPlaying ? 1 : 0.95)
