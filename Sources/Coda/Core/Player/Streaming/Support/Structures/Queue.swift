@@ -60,7 +60,7 @@ final class Queue<Element: Equatable>: Sequence, CustomDebugStringConvertible {
 
     /// Inserts an item at a specific index in the queue
     func insert(item: Element, at index: Int) {
-        _storage.insert(item, at: min(max(index, 0), count))
+        _storage.insert(item, at: Swift.min(Swift.max(index, 0), count))
     }
 
     func remove(item: Element) {

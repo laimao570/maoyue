@@ -55,7 +55,7 @@ public protocol CoreAudioStreamSource: AnyObject {
 extension CoreAudioStreamSource {
     /// Local files can always seek; remote sources override
     /// with what their opening probe actually proved.
-    var supportsByteRangeSeek: Bool { true }
+    public var supportsByteRangeSeek: Bool { true }
 }
 
 protocol AudioStreamSource: CoreAudioStreamSource {

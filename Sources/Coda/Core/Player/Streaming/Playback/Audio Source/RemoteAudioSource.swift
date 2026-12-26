@@ -57,7 +57,7 @@ public class RemoteAudioSource: AudioStreamSource {
     /// whatever `Accept-Ranges` claims. The seek processor reads
     /// this and falls back to decoding from byte 0 (discarding
     /// frames up to the target) when it is false.
-    var supportsByteRangeSeek: Bool { supportsSeek }
+    public var supportsByteRangeSeek: Bool { supportsSeek }
 
     /// Bumped by every close/seek so a probe or retry belonging
     /// to a superseded open can never resurrect a stream the
@@ -299,15 +299,16 @@ public class RemoteAudioSource: AudioStreamSource {
         let settleLock = NSLock()
         var settled = false
         var watchdog: DispatchWorkItem?
-        func settle(_ result: Result<Void, Error>) {
+        let client = networkingClient
+        let settle: (Result<Void, Error>) -> Void = { [weak self] result in
             settleLock.lock()
             guard !settled else { settleLock.unlock(); return }
             settled = true
             settleLock.unlock()
             watchdog?.cancel()
             task.cancel()
-            networkingClient.remove(task: task)
-            if probeTask === task { probeTask = nil }
+            client.remove(task: task)
+            if self?.probeTask === task { self?.probeTask = nil }
             completion(result)
         }
         // A stalled socket may deliver no event at all; the
