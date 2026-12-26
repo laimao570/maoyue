@@ -402,7 +402,14 @@ final class MusicAccountManager: ObservableObject {
     }
     func remove(_ item: MusicAccount) async throws {
         guard !isSwitching else { return }
-        if currentID == item.id { try await AccountStore.shared.logout() }
-        else { try persist(accounts.filter { $0.id != item.id }) }
+        isSwitching = true
+        defer { isSwitching = false }
+        if currentID == item.id {
+            try await AccountStore.shared.logout()
+        } else {
+            try persist(accounts.filter { $0.id != item.id })
+            validityResults[item.id] = nil
+            failedMembershipIDs.remove(item.id)
+        }
     }
 }

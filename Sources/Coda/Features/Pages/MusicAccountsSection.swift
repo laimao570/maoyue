@@ -19,16 +19,21 @@ struct MusicAccountsSection: View {
     @State private var pendingAccount: MusicAccount?
     @State private var pendingGuest: MusicProvider?
     /// Stack order, front card first. Empty means "current account first,
-    /// then saved order, then guest cards"; tapping an exposed edge moves
-    /// that card to the front (and switches to it).
+    /// then saved order, then guest cards". Swiping / indicator taps only
+    /// browse (bring a card to the front) and never switch accounts, so
+    /// looking through the cards cannot stop the song: switching happens
+    /// only on an explicit tap of the front card (or its context menu),
+    /// because an account switch resets the player (queue, stream and
+    /// reporting belong to the old account).
     @State private var stackOrder: [String] = []
     @State private var dragOffset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Aligned stack (洋洋定版，不要错开): every card shares the exact
     // same frame, no offset/scale/tilt. Only the front card shows;
-    // swipe or tap the indicator pills to bring another
-    // card to the front. The card fills the whole cell row width
+    // swipe or tap the indicator pills to browse another card
+    // (front only, no account switch, song keeps playing), tap the
+    // front card itself to switch. The card fills the whole cell row width
     // (洋洋定版); indicators sit below
     // with wide 16pt spacing.
     private var stackHeight: CGFloat { 216 }
@@ -65,15 +70,15 @@ struct MusicAccountsSection: View {
     @ViewBuilder
     private var stackIndicators: some View {
         HStack(spacing: 16) {
-            ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
-                let isTop: Bool = depth == 0
+            ForEach(Array(baseItems.enumerated()), id: \.element.id) { depth, item in
+                let isTop: Bool = stackedItems.first?.id == item.id
                 Capsule()
                     .fill(item.brandColor.opacity(isTop ? 1 : 0.30))
                     .frame(width: isTop ? 28 : 12, height: 6)
                     .padding(.vertical, 8)
                     .contentShape(Rectangle())
-                    .onTapGesture { activate(item) }
-                    .accessibilityLabel("切换到第\(depth + 1)张账号卡")
+                    .onTapGesture { browse(item) }
+                    .accessibilityLabel("查看第\(depth + 1)张账号卡")
             }
         }
         .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.72), value: stackOrder)
@@ -91,26 +96,39 @@ struct MusicAccountsSection: View {
     }
 
     private func cycle(_ step: Int) {
-        let items = stackedItems
-        guard items.count > 1 else { return }
-        let index: Int = (step + items.count) % items.count
-        activate(items[index])
+        // Rotate the whole ring instead of moving one card to the front.
+        // Moving only the next card front puts the old front card second,
+        // so the next same-direction swipe picks it again and two cards
+        // ping-pong forever (the other three are never reached). Rotating
+        // keeps the fixed circular order: repeated swipes walk through
+        // every card in sequence and wrap around.
+        var order = stackedItems.map(\.id)
+        guard order.count > 1 else { return }
+        if step > 0 {
+            order.append(order.removeFirst())
+        } else {
+            order.insert(order.removeLast(), at: 0)
+        }
+        setStackOrder(order)
     }
 
-    private func activate(_ item: StackItem) {
+    /// Browse only: bring the card to the front without switching the
+    /// account. Fix for "左右滑动账号卡片歌就停了": swipe used to call
+    /// `requestSwitch`/`requestGuest`, and every account switch runs
+    /// `resetForMusicAccountChange()`, which pauses, clears the engine
+    /// and empties the queue. Browsing must not touch the player at
+    /// all; only tapping the front card switches.
+    private func browse(_ item: StackItem) {
         bringToFront(item.id)
-        switch item {
-        case .account(let account): requestSwitch(to: account)
-        case .guest(let provider): requestGuest(provider)
-        }
     }
 
     var body: some View {
         Section("账号管理") {
             // Aligned stack (洋洋定版，不要错开、不要扇形): all cards
-            // share one frame, front card only. Swipe the card, tap the
-            // side arrows or the indicator pills to switch; login/remove
-            // only act on the front card.
+            // share one frame, front card only. Swipe / indicator pills
+            // browse without switching (song keeps playing); tap the
+            // front card to switch account. Login/remove only act on
+            // the front card.
             VStack(spacing: 18) {
                 accountStack
                 if stackedItems.count > 1 { stackIndicators }
@@ -121,7 +139,7 @@ struct MusicAccountsSection: View {
             .listRowInsets(EdgeInsets())
             .accessibilityIdentifier("musicAccountCards")
             if stackedItems.count > 1 {
-                Text("左右滑动卡片，或点下方指示，切换账号")
+                Text("左右滑动查看账号，不会停歌；点卡片才切换账号")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -214,6 +232,13 @@ struct MusicAccountsSection: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Theme.accent.opacity(0.12), in: Capsule())
+                } else if isTop {
+                    Text("点卡片切换")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(brand)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(brand.opacity(0.12), in: Capsule())
                 }
             }
             Spacer(minLength: 10)
@@ -266,17 +291,16 @@ struct MusicAccountsSection: View {
         .overlay(alignment: .bottomTrailing) {
             Button(role: .destructive) { presentation.pendingRemoval = item } label: {
                 Image(systemName: "minus.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.secondary)
-                    .padding(5)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .font(.system(size: 22))
+                    .foregroundStyle(.red)
+                    .background(Circle().fill(.ultraThinMaterial).padding(1))
             }
             .buttonStyle(.borderless)
-            .padding(.bottom, 12)
-            .padding(.trailing, 14)
+            .padding(.bottom, 14)
+            .padding(.trailing, 16)
             .disabled(manager.isSwitching || !isTop)
             .opacity(isTop ? 1 : 0)
-            .accessibilityLabel("移除\(item.nickname)")
+            .accessibilityLabel("删除账号\(item.nickname)")
         }
         .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onTapGesture {
@@ -286,7 +310,7 @@ struct MusicAccountsSection: View {
         }
         .contextMenu {
             if !isCurrent { Button("切换到此账号", systemImage: "arrow.left.arrow.right") { requestSwitch(to: item) } }
-            Button("移除账号", systemImage: "minus.circle", role: .destructive) { presentation.pendingRemoval = item }
+            Button("删除账号", systemImage: "trash", role: .destructive) { presentation.pendingRemoval = item }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])
@@ -320,8 +344,14 @@ struct MusicAccountsSection: View {
 
     /// Front-first stack: explicit tap order wins, new/removed cards fall
     /// back to current-first saved order so the stack never loses a card.
+    /// Fixed card order (current account first, then saved order, then
+    /// guest cards). Swiping rotates this ring; it never reorders it.
+    private var baseItems: [StackItem] {
+        orderedAccounts.map(StackItem.account) + guestProviders.map(StackItem.guest)
+    }
+
     private var stackedItems: [StackItem] {
-        let base: [StackItem] = orderedAccounts.map(StackItem.account) + guestProviders.map(StackItem.guest)
+        let base = baseItems
         guard !stackOrder.isEmpty else { return base }
         let byID = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
         let front = stackOrder.compactMap { byID[$0] }
@@ -337,11 +367,17 @@ struct MusicAccountsSection: View {
         }
     }
 
+    /// Rotate the ring so `id` is front, preserving the circular order
+    /// of every other card (indicator taps / card taps). Extracting the
+    /// card and inserting it at the front would break the sequence and
+    /// make later swipes ping-pong between two cards.
     private func bringToFront(_ id: String) {
-        var order = stackedItems.map(\.id)
+        let order = stackedItems.map(\.id)
         guard order.first != id, let index = order.firstIndex(of: id) else { return }
-        order.remove(at: index)
-        order.insert(id, at: 0)
+        setStackOrder(Array(order[index...]) + Array(order[..<index]))
+    }
+
+    private func setStackOrder(_ order: [String]) {
         if reduceMotion { stackOrder = order }
         else { withAnimation(.spring(response: 0.48, dampingFraction: 0.72)) { stackOrder = order } }
     }
@@ -372,6 +408,13 @@ struct MusicAccountsSection: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Theme.accent.opacity(0.12), in: Capsule())
+                } else if isTop {
+                    Text("点卡片切换")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(brand)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(brand.opacity(0.12), in: Capsule())
                 }
             }
             Spacer(minLength: 10)
@@ -708,9 +751,9 @@ struct MusicAccountsPresenter: ViewModifier {
             .alert("账号操作失败", isPresented: Binding(get: { presentation.errorMessage != nil }, set: { if !$0 { presentation.errorMessage = nil } })) {
                 Button("好", role: .cancel) { presentation.errorMessage = nil }
             } message: { Text(presentation.errorMessage ?? "") }
-            .confirmationDialog("移除此账号？", isPresented: Binding(get: { presentation.pendingRemoval != nil }, set: { if !$0 { presentation.pendingRemoval = nil } }), titleVisibility: .visible) {
+            .confirmationDialog("删除此账号？", isPresented: Binding(get: { presentation.pendingRemoval != nil }, set: { if !$0 { presentation.pendingRemoval = nil } }), titleVisibility: .visible) {
                 if let item = presentation.pendingRemoval {
-                    Button("移除账号", role: .destructive) {
+                    Button("删除", role: .destructive) {
                         Task {
                             do { try await manager.remove(item) } catch { presentation.errorMessage = error.localizedDescription }
                             presentation.pendingRemoval = nil
@@ -718,7 +761,7 @@ struct MusicAccountsPresenter: ViewModifier {
                     }
                 }
                 Button("取消", role: .cancel) { presentation.pendingRemoval = nil }
-            } message: { Text("移除本机保存的登录凭证，之后可以重新登录。") }
+            } message: { Text("退出该账号在本机的登录并删除保存的登录凭证，之后可以重新登录。") }
     }
 }
 

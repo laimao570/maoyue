@@ -15,6 +15,8 @@ enum MusicMembership: String, Codable {
     case kugouVIP = "VIP会员"
     case kugouDeluxe = "豪华VIP"
     case kugouSuper = "超级VIP"
+    case kugouConcept = "概念版VIP"
+    case kugouChangting = "畅听VIP"
 
     var isMember: Bool { self != .unknown && self != .none }
 
@@ -49,20 +51,41 @@ enum MusicMembership: String, Codable {
 
     static func kugou(_ response: [String: Any], now: Date = Date()) -> Self {
         guard integer(response["status"]) == 1,
-              let data = response["data"] as? [String: Any], let type = integer(data["vip_type"]) else { return .unknown }
-        if type == 0 { return .none }
-        if let end = expiry(data["expire_time"] ?? data["vip_end_time"]), end <= now { return .none }
-        if let name = data["vip_name"] as? String {
-            if name == "超级VIP" { return .kugouSuper }
-            if name == "豪华VIP" { return .kugouDeluxe }
+              let data = response["data"] as? [String: Any] else { return .unknown }
+        // get_union_vip returns one entry per product in `busi_vip`
+        // (svip = 概念版VIP, tvip = 畅听VIP, plus dvip/qvip day entries);
+        // the top-level vip_type only reflects the concept product, so a
+        // 畅听VIP-only account reads vip_type 0 there and must not be
+        // reported as 非会员.
+        let entries = data["busi_vip"] as? [[String: Any]] ?? []
+        var activeProducts = Set<String>()
+        for entry in entries {
+            guard let product = (entry["product_type"] as? String)?.lowercased() else { continue }
+            let end = expiry(entry["expire_time"] ?? entry["vip_end_time"] ?? entry["end_time"]
+                             ?? entry["expire_date"] ?? entry["overdate"])
+            let flagged = (integer(entry["vip_type"]) ?? integer(entry["is_vip"]) ?? 0) > 0
+            if end.map({ $0 > now }) ?? flagged { activeProducts.insert(product) }
         }
-        // get_union_vip's 6 means super VIP; the product code `svip` on
-        // KuGou's purchase pages instead names the deluxe subscription.
-        switch type {
-        case 6: return .kugouSuper
-        case 11: return .kugouDeluxe
-        default: return .kugouVIP
+        let type = integer(data["vip_type"])
+        let topExpired = expiry(data["expire_time"] ?? data["vip_end_time"]).map { $0 <= now } ?? false
+        if let type, type > 0, !topExpired {
+            if let name = data["vip_name"] as? String {
+                if name == "超级VIP" { return .kugouSuper }
+                if name == "豪华VIP" { return .kugouDeluxe }
+            }
+            // get_union_vip's 6 means super VIP; the product code `svip`
+            // instead names the concept-edition subscription.
+            switch type {
+            case 6: return .kugouSuper
+            case 11: return .kugouDeluxe
+            default: return .kugouVIP
+            }
         }
+        if activeProducts.contains("svip") { return .kugouConcept }
+        if activeProducts.contains("tvip") { return .kugouChangting }
+        if !activeProducts.isEmpty { return .kugouVIP }
+        if type != nil || !entries.isEmpty { return .none }
+        return .unknown
     }
 
     private static func integer(_ value: Any?) -> Int? {

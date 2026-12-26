@@ -126,7 +126,7 @@ Coda 在同一套界面中接入网易云音乐、QQ 音乐、酷狗音乐和汽
 | --- | --- | --- |
 | 网易云音乐 | `/weapi/music-vip-membership/client/vip/info` | 按有效期检查 `redplus`（黑胶SVIP）、`associator`（黑胶VIP）、`musicPackage`（音乐包）。成长等级不代表有效会员身份。 |
 | QQ 音乐 | `VipLogin.VipLoginInter.vip_login_base` | 使用 `data.identity`；`HugeVip` 对应超级会员，`LMFlag` / `svip` 对应豪华绿钻，`vip` 对应绿钻；读取对应有效期。`svip` 和等级数字不能直接判为超级会员。 |
-| 酷狗音乐 | `https://kugouvip.kugou.com/v1/get_union_vip` | 使用 `data.vip_type`、有效期及明确的会员名称；该接口的类型 6 对应超级VIP，11 对应豪华VIP。其他正数类型只显示 VIP会员，不猜测具体产品。 |
+| 酷狗音乐 | `https://kugouvip.kugou.com/v1/get_union_vip` | 顶层 `data.vip_type` 只代表概念版产品（6 超级VIP、11 豪华VIP），不能单独判非会员；须逐条解析 `data.busi_vip` 全部权益及有效期（`svip` 概念版VIP、`tvip` 畅听VIP，查询带 `opt_product_types=dvip,qvip,tvip`），哪条在期显示哪条。 |
 
 参考接口实现：
 

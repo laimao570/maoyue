@@ -148,7 +148,7 @@ final class KugouMusicAPI {
         var params: [String: String] = [
             "appid": appid, "clientver": clientver, "clienttime": "\(Int(Date().timeIntervalSince1970))",
             "mid": mid, "dfid": dfid, "uuid": "-", "busi_type": "concept",
-            "product_type": "svip", "opt_product_types": "dvip,qvip",
+            "product_type": "svip", "opt_product_types": "dvip,qvip,tvip",
             "userid": credentials["userid"] ?? credentials["user_id"] ?? "", "token": credentials["token"] ?? ""
         ]
         params["signature"] = androidSignature(params: params, data: "")

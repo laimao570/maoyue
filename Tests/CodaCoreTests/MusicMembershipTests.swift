@@ -33,6 +33,20 @@ struct MusicMembershipTests {
         #expect(MusicMembership.kugou(["status": 1, "data": ["vip_type": 11]], now: now) == .kugouDeluxe)
         #expect(MusicMembership.kugou(["status": 1, "data": ["vip_type": 6, "expire_time": 1]], now: now) == .none)
         #expect(MusicMembership.kugou(["status": 1, "data": ["vip_type": 0]], now: now) == .none)
+        // 畅听VIP-only account: top-level vip_type is 0 (concept product),
+        // the active tvip entry in busi_vip carries the membership.
+        let future = 1_900_000_000
+        #expect(MusicMembership.kugou(["status": 1, "data": ["vip_type": 0, "busi_vip": [
+            ["product_type": "svip", "expire_time": 1],
+            ["product_type": "tvip", "expire_time": future],
+        ]]], now: now) == .kugouChangting)
+        #expect(MusicMembership.kugou(["status": 1, "data": ["vip_type": 0, "busi_vip": [
+            ["product_type": "svip", "expire_time": future],
+            ["product_type": "tvip", "expire_time": future],
+        ]]], now: now) == .kugouConcept)
+        #expect(MusicMembership.kugou(["status": 1, "data": ["vip_type": 0, "busi_vip": [
+            ["product_type": "tvip", "expire_time": 1],
+        ]]], now: now) == .none)
     }
 
     @Test func errorsMissingFieldsAndUnrelatedMembershipsStayUnknown() {
