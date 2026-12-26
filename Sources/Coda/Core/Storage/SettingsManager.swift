@@ -163,21 +163,25 @@ enum ProgressBarStyle: String, CaseIterable, Identifiable {
     case dotMatrix
     /// 版本三：平滑曲线加半透明面积填充，发光点沿曲线走。
     case flowingRibbon
-    /// 版本四：极光玻璃——青绿紫极光带柔光晕染，玻璃高光线。
+    /// 版本四：极光轻纱——青绿紫极光带柔光晕染，玻璃高光线。
     case auroraGlass
-    /// 版本五：鎏金细线——香槟金细柱加金线贯穿，克制高级。
+    /// 版本五：鎏金一线——香槟金细柱加金线贯穿，克制高级。
     case gildedLine
-    /// 版本六：星尘——细柱化作星点，播放处星光闪烁拖尾。
+    /// 版本六：漫天星尘——细柱化作星点，播放处星光闪烁拖尾。
     case stardust
-    /// 版本七：霓虹光轨——双层霓虹光带，已播段强光未播暗轨。
+    /// 版本七：霓虹双轨——双层霓虹光带，已播段强光未播暗轨。
     case neonTrack
-    /// 版本八：墨金山水——水墨山峦面积，金线描边。
+    /// 版本八：墨金千山——水墨山峦面积，金线描边。
     case inkGold
-    /// 版本九：冰晶棱镜——菱形切面，冰蓝折射。
+    /// 版本九：冰晶菱光——菱形切面，冰蓝折射。
     case icePrism
-    /// 版本十：彩虹琉璃——玻璃管内虹彩液体，液面随
+    /// 版本十：虹彩琉璃——玻璃管内虹彩液体，液面随
     /// 音律晃荡，弯月面发亮，管下焦散彩光。
     case rainbowMarquee
+    /// 版本十一：日月星辰——整条轨道是一片天穹，已播段黎明
+    /// 暖光、未播段深靛夜空，太阳是进度头，月亮在右端随
+    /// 进度由弯月渐盈至满月，星野银河流星云海。
+    case sunMoonStars
 
     var id: String { rawValue }
 
@@ -185,16 +189,17 @@ enum ProgressBarStyle: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .mirroredGradient: return String(localized: "镜像渐变")
-        case .dotMatrix: return String(localized: "点阵波形")
-        case .flowingRibbon: return String(localized: "流光丝带")
-        case .auroraGlass: return String(localized: "极光玻璃")
-        case .gildedLine: return String(localized: "鎏金细线")
-        case .stardust: return String(localized: "星尘")
-        case .neonTrack: return String(localized: "霓虹光轨")
-        case .inkGold: return String(localized: "墨金山水")
-        case .icePrism: return String(localized: "冰晶棱镜")
-        case .rainbowMarquee: return String(localized: "彩虹琉璃")
+        case .mirroredGradient: return String(localized: "镜影流光")
+        case .dotMatrix: return String(localized: "繁星点阵")
+        case .flowingRibbon: return String(localized: "流光织锦")
+        case .auroraGlass: return String(localized: "极光轻纱")
+        case .gildedLine: return String(localized: "鎏金一线")
+        case .stardust: return String(localized: "漫天星尘")
+        case .neonTrack: return String(localized: "霓虹双轨")
+        case .inkGold: return String(localized: "墨金千山")
+        case .icePrism: return String(localized: "冰晶菱光")
+        case .rainbowMarquee: return String(localized: "虹彩琉璃")
+        case .sunMoonStars: return String(localized: "日月星辰")
         }
     }
 }

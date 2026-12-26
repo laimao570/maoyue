@@ -1648,6 +1648,21 @@ struct DancingWaveformBars: View {
     /// True when this appearance/track started without measured
     /// peaks, so their later arrival morphs in instead of snapping.
     @State private var startedWithoutPeaks = false
+    /// Previous progress sample, used only to detect the moment
+    /// natural playback crosses the chorus point.
+    @State private var previousProgress: Double?
+    /// Start of the one-shot chorus-arrival burst. Set only on a
+    /// small forward crossing while playing — never on a drag,
+    /// a seek, or the tap-to-chorus jump landing on the marker.
+    @State private var chorusBurstStart: Date?
+    /// Motion phase for every style's time-based effects (sweeps,
+    /// drifting particles, lyric scroll, lamb hops). It only
+    /// advances while real audio levels are arriving — see
+    /// `advanceMotion(to:)` — so buffering, a silent intro, an
+    /// untappable source and pause all hold the bar still instead
+    /// of dancing to a clock with no sound behind it.
+    @State private var motionPhase: Double = 0
+    @State private var lastMotionPosition: TimeInterval?
 
     /// Whether measured peaks for the current track are in hand.
     private var hasMeasuredPeaks: Bool {
@@ -1682,28 +1697,45 @@ struct DancingWaveformBars: View {
         return min(max(wave * envelope + 0.18, 0.16), 1)
     }
 
-    /// How hard the bars dance right now, 0...1. Real band levels
-    /// from `AudioSpectrum` when its tap is live (bass bands weigh
-    /// most — that is where the beat reads); before the tap is
-    /// live, or for an untappable source, a pseudo-beat locked to
-    /// the playback clock so it still starts/stops/seeks with the
-    /// song. Paused or Reduce Motion: 0, bars rest at base height.
+    /// How hard the bars dance right now, 0...1 — real band
+    /// levels from `AudioSpectrum` only (bass bands weigh most,
+    /// that is where the beat reads). No pseudo-beat fallback:
+    /// before the tap delivers samples, on an untappable source,
+    /// during a silent passage, paused or Reduce Motion, this is
+    /// exactly 0 and the bar holds still. A small deadband keeps
+    /// near-silence from trembling.
     private func bounceEnergy(position: TimeInterval) -> Double {
         guard player.isPlaying, !reduceMotion else { return 0 }
         let spectrum = AudioSpectrum.shared
-        if spectrum.tapState == .tapped, spectrum.isLive {
-            let bass = max(Double(spectrum.backgroundLevel(at: 0)),
-                           Double(spectrum.backgroundLevel(at: 1)))
-            let rest = (2..<AudioSpectrum.backgroundBandCount)
-                .map { Double(spectrum.backgroundLevel(at: $0)) }
-                .max() ?? 0
-            return min(max(bass * 0.75 + rest * 0.45, 0), 1)
+        guard spectrum.tapState == .tapped, spectrum.isLive else {
+            return 0
         }
-        let beat = 0.5 + 0.5 * sin(position * 2 * .pi * 2.1)
-        return 0.3 + 0.7 * beat * beat
+        let bass = max(Double(spectrum.backgroundLevel(at: 0)),
+                       Double(spectrum.backgroundLevel(at: 1)))
+        let rest = (2..<AudioSpectrum.backgroundBandCount)
+            .map { Double(spectrum.backgroundLevel(at: $0)) }
+            .max() ?? 0
+        let raw = min(max(bass * 0.75 + rest * 0.45, 0), 1)
+        return raw < 0.03 ? 0 : raw
     }
 
-    // MARK: - Progress styles （十版可切换，设置 › 外观、歌词与交互）
+    /// Advance the shared motion phase by the playback time that
+    /// actually elapsed, scaled by the real audio level: loud
+    /// passages move at full speed, quiet ones crawl, silence
+    /// and pause freeze every style's sweeps, particles, lyric
+    /// scroll and hops in place. Seeks and track changes (large
+    /// or backwards jumps) never advance it.
+    private func advanceMotion(to newPosition: TimeInterval) {
+        defer { lastMotionPosition = newPosition }
+        guard let last = lastMotionPosition else { return }
+        let delta = newPosition - last
+        guard delta > 0, delta < 0.25 else { return }
+        let energy = bounceEnergy(position: newPosition)
+        guard energy > 0 else { return }
+        motionPhase += delta * (0.35 + 0.65 * energy)
+    }
+
+    // MARK: - Progress styles （十一版可切换，设置 › 外观、歌词与交互）
 
     /// Gradient colour at fraction `t` through `stops` (RGB triples).
     private func gradientColor(_ stops: [(Double, Double, Double)],
@@ -1756,13 +1788,18 @@ struct DancingWaveformBars: View {
                 trackID: trackID, index: index, count: count)
             let base = placeholder + (measured - placeholder) * blend
             let ripple = 0.5 + 0.5 * sin(
-                position * 2 * .pi * 2.1 - Double(index) * 0.55)
+                motionPhase * 2 * .pi * 2.1 - Double(index) * 0.55)
             return base * (1 + energy * 0.38 * ripple)
         }
     }
 
     /// One shared track geometry for every style: the track always
-    /// spans x = 0...width at height 24, slot centres are spread
+    /// spans x = 0...width at height 24, and every style's visual
+    /// envelope fills that same 24pt height (dot rows sum to 24,
+    /// the rainbow tube is 20pt tall centred in the track, curve
+    /// amplitudes reach the same top/bottom bounds) so switching
+    /// style never changes the bar's length, height or position.
+    /// Slot centres are spread
     /// evenly across that full width, and the head centre is always
     /// `width * progress`. No style may size itself from its own
     /// element count (the old dot/gilded rows were only ~60-75% of
@@ -1811,14 +1848,14 @@ struct DancingWaveformBars: View {
                     .offset(x: x - 2, y: 0)
                 case .dotMatrix:
                     // One enlarged column of the matrix itself.
-                    VStack(spacing: 1.8) {
+                    VStack(spacing: 1.2) {
                         ForEach(0..<5, id: \.self) { row in
                             Circle()
                                 .fill(gradientColor(
                                     Self.cyanPurple,
                                     Double(row) / 4))
-                                .frame(width: row == 2 ? 6 : 4.4,
-                                       height: row == 2 ? 6 : 4.4)
+                                .frame(width: row == 2 ? 5 : 3.4,
+                                       height: row == 2 ? 5 : 3.4)
                         }
                     }
                     .frame(width: 12, height: 24)
@@ -1827,7 +1864,7 @@ struct DancingWaveformBars: View {
                     .offset(x: x - 6, y: 0)
                 case .flowingRibbon:
                     // A droplet riding the ribbon curve.
-                    let y = curveY(values: values, amplitude: 8,
+                    let y = curveY(values: values, amplitude: 9,
                                    at: chorusFraction)
                     ZStack {
                         Path { path in
@@ -1932,7 +1969,7 @@ struct DancingWaveformBars: View {
                     .offset(x: x - 6, y: 0)
                 case .inkGold:
                     // Gold seal stamped on the ridge.
-                    let y = curveY(values: values, amplitude: 8,
+                    let y = curveY(values: values, amplitude: 9,
                                    at: chorusFraction)
                     ZStack {
                         RoundedRectangle(cornerRadius: 2.5,
@@ -1990,8 +2027,8 @@ struct DancingWaveformBars: View {
                                          Color(hue: 0.85, saturation: 0.52,
                                                brightness: 0.9)],
                                 startPoint: .leading, endPoint: .trailing),
-                                lineWidth: 2)
-                            .frame(width: 13, height: 13)
+                                lineWidth: 1.3)
+                            .frame(width: 12, height: 12)
                         Circle().fill(.white.opacity(0.92))
                             .frame(width: 4, height: 4)
                         Circle().fill(.white.opacity(0.9))
@@ -2000,6 +2037,50 @@ struct DancingWaveformBars: View {
                     }
                     .shadow(color: .white.opacity(0.7), radius: 4)
                     .offset(x: x - 6.5, y: 5.5)
+                case .sunMoonStars:
+                    // Eclipse glyph: gold sun ring with a silver
+                    // crescent moon crossing it — 日月同辉.
+                    ZStack {
+                        Circle()
+                            .stroke(LinearGradient(
+                                colors: [.white,
+                                         Color(red: 1.0, green: 0.72,
+                                               blue: 0.28),
+                                         Color(red: 0.92, green: 0.48,
+                                               blue: 0.14)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                                    lineWidth: 1.3)
+                            .frame(width: 12, height: 12)
+                        Circle()
+                            .fill(LinearGradient(
+                                colors: [.white,
+                                         Color(red: 0.78, green: 0.84,
+                                               blue: 0.95)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing))
+                            .frame(width: 7.6, height: 7.6)
+                            .offset(x: 2.4, y: -1.1)
+                            .mask {
+                                Circle().frame(width: 8.5, height: 8.5)
+                                    .offset(x: 2.6, y: -1.2)
+                                    .overlay {
+                                        Circle()
+                                            .frame(width: 7.6,
+                                                   height: 7.6)
+                                            .offset(x: 5.4, y: -2.4)
+                                            .blendMode(.destinationOut)
+                                    }
+                            }
+                        Circle().fill(.white)
+                            .frame(width: 2.2, height: 2.2)
+                            .offset(x: -3.4, y: 3.6)
+                    }
+                    .frame(width: 16, height: 24)
+                    .shadow(color: Color(red: 1.0, green: 0.72,
+                                         blue: 0.28).opacity(0.9),
+                            radius: 5)
+                    .offset(x: x - 8, y: 0)
                 }
             }
             .allowsHitTesting(false)
@@ -2007,77 +2088,1589 @@ struct DancingWaveformBars: View {
         }
     }
 
-    /// 版本一 镜像渐变：上下两半镜像柱（中间留缝）蓝→紫→粉，
-    /// 白色竖线头。形态是「双排镜像」，与其余九版不同。
-    private func mirroredGradient(values: [Double]) -> some View {
-        let count = values.count
-        let slot = width / CGFloat(max(count, 1))
-        return ZStack(alignment: .topLeading) {
-            Rectangle().fill(tint.opacity(0.14))
-                .frame(width: width, height: 1)
-                .offset(y: 11.5)
-            ForEach(0..<count, id: \.self) { index in
-                let half = min(11, max(2.5, CGFloat(values[index])
-                                       * (isDragging ? 10.5 : 9)))
-                let color = played(index, count)
-                    ? gradientColor(Self.bluePurplePink,
-                                    slotFraction(index, count))
-                    : tint.opacity(0.20)
-                Capsule().fill(color)
-                    .frame(width: min(3.2, slot * 0.62), height: half)
-                    .offset(x: slotCenter(index, count)
-                                - min(3.2, slot * 0.62) / 2,
-                            y: 11 - half)
-                Capsule().fill(color.opacity(0.72))
-                    .frame(width: min(3.2, slot * 0.62), height: half)
-                    .offset(x: slotCenter(index, count)
-                                - min(3.2, slot * 0.62) / 2,
-                            y: 13)
+    // MARK: - Chorus-arrival burst （到达高潮点特效）
+
+    /// Detect natural playback crossing the chorus point. The
+    /// step must be small (one 30 Hz tick is well under 1% of a
+    /// song), so seeks and the tap-to-chorus jump — which land
+    /// on or past the marker in one large step — never fire it.
+    /// Dragging across the marker does not fire it either; the
+    /// sample still updates, so releasing past the marker stays
+    /// quiet, while scrubbing back before it re-arms naturally.
+    private func noteProgress(_ newProgress: Double) {
+        defer { previousProgress = newProgress }
+        guard let chorusFraction, let previousProgress,
+              !reduceMotion, !isDragging, player.isPlaying
+        else { return }
+        if previousProgress < chorusFraction,
+           newProgress >= chorusFraction,
+           newProgress - previousProgress < 0.02 {
+            chorusBurstStart = Date()
+        }
+    }
+
+    /// Expanding ring centred on the chorus point.
+    private func burstRing(x: CGFloat, y: CGFloat, phase: Double,
+                           color: Color, maxDiameter: CGFloat = 62,
+                           lineWidth: CGFloat = 2,
+                           delay: Double = 0) -> some View {
+        let local = min(max((phase - delay) / max(1 - delay, 0.01), 0), 1)
+        let ease = 1 - pow(1 - local, 3)
+        let diameter = 8 + (maxDiameter - 8) * CGFloat(ease)
+        return Circle()
+            .stroke(color.opacity(local <= 0 ? 0 : 0.85 * (1 - local)),
+                    lineWidth: lineWidth)
+            .frame(width: diameter, height: diameter)
+            .offset(x: x - diameter / 2, y: y - diameter / 2)
+    }
+
+    /// Particles flying out from the chorus point: capsules,
+    /// dots, diamonds or bubbles depending on the style's own
+    /// material. Deterministic angles, no randomness per frame.
+    @ViewBuilder
+    private func burstParticles(x: CGFloat, y: CGFloat, phase: Double,
+                                count: Int, color: Color,
+                                kind: Int, rise: CGFloat = 0)
+        -> some View {
+        let ease = 1 - pow(1 - phase, 2)
+        ForEach(0..<count, id: \.self) { index in
+            let angle = Double(index) / Double(count) * 2 * .pi
+                + Double(index % 3) * 0.17
+            let distance = (7 + 30 * ease)
+                * (0.72 + 0.28 * Double((index * 37) % 5) / 4)
+            let px = x + CGFloat(cos(angle) * distance)
+            let py = y + CGFloat(sin(angle) * distance * 0.62)
+                - rise * CGFloat(ease)
+            let alpha = 0.95 * (1 - phase)
+            Group {
+                switch kind {
+                case 1: // dot
+                    Circle().fill(color.opacity(alpha))
+                        .frame(width: 4.4, height: 4.4)
+                case 2: // diamond shard
+                    Path { path in
+                        path.move(to: CGPoint(x: 3, y: 0))
+                        path.addLine(to: CGPoint(x: 6, y: 5))
+                        path.addLine(to: CGPoint(x: 3, y: 10))
+                        path.addLine(to: CGPoint(x: 0, y: 5))
+                        path.closeSubpath()
+                    }
+                    .fill(color.opacity(alpha))
+                    .frame(width: 6, height: 10)
+                    .rotationEffect(.radians(angle + phase * 2.4))
+                case 3: // bubble
+                    Circle()
+                        .stroke(color.opacity(alpha), lineWidth: 1.4)
+                        .frame(width: 7, height: 7)
+                default: // spark capsule
+                    Capsule().fill(color.opacity(alpha))
+                        .frame(width: 9, height: 2.2)
+                        .rotationEffect(.radians(angle))
+                }
             }
-            chorusMarker(values: values)
-            Capsule().fill(.white)
-                .frame(width: 2.5, height: 24)
-                .shadow(color: .white.opacity(0.8), radius: 3)
-                .offset(x: headX - 1.25, y: 0)
+            .offset(x: px - 4, y: py - 4)
+        }
+    }
+
+    /// One-shot burst when playback reaches the chorus point,
+    /// drawn in each style's own material, ~1.15 s, overflowing
+    /// the 24pt track vertically (no clipping) so it reads as an
+    /// arrival moment rather than another marker. Reduce Motion
+    /// never starts it; pausing hides it — pause means still.
+    @ViewBuilder
+    private func chorusBurst(values: [Double]) -> some View {
+        if let chorusBurstStart, let chorusFraction, !reduceMotion, player.isPlaying {
+            let x = width * min(max(chorusFraction, 0), 1)
+            TimelineView(.animation(minimumInterval: 1.0 / 60)) { context in
+                let elapsed = context.date
+                    .timeIntervalSince(chorusBurstStart)
+                let phase = min(max(elapsed / 1.15, 0), 1)
+                if phase < 1 {
+                    ZStack(alignment: .topLeading) {
+                        switch settings.progressBarStyle {
+                        case .mirroredGradient:
+                            // Mirror shockwave: twin gradient rings
+                            // plus bars bursting up and down.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(
+                                        Self.bluePurplePink, 0.5))
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: .white, maxDiameter: 42,
+                                      lineWidth: 1.4, delay: 0.18)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 12,
+                                color: gradientColor(
+                                    Self.bluePurplePink, 0.5), kind: 0)
+                        case .dotMatrix:
+                            // Dot rings expanding out of the matrix.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(
+                                        Self.cyanPurple, 0.5),
+                                      lineWidth: 1.4)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 16,
+                                color: gradientColor(
+                                    Self.cyanPurple, 0.5), kind: 1)
+                            burstParticles(
+                                x: x, y: 12, phase: max(phase - 0.22, 0),
+                                count: 10, color: .white, kind: 1)
+                        case .flowingRibbon:
+                            // Droplet splash + ripple on the ribbon.
+                            let y = curveY(values: values, amplitude: 9,
+                                           at: chorusFraction)
+                            burstRing(x: x, y: y, phase: phase,
+                                      color: gradientColor(
+                                        Self.blueCyan, 1))
+                            burstParticles(
+                                x: x, y: y, phase: phase, count: 12,
+                                color: gradientColor(Self.blueCyan, 1),
+                                kind: 1, rise: 7)
+                        case .auroraGlass:
+                            // Aurora halo blooming open.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(Self.aurora, 0),
+                                      maxDiameter: 70, lineWidth: 5)
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(Self.aurora, 1),
+                                      maxDiameter: 52, lineWidth: 3.4,
+                                      delay: 0.16)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 10,
+                                color: .white, kind: 1, rise: 5)
+                        case .gildedLine:
+                            // Gold bead flashes, sparks along the line.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(
+                                        Self.champagne, 0.5))
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 12,
+                                color: gradientColor(
+                                    Self.champagne, 0.5), kind: 0)
+                        case .stardust:
+                            // Starburst among the stars.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: .white, lineWidth: 1.2)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 14,
+                                color: .white, kind: 0)
+                            burstParticles(
+                                x: x, y: 12, phase: max(phase - 0.2, 0),
+                                count: 8, color: .white, kind: 1)
+                        case .neonTrack:
+                            // Twin-rail pulse: pink and cyan rings
+                            // plus neon sparks.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(Self.neon, 0),
+                                      maxDiameter: 66, lineWidth: 2.6)
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(Self.neon, 1),
+                                      maxDiameter: 48, lineWidth: 2.2,
+                                      delay: 0.15)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 12,
+                                color: gradientColor(Self.neon, 0.5),
+                                kind: 0)
+                        case .inkGold:
+                            // Gold seal stamp ripple + gold dust.
+                            let y = curveY(values: values, amplitude: 9,
+                                           at: chorusFraction)
+                            burstRing(x: x, y: y, phase: phase,
+                                      color: gradientColor(
+                                        Self.champagne, 0.5))
+                            burstParticles(
+                                x: x, y: y, phase: phase, count: 12,
+                                color: gradientColor(
+                                    Self.champagne, 0.5), kind: 1,
+                                rise: 4)
+                        case .icePrism:
+                            // Crystal shards flying off the diamond.
+                            burstRing(x: x, y: 12, phase: phase,
+                                      color: gradientColor(Self.prism, 0.5))
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 10,
+                                color: gradientColor(Self.prism, 0.5),
+                                kind: 2)
+                        case .rainbowMarquee:
+                            // Spectrum bubble burst out of the tube.
+                            burstRing(
+                                x: x, y: 12, phase: phase,
+                                color: Color(hue: 0.83, saturation: 0.52,
+                                             brightness: 0.92),
+                                maxDiameter: 66, lineWidth: 2.6)
+                            burstRing(
+                                x: x, y: 12, phase: phase,
+                                color: Color(hue: 0.36, saturation: 0.52,
+                                             brightness: 0.92),
+                                maxDiameter: 46, lineWidth: 2.2,
+                                delay: 0.16)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 12,
+                                color: .white, kind: 3, rise: 8)
+                        case .sunMoonStars:
+                            // 日月同辉迸发：金色日冕环与银色月华环
+                            // 交错扩散，金火花与星尘齐飞。
+                            burstRing(
+                                x: x, y: 12, phase: phase,
+                                color: Color(red: 1.0, green: 0.72,
+                                             blue: 0.28),
+                                maxDiameter: 70, lineWidth: 2.8)
+                            burstRing(
+                                x: x, y: 12, phase: phase,
+                                color: Color(red: 0.82, green: 0.88,
+                                             blue: 1.0),
+                                maxDiameter: 50, lineWidth: 2.0,
+                                delay: 0.16)
+                            burstParticles(
+                                x: x, y: 12, phase: phase, count: 12,
+                                color: Color(red: 1.0, green: 0.78,
+                                             blue: 0.36), kind: 0)
+                            burstParticles(
+                                x: x, y: 12,
+                                phase: max(phase - 0.2, 0), count: 10,
+                                color: .white, kind: 1)
+                        }
+                        // Shared white flash core at the marker.
+                        Circle()
+                            .fill(.white.opacity(0.85 * (1 - phase)))
+                            .frame(width: 6 + 16 * phase,
+                                   height: 6 + 16 * phase)
+                            .blur(radius: 3)
+                            .offset(x: x - (6 + 16 * phase) / 2,
+                                    y: 12 - (6 + 16 * phase) / 2)
+                    }
+                    .frame(width: width, height: 24,
+                           alignment: .topLeading)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    // MARK: - 十一版质感重做（高级感 + 特效拉满）
+
+    /// Deterministic 0...1 hash for particles/stars: stable
+    /// across frames, no per-frame randomness.
+    private func hash01(_ seed: Int) -> Double {
+        let v = sin(Double(seed) * 127.1 + 311.7) * 43758.5453
+        return v - v.rounded(.down)
+    }
+
+    /// Smoothed song level at fraction `u` through `values`.
+    private func levelAt(_ values: [Double], _ u: Double) -> Double {
+        guard values.count > 1 else { return 0.5 }
+        let x = min(max(u, 0), 1) * Double(values.count - 1)
+        let i = min(Int(x), values.count - 2)
+        let f = x - Double(i)
+        func tap(_ j: Int) -> Double {
+            values[min(max(j, 0), values.count - 1)]
+        }
+        let smooth = (tap(i - 1) + tap(i) * 2 + tap(i + 1)) / 4
+        let next = (tap(i) + tap(i + 1) * 2 + tap(i + 2)) / 4
+        return min(smooth + (next - smooth) * f, 1.4)
+    }
+
+    /// Backdrop stage. Only 虹彩琉璃 (`tube: true`) gets the
+    /// dark jewel-glass capsule with rim and glass highlight;
+    /// the other ten styles are freeform — a feathered aura
+    /// only, each material floating in its own silhouette.
+    /// Same full width × 24pt geometry everywhere.
+    private func drawBackdrop(_ context: GraphicsContext,
+                              top: Color, bottom: Color,
+                              glow: Color, energy: Double,
+                              tube: Bool = false)
+        -> GraphicsContext {
+        var ctx = context
+        // Only 虹彩琉璃 is a glass tube. Every other style is
+        // freeform: no capsule, no rim, no glass highlight —
+        // just a feathered aura so the material floats in its
+        // own silhouette over the player background.
+        ctx.clip(to: Path(CGRect(x: 0, y: 0, width: width,
+                                 height: 24)))
+        if tube {
+            let capsule = Path(roundedRect: CGRect(
+                                   x: 0, y: 0, width: width,
+                                   height: 24),
+                               cornerRadius: 12)
+            ctx.clip(to: capsule)
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: width,
+                                 height: 24)),
+                     with: .linearGradient(
+                        Gradient(colors: [top, bottom]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: 24)))
+        } else {
+            var aura = ctx
+            aura.addFilter(.blur(radius: 6))
+            aura.fill(Path(roundedRect: CGRect(
+                          x: 6, y: 4, width: max(width - 12, 0),
+                          height: 16), cornerRadius: 8),
+                      with: .linearGradient(
+                        Gradient(colors: [
+                            top.opacity(0.42),
+                            bottom.opacity(0.30)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: 24)))
+        }
+        // Floor glow pooling under the played length.
+        if headX > 4 {
+            var floor = ctx
+            floor.addFilter(.blur(radius: 5 + energy * 3))
+            floor.fill(Path(ellipseIn: CGRect(
+                          x: -10, y: 14, width: headX + 20,
+                          height: 16)),
+                       with: .color(glow.opacity(
+                           0.20 + energy * 0.14)))
+        }
+        // Glass highlight streak along the top (tube only).
+        if tube {
+            var glass = ctx
+        glass.addFilter(.blur(radius: 1.1))
+        glass.fill(Path(roundedRect: CGRect(
+                      x: 8, y: 1.4, width: max(width - 16, 0),
+                      height: 3.2), cornerRadius: 1.6),
+                   with: .linearGradient(
+                    Gradient(colors: [.white.opacity(0.34),
+                                      .white.opacity(0.05)]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: width, y: 0)))
+        }
+        return ctx
+    }
+
+    /// Hairline capsule rim (虹彩琉璃 tube only).
+    private func drawRim(_ context: GraphicsContext,
+                         color: Color, energy: Double) {
+        context.stroke(
+            Path(roundedRect: CGRect(x: 0.5, y: 0.5,
+                                     width: width - 1,
+                                     height: 23),
+                 cornerRadius: 11.5),
+            with: .color(color.opacity(0.30 + energy * 0.18)),
+            style: StrokeStyle(lineWidth: 1))
+    }
+
+    /// Soft radial glow blob.
+    private func glowBlob(_ ctx: GraphicsContext,
+                          center: CGPoint, radius: CGFloat,
+                          color: Color, alpha: Double) {
+        var glow = ctx
+        glow.addFilter(.blur(radius: radius * 0.55))
+        glow.fill(Path(ellipseIn: CGRect(
+                     x: center.x - radius, y: center.y - radius,
+                     width: radius * 2, height: radius * 2)),
+                  with: .color(color.opacity(alpha)))
+    }
+
+    /// Four-point star sparkle with a bright core.
+    private func sparkle(_ ctx: GraphicsContext,
+                         center: CGPoint, arm: CGFloat,
+                         color: Color, alpha: Double) {
+        var path = Path()
+        path.move(to: CGPoint(x: center.x - arm, y: center.y))
+        path.addLine(to: CGPoint(x: center.x + arm, y: center.y))
+        path.move(to: CGPoint(x: center.x, y: center.y - arm))
+        path.addLine(to: CGPoint(x: center.x, y: center.y + arm))
+        ctx.stroke(path, with: .color(color.opacity(alpha)),
+                   style: StrokeStyle(lineWidth: 0.8,
+                                      lineCap: .round))
+        ctx.fill(Path(ellipseIn: CGRect(
+                    x: center.x - 0.8, y: center.y - 0.8,
+                    width: 1.6, height: 1.6)),
+                 with: .color(.white.opacity(min(alpha + 0.25, 1))))
+    }
+
+    /// Diagonal sheen sweeping over the glass tube
+    /// (虹彩琉璃 only). Static under Reduce Motion.
+    private func sheenSweep(_ ctx: GraphicsContext,
+                            clock: Double, alpha: Double) {
+        guard !reduceMotion else { return }
+        let cycle = (clock * 0.055).truncatingRemainder(
+            dividingBy: 1.5)
+        let cx = (cycle - 0.25) * Double(width)
+        var band = Path()
+        band.move(to: CGPoint(x: cx - 26, y: 24))
+        band.addLine(to: CGPoint(x: cx + 6, y: 0))
+        band.addLine(to: CGPoint(x: cx + 30, y: 0))
+        band.addLine(to: CGPoint(x: cx - 2, y: 24))
+        band.closeSubpath()
+        var soft = ctx
+        soft.addFilter(.blur(radius: 6))
+        soft.fill(band, with: .color(.white.opacity(alpha)))
+    }
+
+    /// Drifting ambient particles (dust / embers / snow),
+    /// brighter over the played length.
+    private func ambientParticles(_ ctx: GraphicsContext,
+                                  count: Int, clock: Double,
+                                  color: Color, alpha: Double,
+                                  rise: Double = 0) {
+        for i in 0..<count {
+            let speed = 0.008 + hash01(i * 31) * 0.02
+            var u = hash01(i * 17 + 3)
+                + (reduceMotion ? 0 : clock * speed)
+            u -= u.rounded(.down)
+            let driftY = rise == 0 ? 0
+                : sin(clock * 0.9 + hash01(i * 7) * 6.28) * rise
+            let x = u * Double(width)
+            let y = 3 + hash01(i * 23 + 5) * 18 + driftY
+            let playedHere = u <= progress
+            let twinkle = reduceMotion ? 0.85
+                : 0.6 + 0.4 * sin(clock * (1.6 + hash01(i) * 2.4)
+                                  + hash01(i * 13) * 6.28)
+            let r = 0.45 + hash01(i * 41) * 0.85
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: x - r, y: y - r,
+                        width: r * 2, height: r * 2)),
+                     with: .color(color.opacity(
+                        alpha * twinkle
+                            * (playedHere ? 1 : 0.35))))
+        }
+    }
+
+    /// Smooth curve points through the song level, shared by
+    /// the ribbon/aurora/neon/ink styles. `lift` raises the
+    /// whole curve; amplitude scales with the beat.
+    private func levelCurve(_ values: [Double],
+                            amplitude: Double, lift: Double,
+                            energy: Double) -> Path {
+        var path = Path()
+        let samples = 72
+        for i in 0...samples {
+            let u = Double(i) / Double(samples)
+            let y = 12 + lift
+                - (levelAt(values, u) - 0.42) * amplitude
+                    * (0.75 + energy * 0.45)
+            let point = CGPoint(x: width * u,
+                                y: min(max(y, 1.5), 22.5))
+            if i == 0 { path.move(to: point) }
+            else { path.addLine(to: point) }
+        }
+        return path
+    }
+
+    /// 版本一 镜影流光：水晶镜像柱阵——上柱实、下柱倒影
+    /// 渐隐，柱尖星光，中央激光线，进度头是棱镜光刃，
+    /// 光尘漂移、玻璃扫光。蓝→紫→粉宝石渐变。
+    private func mirroredGradient(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        let count = values.count
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.05, green: 0.05, blue: 0.14),
+                bottom: Color(red: 0.02, green: 0.02, blue: 0.07),
+                glow: Color(red: 0.45, green: 0.30, blue: 0.95),
+                energy: energy)
+            ambientParticles(ctx, count: 26, clock: clock,
+                             color: Color(red: 0.75, green: 0.70,
+                                          blue: 1.0),
+                             alpha: 0.5, rise: 1.2)
+            let slot = width / CGFloat(max(count, 1))
+            let barW = min(3.4, slot * 0.60)
+            for index in 0..<count {
+                let u = slotFraction(index, count)
+                let half = min(10.6, max(2.2, CGFloat(values[index])
+                                         * (isDragging ? 10 : 8.8)))
+                let x = slotCenter(index, count) - barW / 2
+                let isPlayed = played(index, count)
+                let base = gradientColor(Self.bluePurplePink, u)
+                if isPlayed {
+                    var bloom = ctx
+                    bloom.addFilter(.blur(radius: 2.2 + energy * 1.6))
+                    bloom.fill(Path(roundedRect: CGRect(
+                                  x: x, y: 11 - half,
+                                  width: barW, height: half * 2),
+                                    cornerRadius: barW / 2),
+                               with: .color(base.opacity(
+                                   0.35 + energy * 0.25)))
+                }
+                // Upper crystal bar with a lit top edge.
+                ctx.fill(Path(roundedRect: CGRect(
+                            x: x, y: 11 - half,
+                            width: barW, height: half),
+                              cornerRadius: barW / 2),
+                         with: .linearGradient(
+                            Gradient(colors: [
+                                .white.opacity(isPlayed ? 0.95 : 0.25),
+                                base.opacity(isPlayed ? 1 : 0.30)]),
+                            startPoint: CGPoint(x: x, y: 11 - half),
+                            endPoint: CGPoint(x: x, y: 11)))
+                // Reflection below, fading into the mirror floor.
+                ctx.fill(Path(roundedRect: CGRect(
+                            x: x, y: 13,
+                            width: barW, height: half),
+                              cornerRadius: barW / 2),
+                         with: .linearGradient(
+                            Gradient(colors: [
+                                base.opacity(isPlayed ? 0.55 : 0.16),
+                                base.opacity(0.02)]),
+                            startPoint: CGPoint(x: x, y: 13),
+                            endPoint: CGPoint(x: x, y: 13 + half)))
+                if isPlayed && half > 8.6 && index % 5 == 2 {
+                    sparkle(ctx,
+                            center: CGPoint(
+                                x: slotCenter(index, count),
+                                y: 11 - half),
+                            arm: 2.6 + CGFloat(energy) * 1.6,
+                            color: .white, alpha: 0.75)
+                }
+            }
+            // Centre laser line the mirror hangs on.
+            ctx.fill(Path(CGRect(x: 0, y: 11.55, width: width,
+                                 height: 0.9)),
+                     with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.30, green: 0.55, blue: 1)
+                                .opacity(0.15),
+                            .white.opacity(0.75),
+                            Color(red: 1, green: 0.40, blue: 0.65)
+                                .opacity(0.15)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: width, y: 0)))
+            // Prism blade head with halo and flare.
+            glowBlob(ctx, center: CGPoint(x: headX, y: 12),
+                     radius: 13 + CGFloat(energy) * 5,
+                     color: gradientColor(Self.bluePurplePink,
+                                          progress),
+                     alpha: 0.42 + energy * 0.25)
+            var blade = Path()
+            blade.move(to: CGPoint(x: headX, y: 0.8))
+            blade.addLine(to: CGPoint(x: headX + 2.6, y: 12))
+            blade.addLine(to: CGPoint(x: headX, y: 23.2))
+            blade.addLine(to: CGPoint(x: headX - 2.6, y: 12))
+            blade.closeSubpath()
+            ctx.fill(blade, with: .linearGradient(
+                Gradient(colors: [.white,
+                                  gradientColor(
+                                    Self.bluePurplePink, progress)]),
+                startPoint: CGPoint(x: headX, y: 0),
+                endPoint: CGPoint(x: headX, y: 24)))
+            sparkle(ctx, center: CGPoint(x: headX, y: 12),
+                    arm: 6 + CGFloat(energy) * 3,
+                    color: .white, alpha: 0.9)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
     }
 
-    /// 版本二 点阵波形：5 行点阵按律动点亮 + 空心圈头。
-    /// 形态是「规则网格点阵」，列距按全宽均分。
+    /// 版本二 繁星点阵：深空 LED 星阵——未亮的点是暗星，
+    /// 点亮的点带辉光晕开，峰值点迸出四芒星，扫描光波
+    /// 随节拍横扫，进度头是轨道光环。
     private func dotMatrix(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
         let count = values.count
         return ZStack(alignment: .topLeading) {
-            ForEach(0..<count, id: \.self) { index in
-                let lit = Int((min(values[index], 1.2) / 1.2 * 5)
-                    .rounded())
-                VStack(spacing: 1.8) {
-                    ForEach(0..<5, id: \.self) { row in
-                        let on = (4 - row) < lit
-                        Circle()
-                            .fill(on
-                                  ? gradientColor(
-                                        Self.cyanPurple,
-                                        slotFraction(index, count))
-                                      .opacity(played(index, count)
-                                               ? 1 : 0.30)
-                                  : tint.opacity(0.10))
-                            .frame(width: 3.2, height: 3.2)
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.03, green: 0.05, blue: 0.12),
+                bottom: Color(red: 0.01, green: 0.02, blue: 0.06),
+                glow: Color(red: 0.25, green: 0.65, blue: 0.95),
+                energy: energy)
+            ambientParticles(ctx, count: 20, clock: clock,
+                             color: .white, alpha: 0.35, rise: 0.8)
+            // Scanning light wave travelling with the beat.
+            if !reduceMotion {
+                let waveU = (clock * 0.09)
+                    .truncatingRemainder(dividingBy: 1.3) - 0.15
+                glowBlob(ctx,
+                         center: CGPoint(x: width * waveU, y: 12),
+                         radius: 26,
+                         color: Color(red: 0.35, green: 0.75,
+                                      blue: 1),
+                         alpha: 0.10 + energy * 0.08)
+            }
+            let rows = 5
+            for index in 0..<count {
+                let u = slotFraction(index, count)
+                let lit = Int((min(values[index], 1.2) / 1.2
+                               * Double(rows)).rounded())
+                let isPlayed = played(index, count)
+                for row in 0..<rows {
+                    let on = (rows - 1 - row) < lit
+                    let cx = slotCenter(index, count)
+                    let cy = 2.4 + CGFloat(row) * 4.8
+                    if on {
+                        let color = gradientColor(Self.cyanPurple, u)
+                        if isPlayed {
+                            glowBlob(ctx,
+                                     center: CGPoint(x: cx, y: cy),
+                                     radius: 4.6 + CGFloat(energy) * 1.8,
+                                     color: color,
+                                     alpha: 0.38 + energy * 0.22)
+                        }
+                        let r: CGFloat = row == rows - lit
+                            ? 2.15 : 1.8
+                        ctx.fill(Path(ellipseIn: CGRect(
+                                    x: cx - r, y: cy - r,
+                                    width: r * 2, height: r * 2)),
+                                 with: .radialGradient(
+                                    Gradient(colors: [
+                                        .white,
+                                        color.opacity(
+                                            isPlayed ? 1 : 0.38)]),
+                                    center: CGPoint(x: cx - 0.6,
+                                                    y: cy - 0.6),
+                                    startRadius: 0, endRadius: r * 1.5))
+                        if isPlayed && row == rows - lit
+                            && lit >= 4 && index % 4 == 1 {
+                            sparkle(ctx,
+                                    center: CGPoint(x: cx, y: cy),
+                                    arm: 3.4 + CGFloat(energy) * 1.8,
+                                    color: color, alpha: 0.85)
+                        }
+                    } else {
+                        ctx.fill(Path(ellipseIn: CGRect(
+                                    x: cx - 1.1, y: cy - 1.1,
+                                    width: 2.2, height: 2.2)),
+                                 with: .color(.white.opacity(0.10)))
                     }
                 }
-                .offset(x: slotCenter(index, count) - 1.6, y: 0.4)
             }
-            chorusMarker(values: values)
-            Circle().stroke(.white, lineWidth: 1.6)
-                .frame(width: 11, height: 11)
-                .offset(x: headX - 5.5, y: 6.5)
+            // Orbit-ring head.
+            glowBlob(ctx, center: CGPoint(x: headX, y: 12),
+                     radius: 12 + CGFloat(energy) * 4,
+                     color: gradientColor(Self.cyanPurple, progress),
+                     alpha: 0.40 + energy * 0.22)
+            let ringR: CGFloat = isDragging ? 8.6 : 7.6
+            ctx.stroke(Path(ellipseIn: CGRect(
+                          x: headX - ringR, y: 12 - ringR,
+                          width: ringR * 2, height: ringR * 2)),
+                       with: .color(.white.opacity(0.95)),
+                       style: StrokeStyle(lineWidth: 1.5))
+            let orbitAngle = reduceMotion ? 0.6 : clock * 2.6
+            let satellite = CGPoint(
+                x: headX + CGFloat(cos(orbitAngle)) * ringR,
+                y: 12 + CGFloat(sin(orbitAngle)) * ringR)
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: satellite.x - 1.9, y: satellite.y - 1.9,
+                        width: 3.8, height: 3.8)),
+                     with: .color(.white))
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - 2.2, y: 9.8,
+                        width: 4.4, height: 4.4)),
+                     with: .color(.white))
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本三 流光织锦：三层丝绸带面叠出纵深，金线沿带面
+    /// 缝边，流光在缎面上游走，露珠星点缀，进度头是
+    /// 一颗带光晕的水滴珍珠。
+    private func flowingRibbon(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.03, green: 0.07, blue: 0.16),
+                bottom: Color(red: 0.01, green: 0.03, blue: 0.09),
+                glow: Color(red: 0.20, green: 0.60, blue: 0.95),
+                energy: energy)
+            func ribbonArea(amplitude: Double, lift: Double)
+                -> Path {
+                var area = levelCurve(values, amplitude: amplitude,
+                                      lift: lift, energy: energy)
+                area.addLine(to: CGPoint(x: width, y: 24))
+                area.addLine(to: CGPoint(x: 0, y: 24))
+                area.closeSubpath()
+                return area
+            }
+            // Three silk layers, back to front.
+            let layers: [(Double, Double, Double)] = [
+                (7.5, 3.5, 0.16), (8.5, 1.2, 0.26), (9.5, -1.2, 0.42),
+            ]
+            for layer in layers {
+                let area = ribbonArea(amplitude: layer.0,
+                                      lift: layer.1)
+                ctx.fill(area, with: .linearGradient(
+                    Gradient(colors: [
+                        gradientColor(Self.blueCyan, 0)
+                            .opacity(layer.2),
+                        gradientColor(Self.blueCyan, 0.55)
+                            .opacity(layer.2 * 0.75),
+                        gradientColor(Self.blueCyan, 1)
+                            .opacity(layer.2 * 0.45)]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: width, y: 24)))
+                // Played length: silk lights up rich and deep.
+                var playedCtx = ctx
+                playedCtx.clip(to: Path(CGRect(
+                    x: 0, y: 0, width: headX, height: 24)))
+                playedCtx.fill(area, with: .linearGradient(
+                    Gradient(colors: [
+                        gradientColor(Self.blueCyan, 0)
+                            .opacity(layer.2 + 0.38),
+                        Color(red: 0.35, green: 0.55, blue: 1)
+                            .opacity(layer.2 + 0.30),
+                        gradientColor(Self.blueCyan, 1)
+                            .opacity(layer.2 + 0.22)]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: width, y: 24)))
+            }
+            // Flowing light travelling along the silk surface.
+            if !reduceMotion && headX > 10 {
+                let flowU = (clock * 0.11)
+                    .truncatingRemainder(dividingBy: 1.25) - 0.12
+                let fx = width * flowU
+                if fx < headX {
+                    let fy = 12 - 1.2
+                        - (levelAt(values, flowU) - 0.42) * 9.5
+                            * (0.75 + energy * 0.45)
+                    glowBlob(ctx, center: CGPoint(x: fx, y: fy),
+                             radius: 17,
+                             color: Color(red: 0.55, green: 0.85,
+                                          blue: 1),
+                             alpha: 0.30 + energy * 0.18)
+                }
+            }
+            // Gold thread stitched along the front edge.
+            let edge = levelCurve(values, amplitude: 9.5,
+                                  lift: -1.2, energy: energy)
+            var edgeGlow = ctx
+            edgeGlow.addFilter(.blur(radius: 2 + energy * 1.6))
+            edgeGlow.stroke(edge,
+                            with: .color(Color(
+                                red: 0.55, green: 0.85, blue: 1)
+                                .opacity(0.55 + energy * 0.3)),
+                            style: StrokeStyle(lineWidth: 3,
+                                               lineCap: .round))
+            ctx.stroke(edge, with: .linearGradient(
+                Gradient(colors: [.white,
+                                  Color(red: 0.95, green: 0.82,
+                                        blue: 0.55),
+                                  Color(red: 0.45, green: 0.85,
+                                        blue: 1)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: width, y: 0)),
+                       style: StrokeStyle(lineWidth: 1.5,
+                                          lineCap: .round))
+            ambientParticles(ctx, count: 22, clock: clock,
+                             color: Color(red: 0.70, green: 0.90,
+                                          blue: 1),
+                             alpha: 0.55, rise: 1.4)
+            // Dewdrop pearl head riding the edge.
+            let headY = 12 - 1.2
+                - (levelAt(values, progress) - 0.42) * 9.5
+                    * (0.75 + energy * 0.45)
+            glowBlob(ctx, center: CGPoint(x: headX, y: headY),
+                     radius: 13 + CGFloat(energy) * 5,
+                     color: Color(red: 0.40, green: 0.80, blue: 1),
+                     alpha: 0.45 + energy * 0.25)
+            let pearlR: CGFloat = isDragging ? 5.2 : 4.4
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - pearlR, y: headY - pearlR,
+                        width: pearlR * 2, height: pearlR * 2)),
+                     with: .radialGradient(
+                        Gradient(colors: [
+                            .white,
+                            Color(red: 0.62, green: 0.88, blue: 1),
+                            Color(red: 0.20, green: 0.50, blue: 0.95)]),
+                        center: CGPoint(x: headX - 1.5,
+                                        y: headY - 1.6),
+                        startRadius: 0, endRadius: pearlR * 1.6))
+            sparkle(ctx, center: CGPoint(x: headX, y: headY),
+                    arm: 6.5 + CGFloat(energy) * 2.5,
+                    color: .white, alpha: 0.85)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本四 极光轻纱：极光帘幕——竖直光射线随音律明暗
+    /// 摇曳，三层纱带晕染，星野与雪尘，进度头是极光
+    /// 光球。已播段极光盛放，未播段只剩 faint 夜空。
+    private func auroraGlass(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.02, green: 0.06, blue: 0.12),
+                bottom: Color(red: 0.01, green: 0.03, blue: 0.08),
+                glow: Color(red: 0.25, green: 0.90, blue: 0.70),
+                energy: energy)
+            // Starfield behind the aurora.
+            for i in 0..<46 {
+                let sx = hash01(i * 19 + 2) * Double(width)
+                let sy = 2 + hash01(i * 29 + 4) * 20
+                let twinkle = reduceMotion ? 0.8
+                    : 0.55 + 0.45 * sin(clock * (1.2 + hash01(i) * 2)
+                                        + hash01(i * 7) * 6.28)
+                let r = 0.35 + hash01(i * 37) * 0.6
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: sx - r, y: sy - r,
+                            width: r * 2, height: r * 2)),
+                         with: .color(.white.opacity(
+                            0.55 * twinkle)))
+            }
+            // Aurora curtains: vertical rays whose brightness
+            // rides the song level and shimmers along x.
+            let rays = 64
+            for i in 0..<rays {
+                let u = (Double(i) + 0.5) / Double(rays)
+                let x = width * u
+                let level = levelAt(values, u)
+                let shimmer = reduceMotion ? 0.8
+                    : 0.65 + 0.35 * sin(clock * 1.7
+                                        + u * 14
+                                        + sin(clock * 0.6) * 2)
+                let height = min(22, 7 + level * 13
+                                 * (0.7 + energy * 0.5))
+                let topY = 12 - height / 2
+                    + sin(u * 9 + clock * 0.8) * 1.6
+                let isPlayed = u <= progress
+                let color = gradientColor(Self.aurora, u)
+                var ray = ctx
+                ray.addFilter(.blur(radius: 1.6))
+                ray.fill(Path(roundedRect: CGRect(
+                            x: x - 1.7, y: topY,
+                            width: 3.4, height: height),
+                              cornerRadius: 1.7),
+                         with: .linearGradient(
+                            Gradient(colors: [
+                                color.opacity(0),
+                                color.opacity(
+                                    (isPlayed ? 0.50 : 0.13)
+                                        * shimmer),
+                                color.opacity(0)]),
+                            startPoint: CGPoint(x: x, y: topY),
+                            endPoint: CGPoint(
+                                x: x, y: topY + height)))
+            }
+            // Three gauze ribbons over the rays.
+            for layer in 0..<3 {
+                let lift = Double(layer - 1) * 3.4
+                let curve = levelCurve(
+                    values, amplitude: 6.5 - Double(layer),
+                    lift: lift, energy: energy)
+                var gauze = ctx
+                gauze.addFilter(.blur(radius: layer == 1 ? 1.4 : 3.2))
+                gauze.stroke(curve, with: .linearGradient(
+                    Gradient(colors: [
+                        gradientColor(Self.aurora, 0),
+                        gradientColor(Self.aurora, 0.5),
+                        gradientColor(Self.aurora, 1)]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: width, y: 0)),
+                             style: StrokeStyle(
+                                lineWidth: layer == 1 ? 2.6 : 4.6,
+                                lineCap: .round))
+            }
+            ambientParticles(ctx, count: 24, clock: clock,
+                             color: .white, alpha: 0.5, rise: 1.6)
+            // Aurora orb head.
+            let headY = 12
+                - (levelAt(values, progress) - 0.42) * 5.5
+                    * (0.75 + energy * 0.45)
+            glowBlob(ctx, center: CGPoint(x: headX, y: headY),
+                     radius: 15 + CGFloat(energy) * 6,
+                     color: gradientColor(Self.aurora, progress),
+                     alpha: 0.50 + energy * 0.28)
+            let orbR: CGFloat = isDragging ? 5.4 : 4.6
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - orbR, y: headY - orbR,
+                        width: orbR * 2, height: orbR * 2)),
+                     with: .radialGradient(
+                        Gradient(colors: [
+                            .white,
+                            gradientColor(Self.aurora, progress),
+                            gradientColor(Self.aurora,
+                                          min(progress + 0.25, 1))]),
+                        center: CGPoint(x: headX - 1.4,
+                                        y: headY - 1.5),
+                        startRadius: 0, endRadius: orbR * 1.7))
+            sparkle(ctx, center: CGPoint(x: headX, y: headY),
+                    arm: 7 + CGFloat(energy) * 3,
+                    color: .white, alpha: 0.9)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本五 鎏金一线：黑漆底上熔金流动——金刻度如
+    /// 金箔参差，一线熔金贯穿全宽、流光在金线上奔涌，
+    /// 金色余烬升腾，进度头是熔金珠。
+    private func gildedLine(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        let count = values.count
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.09, green: 0.07, blue: 0.04),
+                bottom: Color(red: 0.04, green: 0.03, blue: 0.02),
+                glow: Color(red: 0.95, green: 0.72, blue: 0.35),
+                energy: energy)
+            // Gold-leaf ticks, taller where the song is loud.
+            for index in 0..<count {
+                let u = slotFraction(index, count)
+                let h = min(22.5, max(3, CGFloat(values[index])
+                                      * (isDragging ? 20 : 17.5)))
+                let x = slotCenter(index, count)
+                let isPlayed = played(index, count)
+                let gold = gradientColor(Self.champagne, u)
+                if isPlayed && h > 15 {
+                    glowBlob(ctx, center: CGPoint(x: x, y: 12),
+                             radius: 5 + CGFloat(energy) * 2,
+                             color: gold,
+                             alpha: 0.20 + energy * 0.16)
+                }
+                ctx.fill(Path(roundedRect: CGRect(
+                            x: x - 0.85, y: 12 - h / 2,
+                            width: 1.7, height: h),
+                              cornerRadius: 0.85),
+                         with: .linearGradient(
+                            Gradient(colors: [
+                                gold.opacity(isPlayed ? 0.25 : 0.10),
+                                (isPlayed ? Color.white : gold)
+                                    .opacity(isPlayed ? 0.95 : 0.28),
+                                gold.opacity(isPlayed ? 0.25 : 0.10)]),
+                            startPoint: CGPoint(x: x, y: 12 - h / 2),
+                            endPoint: CGPoint(x: x, y: 12 + h / 2)))
+            }
+            // Molten gold thread: unplayed faint, played bright
+            // with a flowing highlight racing along it.
+            ctx.fill(Path(CGRect(x: 0, y: 11.4, width: width,
+                                 height: 1.2)),
+                     with: .color(gradientColor(Self.champagne, 0.5)
+                         .opacity(0.22)))
+            if headX > 1 {
+                var moltenGlow = ctx
+                moltenGlow.addFilter(.blur(radius: 2.4 + energy * 1.8))
+                moltenGlow.fill(Path(CGRect(
+                                   x: 0, y: 10.9, width: headX,
+                                   height: 2.2)),
+                                with: .color(Color(
+                                    red: 1, green: 0.76, blue: 0.36)
+                                    .opacity(0.55 + energy * 0.3)))
+                ctx.fill(Path(roundedRect: CGRect(
+                            x: 0, y: 11.15, width: headX,
+                            height: 1.7), cornerRadius: 0.85),
+                         with: .linearGradient(
+                            Gradient(colors: [
+                                Color(red: 0.85, green: 0.60,
+                                      blue: 0.28),
+                                Color(red: 1, green: 0.88,
+                                      blue: 0.58),
+                                Color(red: 0.92, green: 0.68,
+                                      blue: 0.34)]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: width, y: 0)))
+                if !reduceMotion {
+                    let flowU = (clock * 0.16)
+                        .truncatingRemainder(dividingBy: 1.2) - 0.1
+                    let fx = width * flowU
+                    if fx < headX {
+                        glowBlob(ctx, center: CGPoint(x: fx, y: 12),
+                                 radius: 11,
+                                 color: Color(red: 1, green: 0.90,
+                                              blue: 0.62),
+                                 alpha: 0.55 + energy * 0.25)
+                    }
+                }
+            }
+            // Rising gold embers.
+            ambientParticles(ctx, count: 26, clock: clock,
+                             color: Color(red: 1, green: 0.82,
+                                          blue: 0.48),
+                             alpha: 0.65, rise: 2.2)
+            // Molten bead head with sparkle crown.
+            glowBlob(ctx, center: CGPoint(x: headX, y: 12),
+                     radius: 13 + CGFloat(energy) * 5,
+                     color: Color(red: 1, green: 0.76, blue: 0.36),
+                     alpha: 0.48 + energy * 0.26)
+            let beadR: CGFloat = isDragging ? 5.6 : 4.8
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - beadR, y: 12 - beadR,
+                        width: beadR * 2, height: beadR * 2)),
+                     with: .radialGradient(
+                        Gradient(colors: [
+                            .white,
+                            Color(red: 1, green: 0.87, blue: 0.56),
+                            Color(red: 0.88, green: 0.62,
+                                  blue: 0.28)]),
+                        center: CGPoint(x: headX - 1.6, y: 10.4),
+                        startRadius: 0, endRadius: beadR * 1.7))
+            sparkle(ctx, center: CGPoint(x: headX, y: 12),
+                    arm: 7 + CGFloat(energy) * 3,
+                    color: Color(red: 1, green: 0.90, blue: 0.62),
+                    alpha: 0.9)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本六 漫天星尘：银河横贯——星云晕染、银河带、
+    /// 三组星座连线、流星划过，星点按音律闪烁，进度头
+    /// 是最亮的一颗星。
+    private func stardust(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        let count = values.count
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.04, green: 0.04, blue: 0.13),
+                bottom: Color(red: 0.02, green: 0.02, blue: 0.08),
+                glow: Color(red: 0.55, green: 0.50, blue: 0.95),
+                energy: energy)
+            // Nebula veils in violet and teal.
+            for veil in 0..<3 {
+                let drift = reduceMotion ? 0
+                    : sin(clock * 0.06 + Double(veil) * 2.2) * 16
+                let cx = Double(width) * (0.22 + Double(veil) * 0.28)
+                    + drift
+                let cy = veil % 2 == 0 ? 7.0 : 17.0
+                var nebula = ctx
+                nebula.addFilter(.blur(radius: 7))
+                nebula.fill(Path(ellipseIn: CGRect(
+                               x: cx - 58, y: cy - 8,
+                               width: 116, height: 16)),
+                            with: .color(
+                                (veil == 1
+                                    ? Color(red: 0.18, green: 0.48,
+                                            blue: 0.58)
+                                    : Color(red: 0.42, green: 0.32,
+                                            blue: 0.78))
+                                .opacity(0.15 + energy * 0.05)))
+            }
+            // Milky-way band of dense faint stars, diagonal.
+            for i in 0..<110 {
+                let u = hash01(i * 43 + 7)
+                let bandY = 17 - u * 10
+                    + (hash01(i * 53 + 9) - 0.5) * 7
+                let sx = u * Double(width)
+                let twinkle = reduceMotion ? 0.8
+                    : 0.6 + 0.4 * sin(clock * (1 + hash01(i) * 2.4)
+                                      + hash01(i * 11) * 6.28)
+                let r = 0.3 + hash01(i * 61) * 0.55
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: sx - r, y: bandY - r,
+                            width: r * 2, height: r * 2)),
+                         with: .color(.white.opacity(
+                            0.42 * twinkle
+                                * (u <= progress ? 1 : 0.45))))
+            }
+            // Constellations with hairline links.
+            let constellations: [[(Double, Double)]] = [
+                [(0.10, 6), (0.17, 10), (0.24, 6.5), (0.31, 11)],
+                [(0.55, 5.5), (0.62, 9.5), (0.70, 6), (0.77, 10.5)],
+                [(0.84, 7), (0.90, 11), (0.96, 7.5)],
+            ]
+            for group in constellations {
+                var links = Path()
+                for (index, node) in group.enumerated() {
+                    let point = CGPoint(
+                        x: Double(width) * node.0, y: node.1)
+                    if index == 0 { links.move(to: point) }
+                    else { links.addLine(to: point) }
+                }
+                ctx.stroke(links,
+                           with: .color(.white.opacity(0.20)),
+                           style: StrokeStyle(lineWidth: 0.65))
+                for node in group {
+                    let point = CGPoint(
+                        x: Double(width) * node.0, y: node.1)
+                    let lit = node.0 <= progress
+                    if lit {
+                        glowBlob(ctx, center: point, radius: 5,
+                                 color: .white,
+                                 alpha: 0.30 + energy * 0.18)
+                    }
+                    ctx.fill(Path(ellipseIn: CGRect(
+                                x: point.x - 1.15,
+                                y: point.y - 1.15,
+                                width: 2.3, height: 2.3)),
+                             with: .color(.white.opacity(
+                                lit ? 0.95 : 0.45)))
+                }
+            }
+            // Song stars scattered by level, flaring near head.
+            for index in 0..<count {
+                let u = slotFraction(index, count)
+                let spread = CGFloat(min(values[index], 1.25)) * 7.6
+                let phase = sin(Double(index) * 2.399963)
+                let y = 12 + CGFloat(phase) * spread
+                let x = slotCenter(index, count)
+                let twinkle = reduceMotion ? 0.85
+                    : 0.55 + 0.45 * sin(clock * 4.2
+                                        + Double(index) * 1.7)
+                let nearHead = abs(u - progress) < 0.055
+                let isPlayed = played(index, count)
+                if nearHead {
+                    sparkle(ctx, center: CGPoint(x: x, y: y),
+                            arm: 3.6 + CGFloat(energy) * 2,
+                            color: .white, alpha: 0.9)
+                }
+                let r: CGFloat = nearHead ? 1.9 : 1.25
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: x - r, y: y - r,
+                            width: r * 2, height: r * 2)),
+                         with: .color(.white.opacity(
+                            (isPlayed ? 0.45 + 0.55 * twinkle
+                                      : 0.20))))
+            }
+            // Shooting star every few seconds.
+            if !reduceMotion {
+                let cycle = clock.truncatingRemainder(dividingBy: 7)
+                if cycle < 0.7 {
+                    let round = Int(clock / 7)
+                    let startX = Double(width)
+                        * (0.45 + hash01(round * 13) * 0.48)
+                    let startY = 3.0 + hash01(round * 17) * 4
+                    let t = cycle / 0.7
+                    let head = CGPoint(x: startX - t * 58,
+                                       y: startY + t * 11)
+                    let tail = CGPoint(x: head.x + 30,
+                                       y: head.y - 6)
+                    var streak = Path()
+                    streak.move(to: tail)
+                    streak.addLine(to: head)
+                    ctx.stroke(streak,
+                               with: .linearGradient(
+                                Gradient(colors: [
+                                    .clear,
+                                    .white.opacity(0.85 * (1 - t))]),
+                                startPoint: tail, endPoint: head),
+                               style: StrokeStyle(lineWidth: 1.3,
+                                                  lineCap: .round))
+                    glowBlob(ctx, center: head, radius: 5,
+                             color: .white, alpha: 0.5 * (1 - t))
+                }
+            }
+            // Brightest star head.
+            glowBlob(ctx, center: CGPoint(x: headX, y: 12),
+                     radius: 14 + CGFloat(energy) * 6,
+                     color: Color(red: 0.80, green: 0.82, blue: 1),
+                     alpha: 0.48 + energy * 0.26)
+            sparkle(ctx, center: CGPoint(x: headX, y: 12),
+                    arm: 8.5 + CGFloat(energy) * 3.5,
+                    color: .white, alpha: 0.95)
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - 2.6, y: 9.4,
+                        width: 5.2, height: 5.2)),
+                     with: .color(.white))
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本七 霓虹双轨：赛博霓虹管——双轨强辉光、管内
+    /// 白芯、能量脉冲沿轨奔跑、火花四溅，进度头是
+    /// 等离子光球。粉→紫→青。
+    private func neonTrack(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.07, green: 0.03, blue: 0.13),
+                bottom: Color(red: 0.03, green: 0.01, blue: 0.07),
+                glow: Color(red: 0.85, green: 0.35, blue: 0.85),
+                energy: energy)
+            let neonGradient = Gradient(colors: [
+                gradientColor(Self.neon, 0),
+                gradientColor(Self.neon, 0.5),
+                gradientColor(Self.neon, 1)])
+            for dy in [-3.8, 3.8] {
+                let rail = levelCurve(values, amplitude: 6.0,
+                                      lift: dy, energy: energy)
+                // Dark unlit tube.
+                ctx.stroke(rail,
+                           with: .color(.white.opacity(0.13)),
+                           style: StrokeStyle(lineWidth: 2.6,
+                                              lineCap: .round))
+                // Played neon: outer bloom, tube, white core.
+                var playedCtx = ctx
+                playedCtx.clip(to: Path(CGRect(
+                    x: 0, y: 0, width: headX, height: 24)))
+                var bloom = playedCtx
+                bloom.addFilter(.blur(radius: 4.5 + energy * 3))
+                bloom.stroke(rail, with: .linearGradient(
+                    neonGradient, startPoint: .zero,
+                    endPoint: CGPoint(x: width, y: 0)),
+                             style: StrokeStyle(
+                                lineWidth: 4.2, lineCap: .round))
+                playedCtx.stroke(rail, with: .linearGradient(
+                    neonGradient, startPoint: .zero,
+                    endPoint: CGPoint(x: width, y: 0)),
+                                 style: StrokeStyle(
+                                    lineWidth: 2.5,
+                                    lineCap: .round))
+                playedCtx.stroke(rail,
+                                 with: .color(.white.opacity(0.92)),
+                                 style: StrokeStyle(
+                                    lineWidth: 0.85,
+                                    lineCap: .round))
+                // Energy pulses racing along the lit rails.
+                if !reduceMotion && headX > 12 {
+                    for pulse in 0..<3 {
+                        var u = (clock * 0.22
+                                 + Double(pulse) * 0.37)
+                            .truncatingRemainder(dividingBy: 1.15)
+                            - 0.07
+                        u = min(u, progress)
+                        if u > 0 {
+                            let py = 12 + dy
+                                - (levelAt(values, u) - 0.42) * 6.0
+                                    * (0.75 + energy * 0.45)
+                            glowBlob(
+                                ctx,
+                                center: CGPoint(x: width * u, y: py),
+                                radius: 8,
+                                color: gradientColor(Self.neon, u),
+                                alpha: 0.55 + energy * 0.25)
+                        }
+                    }
+                }
+            }
+            // Sparks crackling off the rails near the head.
+            if !reduceMotion {
+                for i in 0..<10 {
+                    let u = progress
+                        - hash01(i * 29 + Int(clock * 3) * 7) * 0.16
+                    guard u > 0 else { continue }
+                    let sx = width * u
+                    let sy = 12 + (hash01(i * 31) - 0.5) * 17
+                    sparkle(ctx, center: CGPoint(x: sx, y: sy),
+                            arm: 1.8 + CGFloat(energy) * 1.6,
+                            color: gradientColor(Self.neon, u),
+                            alpha: 0.65)
+                }
+            }
+            ambientParticles(ctx, count: 18, clock: clock,
+                             color: Color(red: 0.90, green: 0.65,
+                                          blue: 1),
+                             alpha: 0.45, rise: 1.0)
+            // Plasma orb head.
+            let headY = 12
+                - (levelAt(values, progress) - 0.42) * 6.0
+                    * (0.75 + energy * 0.45)
+            glowBlob(ctx, center: CGPoint(x: headX, y: headY),
+                     radius: 15 + CGFloat(energy) * 6,
+                     color: gradientColor(Self.neon, progress),
+                     alpha: 0.55 + energy * 0.28)
+            let orbR: CGFloat = isDragging ? 5.6 : 4.8
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - orbR, y: headY - orbR,
+                        width: orbR * 2, height: orbR * 2)),
+                     with: .radialGradient(
+                        Gradient(colors: [
+                            .white,
+                            gradientColor(Self.neon, progress),
+                            gradientColor(Self.neon,
+                                          min(progress + 0.3, 1))]),
+                        center: CGPoint(x: headX - 1.5,
+                                        y: headY - 1.6),
+                        startRadius: 0, endRadius: orbR * 1.7))
+            sparkle(ctx, center: CGPoint(x: headX, y: headY),
+                    arm: 7.5 + CGFloat(energy) * 3,
+                    color: .white, alpha: 0.92)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本八 墨金千山：三层水墨山峦纵深，雾带在山间
+    /// 流动，金线描近山脊、已播段金色晕染，金尘飘落，
+    /// 进度头是山脊上的金印光点。
+    private func inkGold(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.06, green: 0.07, blue: 0.09),
+                bottom: Color(red: 0.03, green: 0.03, blue: 0.04),
+                glow: Color(red: 0.92, green: 0.72, blue: 0.40),
+                energy: energy)
+            func silhouette(amplitude: Double, lift: Double,
+                            scale: Double) -> Path {
+                let scaled = values.map { $0 * scale }
+                var area = levelCurve(scaled, amplitude: amplitude,
+                                      lift: lift, energy: energy)
+                area.addLine(to: CGPoint(x: width, y: 24))
+                area.addLine(to: CGPoint(x: 0, y: 24))
+                area.closeSubpath()
+                return area
+            }
+            // Far range, pale ink.
+            ctx.fill(silhouette(amplitude: 6, lift: -3.5,
+                                scale: 0.55),
+                     with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.45, green: 0.50,
+                                  blue: 0.58).opacity(0.34),
+                            Color(red: 0.30, green: 0.34,
+                                  blue: 0.42).opacity(0.20)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: 24)))
+            // Drifting mist between ranges.
+            for band in 0..<2 {
+                let drift = reduceMotion ? 0
+                    : sin(clock * 0.14 + Double(band) * 2.4) * 22
+                var mist = ctx
+                mist.addFilter(.blur(radius: 3.4))
+                mist.fill(Path(ellipseIn: CGRect(
+                             x: Double(width) * 0.5 - 90 + drift,
+                             y: band == 0 ? 8.5 : 13.5,
+                             width: 180, height: 5.5)),
+                          with: .color(.white.opacity(
+                              band == 0 ? 0.13 : 0.17)))
+            }
+            // Middle range.
+            ctx.fill(silhouette(amplitude: 8, lift: -1,
+                                scale: 0.8),
+                     with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 0.26, green: 0.29,
+                                  blue: 0.36).opacity(0.72),
+                            Color(red: 0.14, green: 0.16,
+                                  blue: 0.22).opacity(0.85)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: 24)))
+            // Near range, deep ink with gold wash on played part.
+            let near = silhouette(amplitude: 9.5, lift: 1.2,
+                                  scale: 1)
+            ctx.fill(near, with: .linearGradient(
+                Gradient(colors: [
+                    Color(red: 0.16, green: 0.17, blue: 0.21),
+                    Color(red: 0.05, green: 0.05, blue: 0.07)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: 24)))
+            var playedCtx = ctx
+            playedCtx.clip(to: Path(CGRect(
+                x: 0, y: 0, width: headX, height: 24)))
+            playedCtx.fill(near, with: .linearGradient(
+                Gradient(colors: [
+                    Color(red: 0.98, green: 0.78, blue: 0.42)
+                        .opacity(0.42 + energy * 0.14),
+                    Color(red: 0.85, green: 0.60, blue: 0.28)
+                        .opacity(0.10)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: 24)))
+            // Gold ridge line with bloom.
+            let ridge = levelCurve(values, amplitude: 9.5,
+                                   lift: 1.2, energy: energy)
+            ctx.stroke(ridge,
+                       with: .color(.white.opacity(0.22)),
+                       style: StrokeStyle(lineWidth: 1,
+                                          lineCap: .round))
+            var ridgeGlow = playedCtx
+            ridgeGlow.addFilter(.blur(radius: 2.2 + energy * 1.6))
+            ridgeGlow.stroke(ridge,
+                             with: .color(Color(
+                                red: 1, green: 0.80, blue: 0.42)
+                                .opacity(0.65 + energy * 0.25)),
+                             style: StrokeStyle(lineWidth: 2.8,
+                                                lineCap: .round))
+            playedCtx.stroke(ridge, with: .linearGradient(
+                Gradient(colors: [
+                    .white,
+                    Color(red: 1, green: 0.85, blue: 0.52),
+                    Color(red: 0.90, green: 0.66, blue: 0.32)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: width, y: 0)),
+                             style: StrokeStyle(lineWidth: 1.6,
+                                                lineCap: .round))
+            // Falling gold dust over the peaks.
+            ambientParticles(ctx, count: 26, clock: clock,
+                             color: Color(red: 1, green: 0.85,
+                                          blue: 0.52),
+                             alpha: 0.6, rise: 1.8)
+            // Gold seal light on the ridge.
+            let headY = 12 + 1.2
+                - (levelAt(values, progress) - 0.42) * 9.5
+                    * (0.75 + energy * 0.45)
+            glowBlob(ctx, center: CGPoint(x: headX, y: headY),
+                     radius: 13 + CGFloat(energy) * 5,
+                     color: Color(red: 1, green: 0.80, blue: 0.42),
+                     alpha: 0.50 + energy * 0.26)
+            let sealR: CGFloat = isDragging ? 5.4 : 4.6
+            ctx.fill(Path(ellipseIn: CGRect(
+                        x: headX - sealR, y: headY - sealR,
+                        width: sealR * 2, height: sealR * 2)),
+                     with: .radialGradient(
+                        Gradient(colors: [
+                            .white,
+                            Color(red: 1, green: 0.86, blue: 0.54),
+                            Color(red: 0.86, green: 0.62,
+                                  blue: 0.30)]),
+                        center: CGPoint(x: headX - 1.5,
+                                        y: headY - 1.6),
+                        startRadius: 0, endRadius: sealR * 1.7))
+            sparkle(ctx, center: CGPoint(x: headX, y: headY),
+                    arm: 7 + CGFloat(energy) * 3,
+                    color: Color(red: 1, green: 0.90, blue: 0.62),
+                    alpha: 0.9)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
+
+    /// 版本九 冰晶菱光：菱形晶体阵列多切面折射，棱边
+    /// 泛虹彩，霜花星点闪烁，焦散光在底部流动，进度头
+    /// 是最大的一颗冰晶。
+    private func icePrism(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        let count = values.count
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.04, green: 0.09, blue: 0.16),
+                bottom: Color(red: 0.02, green: 0.04, blue: 0.09),
+                glow: Color(red: 0.55, green: 0.85, blue: 1),
+                energy: energy)
+            // Caustic light flowing along the floor.
+            if headX > 6 {
+                var caustic = ctx
+                caustic.addFilter(.blur(radius: 3.6 + energy * 2))
+                caustic.fill(Path(ellipseIn: CGRect(
+                                x: -8, y: 17, width: headX + 16,
+                                height: 9)),
+                             with: .color(Color(
+                                red: 0.55, green: 0.85, blue: 1)
+                                .opacity(0.24 + energy * 0.16)))
+            }
+            let slot = width / CGFloat(max(count, 1))
+            let diamondW = min(10, slot * 0.94)
+            for index in 0..<count {
+                let u = slotFraction(index, count)
+                let h = min(23, max(6, CGFloat(values[index])
+                                    * (isDragging ? 20.5 : 18)))
+                let cx = slotCenter(index, count)
+                let isPlayed = played(index, count)
+                let base = gradientColor(Self.prism, u)
+                if isPlayed {
+                    glowBlob(ctx, center: CGPoint(x: cx, y: 12),
+                             radius: 7 + CGFloat(energy) * 2.4,
+                             color: base,
+                             alpha: 0.26 + energy * 0.18)
+                }
+                // Four facets: top-left lit, top-right mid,
+                // bottom-left deep, bottom-right darkest.
+                let top = CGPoint(x: cx, y: 12 - h / 2)
+                let right = CGPoint(x: cx + diamondW / 2, y: 12)
+                let bottom = CGPoint(x: cx, y: 12 + h / 2)
+                let left = CGPoint(x: cx - diamondW / 2, y: 12)
+                let centre = CGPoint(x: cx, y: 12)
+                func facet(_ a: CGPoint, _ b: CGPoint,
+                           _ color: Color) {
+                    var path = Path()
+                    path.move(to: a)
+                    path.addLine(to: b)
+                    path.addLine(to: centre)
+                    path.closeSubpath()
+                    ctx.fill(path, with: .color(color))
+                }
+                let alpha = isPlayed ? 1.0 : 0.30
+                facet(top, left,
+                      Color.white.opacity(0.85 * alpha))
+                facet(top, right, base.opacity(0.95 * alpha))
+                facet(left, bottom, base.opacity(0.55 * alpha))
+                facet(right, bottom,
+                      Color(red: 0.35, green: 0.55, blue: 0.95)
+                          .opacity(0.75 * alpha))
+                // Rainbow edge glint on played crystals.
+                if isPlayed {
+                    var edge = Path()
+                    edge.move(to: top)
+                    edge.addLine(to: right)
+                    ctx.stroke(edge,
+                               with: .color(Color(
+                                   hue: (u * 0.8
+                                         + clock * 0.05)
+                                       .truncatingRemainder(
+                                           dividingBy: 1),
+                                   saturation: 0.55,
+                                   brightness: 0.95)
+                                   .opacity(0.85)),
+                               style: StrokeStyle(lineWidth: 1))
+                    if h > 16 && index % 4 == 2 {
+                        sparkle(ctx, center: top,
+                                arm: 3 + CGFloat(energy) * 1.8,
+                                color: .white, alpha: 0.9)
+                    }
+                }
+            }
+            // Frost sparkles drifting down.
+            ambientParticles(ctx, count: 24, clock: clock,
+                             color: Color(red: 0.85, green: 0.95, blue: 1),
+                             alpha: 0.6, rise: 1.5)
+            // Largest crystal head.
+            glowBlob(ctx, center: CGPoint(x: headX, y: 12),
+                     radius: 14 + CGFloat(energy) * 5,
+                     color: gradientColor(Self.prism, progress),
+                     alpha: 0.50 + energy * 0.26)
+            let headH: CGFloat = isDragging ? 23 : 21
+            let headW: CGFloat = 11
+            var crystal = Path()
+            crystal.move(to: CGPoint(x: headX, y: 12 - headH / 2))
+            crystal.addLine(to: CGPoint(x: headX + headW / 2,
+                                        y: 12))
+            crystal.addLine(to: CGPoint(x: headX,
+                                        y: 12 + headH / 2))
+            crystal.addLine(to: CGPoint(x: headX - headW / 2,
+                                        y: 12))
+            crystal.closeSubpath()
+            ctx.fill(crystal, with: .linearGradient(
+                Gradient(colors: [
+                    .white,
+                    gradientColor(Self.prism, progress),
+                    Color(red: 0.45, green: 0.65, blue: 1)]),
+                startPoint: CGPoint(x: headX, y: 0),
+                endPoint: CGPoint(x: headX, y: 24)))
+            var facetLine = Path()
+            facetLine.move(to: CGPoint(x: headX, y: 12 - headH / 2))
+            facetLine.addLine(to: CGPoint(x: headX, y: 12 + headH / 2))
+            facetLine.move(to: CGPoint(x: headX - headW / 2, y: 12))
+            facetLine.addLine(to: CGPoint(x: headX + headW / 2, y: 12))
+            ctx.stroke(facetLine,
+                       with: .color(.white.opacity(0.75)),
+                       style: StrokeStyle(lineWidth: 0.8))
+            sparkle(ctx, center: CGPoint(x: headX, y: 12),
+                    arm: 8 + CGFloat(energy) * 3,
+                    color: .white, alpha: 0.92)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
     }
 
     /// Smooth top-edge path through `values` inside `rect`,
-    /// shared by the curve styles. Endpoints sit exactly on the
-    /// shared track bounds x = 0 and x = width.
+    /// shared by the chorus marker placement. Endpoints sit
+    /// exactly on the shared track bounds x = 0 and x = width.
     private func curvePath(values: [Double], in rect: CGRect,
                            amplitude: CGFloat,
                            yOffset: CGFloat = 0) -> Path {
@@ -2115,364 +3708,44 @@ struct DancingWaveformBars: View {
             .frame(width: width, height: 24, alignment: .leading)
     }
 
-    /// 版本三 流光丝带：实心丝绸带面（曲线 + 面积填充）+
-    /// 发光点。形态是「整幅带面」，不是线条。
-    private func flowingRibbon(values: [Double]) -> some View {
-        let rect = CGRect(x: 0, y: 0, width: width, height: 24)
-        let curve = curvePath(values: values, in: rect, amplitude: 8)
-        var area = curve
-        area.addLine(to: CGPoint(x: width, y: 24))
-        area.addLine(to: CGPoint(x: 0, y: 24))
-        area.closeSubpath()
-        return ZStack(alignment: .topLeading) {
-            area.fill(LinearGradient(
-                colors: [gradientColor(Self.blueCyan, 0).opacity(0.16),
-                         gradientColor(Self.blueCyan, 1).opacity(0.04)],
-                startPoint: .top, endPoint: .bottom))
-                .frame(width: width, height: 24)
-            area.fill(LinearGradient(
-                colors: [gradientColor(Self.blueCyan, 0).opacity(0.50),
-                         gradientColor(Self.blueCyan, 1).opacity(0.12)],
-                startPoint: .top, endPoint: .bottom))
-                .frame(width: width, height: 24)
-                .mask(playedMask)
-            curve.stroke(LinearGradient(
-                colors: [gradientColor(Self.blueCyan, 0),
-                         gradientColor(Self.blueCyan, 1)],
-                startPoint: .leading, endPoint: .trailing),
-                style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .frame(width: width, height: 24)
-            chorusMarker(values: values)
-            Circle().fill(.white).frame(width: 7, height: 7)
-                .shadow(color: Color(red: 0.25, green: 0.78, blue: 1),
-                        radius: 5)
-                .offset(x: headX - 3.5,
-                        y: curveY(values: values, amplitude: 8) - 3.5)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本四 极光玻璃：三层错相极光纱带柔光晕染 + 玻璃
-    /// 高光线。形态是「多层透光纱」，无实心填充。
-    private func auroraGlass(values: [Double]) -> some View {
-        let rect = CGRect(x: 0, y: 0, width: width, height: 24)
-        let auroraGradient = LinearGradient(
-            colors: [gradientColor(Self.aurora, 0),
-                     gradientColor(Self.aurora, 0.5),
-                     gradientColor(Self.aurora, 1)],
-            startPoint: .leading, endPoint: .trailing)
-        return ZStack(alignment: .topLeading) {
-            ForEach([-4.5, 0, 4.5], id: \.self) { dy in
-                curvePath(values: values, in: rect, amplitude: 6.5,
-                          yOffset: dy)
-                    .stroke(auroraGradient.opacity(dy == 0 ? 0.85 : 0.38),
-                            style: StrokeStyle(
-                                lineWidth: dy == 0 ? 3.2 : 5,
-                                lineCap: .round))
-                    .frame(width: width, height: 24)
-                    .blur(radius: dy == 0 ? 1.2 : 3.5)
-            }
-            curvePath(values: values, in: rect, amplitude: 6.5)
-                .stroke(.white.opacity(0.65),
-                        style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
-                .frame(width: width, height: 24)
-                .offset(y: -1.6)
-            chorusMarker(values: values)
-            ZStack {
-                Circle().fill(gradientColor(Self.aurora, progress)
-                    .opacity(0.45))
-                    .frame(width: 20, height: 20).blur(radius: 6)
-                Circle().fill(.white).frame(width: 7, height: 7)
-            }
-            .offset(x: headX - 10,
-                    y: curveY(values: values, amplitude: 6.5) - 10)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本五 鎏金细线：稀疏香槟金刻度 + 一根金线贯穿全宽
-    /// （已播亮、未播淡）+ 金珠头。形态是「刻度 + 线」。
-    private func gildedLine(values: [Double]) -> some View {
-        let count = values.count
-        return ZStack(alignment: .topLeading) {
-            Rectangle().fill(tint.opacity(0.16))
-                .frame(width: width, height: 1.2)
-                .offset(y: 11.4)
-            ForEach(0..<count, id: \.self) { index in
-                let h = min(22, max(3, CGFloat(values[index])
-                                    * (isDragging ? 19 : 16)))
-                Capsule()
-                    .fill(played(index, count)
-                          ? gradientColor(Self.champagne,
-                                          slotFraction(index, count))
-                          : tint.opacity(0.18))
-                    .frame(width: 1.7, height: h)
-                    .offset(x: slotCenter(index, count) - 0.85,
-                            y: 12 - h / 2)
-            }
-            Rectangle()
-                .fill(LinearGradient(
-                    colors: [gradientColor(Self.champagne, 0),
-                             gradientColor(Self.champagne, 1)],
-                    startPoint: .leading, endPoint: .trailing))
-                .frame(width: headX, height: 1.6)
-                .offset(y: 11.2)
-            chorusMarker(values: values)
-            Circle()
-                .fill(LinearGradient(
-                    colors: [.white, gradientColor(Self.champagne, 0.5)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 8, height: 8)
-                .shadow(color: gradientColor(Self.champagne, 0.5)
-                    .opacity(0.8), radius: 4)
-                .offset(x: headX - 4, y: 8)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本六 星尘：星点不规则散布 + 星座连线，播放处闪烁。
-    /// 形态是「散点星野」，不是规则点阵。
-    private func stardust(values: [Double]) -> some View {
-        let count = values.count
-        func starY(_ index: Int) -> CGFloat {
-            let spread = CGFloat(min(values[index], 1.25)) * 8.5
-            // Deterministic scatter: alternate above/below centre
-            // with a per-star phase so no two rows line up.
-            let phase = sin(Double(index) * 2.399963) // golden angle
-            return 12 + CGFloat(phase) * spread
-        }
-        return ZStack(alignment: .topLeading) {
-            // Faint constellation thread through the upper stars.
-            Path { path in
-                var started = false
-                for index in stride(from: 0, to: count, by: 4) {
-                    let point = CGPoint(x: slotCenter(index, count),
-                                        y: starY(index))
-                    if started { path.addLine(to: point) }
-                    else { path.move(to: point); started = true }
-                }
-            }
-            .stroke(.white.opacity(0.14),
-                    style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
-            .frame(width: width, height: 24)
-            ForEach(0..<count, id: \.self) { index in
-                let twinkle = 0.55 + 0.45 * sin(
-                    position * 5 + Double(index) * 1.7)
-                let nearHead = abs(slotFraction(index, count)
-                                   - progress) < 0.06
-                let size: CGFloat = nearHead ? 4.5 : 2.6
-                Circle()
-                    .fill(.white.opacity(
-                        played(index, count)
-                            ? 0.35 + 0.6 * twinkle : 0.16))
-                    .frame(width: size, height: size)
-                    .shadow(color: .white.opacity(nearHead ? 0.9 : 0),
-                            radius: 4)
-                    .offset(x: slotCenter(index, count) - size / 2,
-                            y: starY(index) - size / 2)
-            }
-            chorusMarker(values: values)
-            Circle().fill(.white).frame(width: 6, height: 6)
-                .shadow(color: .white, radius: 6)
-                .offset(x: headX - 3, y: 9)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本七 霓虹光轨：上下双轨霓虹管，已播强光、未播暗轨。
-    /// 形态是「双平行光轨」，不是单曲线。
-    private func neonTrack(values: [Double]) -> some View {
-        let rect = CGRect(x: 0, y: 0, width: width, height: 24)
-        let neonGradient = LinearGradient(
-            colors: [gradientColor(Self.neon, 0),
-                     gradientColor(Self.neon, 0.5),
-                     gradientColor(Self.neon, 1)],
-            startPoint: .leading, endPoint: .trailing)
-        return ZStack(alignment: .topLeading) {
-            ForEach([-3.6, 3.6], id: \.self) { dy in
-                let rail = curvePath(values: values, in: rect,
-                                     amplitude: 5.5, yOffset: dy)
-                rail.stroke(tint.opacity(0.16),
-                            style: StrokeStyle(lineWidth: 2.4,
-                                               lineCap: .round))
-                    .frame(width: width, height: 24)
-                rail.stroke(neonGradient,
-                            style: StrokeStyle(lineWidth: 3.2,
-                                               lineCap: .round))
-                    .frame(width: width, height: 24)
-                    .blur(radius: 4)
-                    .mask(playedMask)
-                rail.stroke(neonGradient,
-                            style: StrokeStyle(lineWidth: 1.9,
-                                               lineCap: .round))
-                    .frame(width: width, height: 24)
-                    .mask(playedMask)
-                rail.stroke(.white.opacity(0.85),
-                            style: StrokeStyle(lineWidth: 0.7,
-                                               lineCap: .round))
-                    .frame(width: width, height: 24)
-                    .mask(playedMask)
-            }
-            chorusMarker(values: values)
-            Circle().fill(.white).frame(width: 8, height: 8)
-                .shadow(color: gradientColor(Self.neon, progress),
-                        radius: 7)
-                .offset(x: headX - 4,
-                        y: curveY(values: values, amplitude: 5.5) - 4)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本八 墨金山水：远山 + 近山双层水墨剪影，已播段
-    /// 金色晕染 + 金线描山脊。形态是「层叠山峦剪影」。
-    private func inkGold(values: [Double]) -> some View {
-        let rect = CGRect(x: 0, y: 0, width: width, height: 24)
-        let ridge = curvePath(values: values, in: rect, amplitude: 8)
-        let farRidge = curvePath(
-            values: values.map { $0 * 0.55 + 0.18 },
-            in: rect, amplitude: 8, yOffset: -2.5)
-        func silhouette(_ curve: Path) -> Path {
-            var area = curve
-            area.addLine(to: CGPoint(x: width, y: 24))
-            area.addLine(to: CGPoint(x: 0, y: 24))
-            area.closeSubpath()
-            return area
-        }
-        let gold = gradientColor(Self.champagne, 0.5)
-        return ZStack(alignment: .topLeading) {
-            silhouette(farRidge).fill(tint.opacity(0.10))
-                .frame(width: width, height: 24)
-            silhouette(ridge).fill(tint.opacity(0.20))
-                .frame(width: width, height: 24)
-            silhouette(ridge).fill(gold.opacity(0.32))
-                .frame(width: width, height: 24)
-                .mask(playedMask)
-            // Mist band between the two ranges.
-            Rectangle().fill(.white.opacity(0.10))
-                .frame(width: width, height: 3)
-                .blur(radius: 2)
-                .offset(y: 13)
-            ridge.stroke(tint.opacity(0.45),
-                         style: StrokeStyle(lineWidth: 1.2,
-                                            lineCap: .round))
-                .frame(width: width, height: 24)
-            ridge.stroke(gold,
-                         style: StrokeStyle(lineWidth: 2,
-                                            lineCap: .round))
-                .frame(width: width, height: 24)
-                .mask(playedMask)
-            chorusMarker(values: values)
-            Circle().fill(gold).frame(width: 7, height: 7)
-                .shadow(color: gold.opacity(0.9), radius: 4)
-                .offset(x: headX - 3.5,
-                        y: curveY(values: values, amplitude: 8) - 3.5)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本九 冰晶棱镜：菱形切面阵列 + 冰蓝折射高光。
-    /// 形态是「菱形晶体阵」，菱心按全宽均分。
-    private func icePrism(values: [Double]) -> some View {
-        let count = values.count
-        let slot = width / CGFloat(max(count, 1))
-        let diamondW = min(9, slot * 0.92)
-        return ZStack(alignment: .topLeading) {
-            ForEach(0..<count, id: \.self) { index in
-                let h = min(24, max(6, CGFloat(values[index])
-                                    * (isDragging ? 21 : 18)))
-                let color = played(index, count)
-                    ? gradientColor(Self.prism,
-                                    slotFraction(index, count))
-                    : tint.opacity(0.20)
-                ZStack(alignment: .topLeading) {
-                    Path { path in
-                        path.move(to: CGPoint(x: diamondW / 2, y: 0))
-                        path.addLine(to: CGPoint(x: diamondW, y: h / 2))
-                        path.addLine(to: CGPoint(x: diamondW / 2, y: h))
-                        path.addLine(to: CGPoint(x: 0, y: h / 2))
-                        path.closeSubpath()
-                    }
-                    .fill(color)
-                    if played(index, count) {
-                        Path { path in
-                            path.move(to: CGPoint(x: diamondW / 2, y: 0))
-                            path.addLine(to: CGPoint(x: diamondW,
-                                                     y: h / 2))
-                            path.addLine(to: CGPoint(x: diamondW / 2,
-                                                     y: h / 2))
-                            path.closeSubpath()
-                        }
-                        .fill(.white.opacity(0.45))
-                    }
-                }
-                .frame(width: diamondW, height: h)
-                .offset(x: slotCenter(index, count) - diamondW / 2,
-                        y: 12 - h / 2)
-            }
-            chorusMarker(values: values)
-            Circle().fill(.white).frame(width: 7, height: 7)
-                .shadow(color: gradientColor(Self.prism, progress),
-                        radius: 6)
-                .offset(x: headX - 3.5, y: 8.5)
-        }
-        .frame(width: width, height: 24, alignment: .topLeading)
-    }
-
-    /// 版本十 彩虹琉璃：换思路——不再是带子，是一支玻璃管。
-    /// 已播段是管内虹彩液体，液面随音律晃荡（节拍越大浪
-    /// 越高），弯月面在进度头处发亮，管身有玻璃高光与管下
-    /// 焦散彩光；未播段是空管，只透出极淡的虹影。宝石色调
-    /// 压饱和，液体有纵向光影与内发光，暂停液面静止，
-    /// 减弱动态效果液面平直。
+    /// 版本十 虹彩琉璃：玻璃管里虹彩液体晃荡——双层液面、
+    /// 气泡升腾、管下焦散彩光、液面星光，弯月面珍珠
+    /// 进度头带虹彩光环。宝石色调压饱和保高级。
     private func rainbowMarquee(values: [Double]) -> some View {
-        let clock = reduceMotion ? 0 : position
+        let clock = reduceMotion ? 0 : motionPhase
         let energy = bounceEnergy(position: position)
-        func level(_ u: Double) -> Double {
-            guard values.count > 1 else { return 0.5 }
-            let x = u * Double(values.count - 1)
-            let i = min(Int(x), values.count - 2)
-            let f = x - Double(i)
-            func tap(_ j: Int) -> Double {
-                values[min(max(j, 0), values.count - 1)]
-            }
-            let smooth = (tap(i - 1) + tap(i) * 2 + tap(i + 1)) / 4
-            let next = (tap(i) + tap(i + 1) * 2 + tap(i + 2)) / 4
-            return min(smooth + (next - smooth) * f, 1.4)
-        }
         let headU = min(max(progress, 0), 1)
-        let headX = width * headU
-        // Glass tube geometry.
-        let tubeY: CGFloat = isDragging ? 3 : 4.5
-        let tubeH: CGFloat = isDragging ? 18 : 15
+        let tubeY: CGFloat = isDragging ? 1 : 2
+        let tubeH: CGFloat = isDragging ? 22 : 20
         let tube = Path(roundedRect: CGRect(x: 0, y: tubeY,
                                             width: width,
                                             height: tubeH),
                         cornerRadius: tubeH / 2)
-        // Liquid surface: sloshing wave, amplitude from the
-        // song level plus live beat energy — obvious rhythm.
-        func surfaceY(_ u: Double) -> CGFloat {
-            let lv = level(u)
+        func surfaceY(_ u: Double, phase: Double) -> CGFloat {
+            let lv = levelAt(values, u)
             let amp = reduceMotion ? 0
                 : 0.6 + lv * 1.8 + energy * 2.6
-            let wave = sin(u * .pi * 6 - clock * 7.5) * amp
-                + sin(u * .pi * 13 + clock * 11) * amp * 0.45
+            let wave = sin(u * .pi * 6 - clock * 7.5 + phase) * amp
+                + sin(u * .pi * 13 + clock * 11 + phase) * amp * 0.45
             return tubeY + tubeH * 0.30 + CGFloat(wave)
         }
-        func liquidPath() -> Path {
+        func liquidPath(phase: Double, lift: CGFloat) -> Path {
             var path = Path()
             let samples = 72
             path.move(to: CGPoint(x: 0, y: tubeY + tubeH))
-            path.addLine(to: CGPoint(x: 0, y: surfaceY(0)))
+            path.addLine(to: CGPoint(
+                x: 0, y: surfaceY(0, phase: phase) + lift))
             for i in 1...samples {
                 let u = headU * Double(i) / Double(samples)
-                path.addLine(to: CGPoint(x: width * u,
-                                         y: surfaceY(u)))
+                path.addLine(to: CGPoint(
+                    x: width * u,
+                    y: surfaceY(u, phase: phase) + lift))
             }
-            // Meniscus: surface climbs the glass at the head.
             path.addQuadCurve(
                 to: CGPoint(x: headX, y: tubeY + tubeH),
-                control: CGPoint(x: headX + 3,
-                                 y: surfaceY(headU) + 2))
+                control: CGPoint(
+                    x: headX + 3,
+                    y: surfaceY(headU, phase: phase) + lift + 2))
             path.closeSubpath()
             return path
         }
@@ -2480,20 +3753,24 @@ struct DancingWaveformBars: View {
             (0...8).map { i in
                 let raw = Double(i) / 8 * 0.85 + clock * 0.03
                 return Color(hue: raw - raw.rounded(.down),
-                             saturation: 0.52, brightness: 0.88)
+                             saturation: 0.52, brightness: 0.90)
                     .opacity(opacity)
             }
         }
         let headRaw = headU * 0.85 + clock * 0.03
         let headColor = Color(
             hue: headRaw - headRaw.rounded(.down),
-            saturation: 0.52, brightness: 0.92)
+            saturation: 0.52, brightness: 0.94)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
-            // Caustic rainbow light pooled under the tube,
-            // breathing with the beat.
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.06, green: 0.05, blue: 0.12),
+                bottom: Color(red: 0.03, green: 0.02, blue: 0.07),
+                glow: headColor, energy: energy, tube: true)
+            // Caustic rainbow light pooled under the tube.
             if headU > 0.02 {
-                var caustic = context
+                var caustic = ctx
                 caustic.addFilter(.blur(radius: 4 + energy * 3))
                 caustic.fill(
                     Path(roundedRect: CGRect(
@@ -2502,38 +3779,42 @@ struct DancingWaveformBars: View {
                          cornerRadius: 2.5),
                     with: .linearGradient(
                         Gradient(colors: spectrum(
-                            opacity: 0.20 + energy * 0.22)),
+                            opacity: 0.24 + energy * 0.24)),
                         startPoint: .zero,
                         endPoint: CGPoint(x: width, y: 0)))
             }
-            // Empty glass: faint body, ghost spectrum, rim.
-            context.fill(tube, with: .color(
-                tint.opacity(0.07)))
-            var ghost = context
+            // Empty glass with ghost spectrum.
+            context.fill(tube, with: .color(.white.opacity(0.06)))
+            var ghost = ctx
             ghost.clip(to: tube)
             ghost.fill(Path(CGRect(x: 0, y: tubeY, width: width,
                                    height: tubeH)),
                        with: .linearGradient(
-                        Gradient(colors: spectrum(opacity: 0.10)),
+                        Gradient(colors: spectrum(opacity: 0.12)),
                         startPoint: .zero,
                         endPoint: CGPoint(x: width, y: 0)))
-            // Liquid inside the played length.
             if headU > 0.005 {
-                var glass = context
+                var glass = ctx
                 glass.clip(to: tube)
-                let liquid = liquidPath()
+                // Back liquid layer, deeper and offset in phase.
+                glass.fill(liquidPath(phase: 2.1, lift: 2.2),
+                           with: .linearGradient(
+                            Gradient(colors: spectrum(opacity: 0.55)),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: width, y: 0)))
+                // Front liquid with inner glow.
+                let liquid = liquidPath(phase: 0, lift: 0)
                 var glow = glass
                 glow.addFilter(.blur(radius: 2.5 + energy * 2.5))
                 glow.fill(liquid, with: .linearGradient(
                     Gradient(colors: spectrum(
-                        opacity: 0.45 + energy * 0.25)),
+                        opacity: 0.50 + energy * 0.28)),
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 0)))
                 glass.fill(liquid, with: .linearGradient(
-                    Gradient(colors: spectrum(opacity: 0.95)),
+                    Gradient(colors: spectrum(opacity: 0.96)),
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 0)))
-                // Liquid shading: lit surface, deep bottom.
                 var shade = glass
                 shade.clip(to: liquid)
                 shade.fill(Path(CGRect(x: 0, y: tubeY,
@@ -2541,69 +3822,121 @@ struct DancingWaveformBars: View {
                                        height: tubeH)),
                            with: .linearGradient(
                             Gradient(stops: [
-                                .init(color: .white.opacity(0.38),
+                                .init(color: .white.opacity(0.40),
                                       location: 0),
                                 .init(color: .clear,
                                       location: 0.45),
-                                .init(color: .black.opacity(0.30),
+                                .init(color: .black.opacity(0.32),
                                       location: 1),
                             ]),
                             startPoint: CGPoint(x: 0, y: tubeY),
                             endPoint: CGPoint(
                                 x: 0, y: tubeY + tubeH)))
-                // Bright surface line riding the wave.
+                // Bubbles rising through the liquid.
+                for i in 0..<26 {
+                    let u = hash01(i * 37 + 5) * headU
+                    let riseCycle = reduceMotion ? hash01(i * 41)
+                        : (hash01(i * 41) + clock * (0.05
+                           + hash01(i * 43) * 0.09))
+                            .truncatingRemainder(dividingBy: 1)
+                    let bx = u * Double(width)
+                    let by = Double(tubeY + tubeH - 2.5)
+                        - riseCycle * Double(tubeH - 7)
+                    let br = 0.7 + hash01(i * 47) * 1.5
+                    shade.stroke(Path(ellipseIn: CGRect(
+                                    x: bx - br, y: by - br,
+                                    width: br * 2, height: br * 2)),
+                                 with: .color(.white.opacity(
+                                    0.55 * (1 - riseCycle * 0.6))),
+                                 style: StrokeStyle(lineWidth: 0.7))
+                    shade.fill(Path(ellipseIn: CGRect(
+                                  x: bx - br * 0.35,
+                                  y: by - br * 0.55,
+                                  width: br * 0.55,
+                                  height: br * 0.55)),
+                               with: .color(.white.opacity(0.8)))
+                }
+                // Bright surface line + sparkles on the wave.
                 var surface = Path()
                 let samples = 72
-                surface.move(to: CGPoint(x: 0,
-                                         y: surfaceY(0)))
+                surface.move(to: CGPoint(
+                    x: 0, y: surfaceY(0, phase: 0)))
                 for i in 1...samples {
                     let u = headU * Double(i) / Double(samples)
                     surface.addLine(to: CGPoint(
-                        x: width * u, y: surfaceY(u)))
+                        x: width * u,
+                        y: surfaceY(u, phase: 0)))
                 }
                 glass.stroke(surface,
                              with: .color(.white.opacity(
-                                0.55 + energy * 0.30)),
+                                0.60 + energy * 0.30)),
                              style: StrokeStyle(
-                                lineWidth: 1.3, lineCap: .round,
+                                lineWidth: 1.4, lineCap: .round,
                                 lineJoin: .round))
+                for i in 0..<7 {
+                    let u = hash01(i * 53 + 11) * headU
+                    sparkle(glass,
+                            center: CGPoint(
+                                x: width * u,
+                                y: surfaceY(u, phase: 0)),
+                            arm: 2.4 + CGFloat(energy) * 1.6,
+                            color: .white, alpha: 0.8)
+                }
             }
-            // Glass rim + top highlight streak.
+            // Glass rim + highlight streak.
             context.stroke(tube, with: .color(
-                tint.opacity(0.28 + energy * 0.12)),
+                .white.opacity(0.34 + energy * 0.14)),
                 style: StrokeStyle(lineWidth: 1))
-            var streak = context
+            var streak = ctx
             streak.clip(to: tube)
             streak.fill(Path(roundedRect: CGRect(
                 x: 6, y: tubeY + 1.6, width: width - 12,
                 height: 2.6), cornerRadius: 1.3),
                 with: .linearGradient(
                     Gradient(colors: [
-                        .white.opacity(0.55),
+                        .white.opacity(0.60),
                         .white.opacity(0.10)]),
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 0)))
-            // Meniscus pearl at the liquid edge.
+            sheenSweep(ctx, clock: clock, alpha: 0.07)
+            // Meniscus pearl head with spectrum halo ring.
             if headU > 0.005 {
-                let pearl = CGPoint(
-                    x: headX, y: tubeY + tubeH / 2)
-                let haloR = 8 + energy * 4
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: pearl.x - haloR, y: pearl.y - haloR,
-                        width: haloR * 2, height: haloR * 2)),
-                    with: .color(headColor.opacity(
-                        0.18 + energy * 0.16)))
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: pearl.x - 4, y: pearl.y - 4,
-                        width: 8, height: 8)),
-                    with: .radialGradient(
-                        Gradient(colors: [.white, headColor]),
-                        center: CGPoint(x: pearl.x - 1.4,
-                                        y: pearl.y - 1.4),
-                        startRadius: 0, endRadius: 5))
+                let pearl = CGPoint(x: headX, y: tubeY + tubeH / 2)
+                glowBlob(ctx, center: pearl,
+                         radius: 13 + CGFloat(energy) * 5,
+                         color: headColor,
+                         alpha: 0.45 + energy * 0.26)
+                let ringR: CGFloat = isDragging ? 8.4 : 7.4
+                ctx.stroke(Path(ellipseIn: CGRect(
+                              x: pearl.x - ringR,
+                              y: pearl.y - ringR,
+                              width: ringR * 2, height: ringR * 2)),
+                           with: .linearGradient(
+                            Gradient(colors: spectrum(opacity: 0.95)),
+                            startPoint: CGPoint(
+                                x: pearl.x - ringR, y: pearl.y),
+                            endPoint: CGPoint(
+                                x: pearl.x + ringR, y: pearl.y)),
+                           style: StrokeStyle(
+                               lineWidth: 1.4,
+                               dash: [4.5, 3],
+                               dashPhase: reduceMotion ? 0
+                                   : CGFloat(clock * 6)))
+                let pearlR: CGFloat = isDragging ? 5.2 : 4.5
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: pearl.x - pearlR,
+                            y: pearl.y - pearlR,
+                            width: pearlR * 2, height: pearlR * 2)),
+                         with: .radialGradient(
+                            Gradient(colors: [.white, headColor]),
+                            center: CGPoint(x: pearl.x - 1.5,
+                                            y: pearl.y - 1.6),
+                            startRadius: 0, endRadius: pearlR * 1.6))
+                sparkle(ctx, center: pearl,
+                        arm: 7 + CGFloat(energy) * 3,
+                        color: .white, alpha: 0.9)
             }
+            drawRim(context, color: headColor, energy: energy)
         }
         .frame(width: width, height: 24)
         chorusMarker(values: values)
@@ -2611,6 +3944,533 @@ struct DancingWaveformBars: View {
         .frame(width: width, height: 24, alignment: .topLeading)
     }
 
+    /// 版本十一 日月星辰（寓意不变，电影级重做）：太阳仍是
+    /// 进度头、月亮在右端随进度由弯月渐盈至满月、星辰
+    /// 仍在夜空、高潮点仍是日月同辉。太阳有等离子日冕
+    /// 流光、日珥弧、米粒组织与横向耀斑；月亮有珍珠
+    /// 月面、月海环形山、月华环与碎银月路；银河、星云、
+    /// 星座、流星与黎明光池齐备，特效拉满但压饱和保高级。
+    private func sunMoonStars(values: [Double]) -> some View {
+        let clock = reduceMotion ? 0 : motionPhase
+        let energy = bounceEnergy(position: position)
+        let headU = min(max(progress, 0), 1)
+        let champagne = Color(red: 0.96, green: 0.80, blue: 0.52)
+        let pearl = Color(red: 0.90, green: 0.93, blue: 0.99)
+        return ZStack(alignment: .topLeading) {
+        Canvas { context, _ in
+            let ctx = drawBackdrop(
+                context,
+                top: Color(red: 0.045, green: 0.055, blue: 0.14),
+                bottom: Color(red: 0.02, green: 0.025, blue: 0.08),
+                glow: Color(red: 0.98, green: 0.68, blue: 0.36),
+                energy: energy)
+            // Nebula veils, violet / teal / rose, slow drift.
+            for veil in 0..<3 {
+                let drift = reduceMotion ? 0
+                    : sin(clock * 0.05 + Double(veil) * 2.1) * 15
+                let cx = Double(width) * (0.20 + Double(veil) * 0.30)
+                    + drift
+                let cy = veil % 2 == 0 ? 7.0 : 17.0
+                var nebula = ctx
+                nebula.addFilter(.blur(radius: 7))
+                nebula.fill(Path(ellipseIn: CGRect(
+                               x: cx - 62, y: cy - 8.5,
+                               width: 124, height: 17)),
+                            with: .color(
+                                [Color(red: 0.38, green: 0.30,
+                                       blue: 0.72),
+                                 Color(red: 0.18, green: 0.50,
+                                       blue: 0.60),
+                                 Color(red: 0.62, green: 0.34,
+                                       blue: 0.55)][veil]
+                                .opacity(0.15 + energy * 0.05)))
+            }
+            // Milky-way band.
+            for i in 0..<100 {
+                let u = hash01(i * 43 + 7)
+                let bandY = 17.5 - u * 11
+                    + (hash01(i * 53 + 9) - 0.5) * 6.5
+                let sx = u * Double(width)
+                let nearSun = abs(sx - Double(headX)) < 44
+                let twinkle = reduceMotion ? 0.8
+                    : 0.6 + 0.4 * sin(clock * (1 + hash01(i) * 2.2)
+                                      + hash01(i * 11) * 6.28)
+                let r = 0.3 + hash01(i * 61) * 0.55
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: sx - r, y: bandY - r,
+                            width: r * 2, height: r * 2)),
+                         with: .color(pearl.opacity(
+                            0.45 * twinkle * (nearSun ? 0.3 : 1))))
+            }
+            // Starfield with cross flares on the brightest.
+            for i in 0..<84 {
+                let sx = hash01(i * 3 + 1) * Double(width)
+                let sy = 1.6 + hash01(i * 3 + 2) * 20.8
+                let nearSun = abs(sx - Double(headX)) < 46
+                let twinkle = reduceMotion ? 0.85
+                    : 0.62 + 0.38 * sin(
+                        clock * (1.4 + hash01(i) * 2.2)
+                            + hash01(i * 7) * 6.28)
+                let alpha = (0.32 + hash01(i * 3 + 3) * 0.62)
+                    * twinkle * (nearSun ? 0.32 : 1)
+                    * (0.82 + energy * 0.35)
+                let r = 0.32 + hash01(i * 11) * 0.55
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: sx - r, y: sy - r,
+                            width: r * 2, height: r * 2)),
+                         with: .color(pearl.opacity(min(alpha, 0.95))))
+                if i % 14 == 0 && !nearSun {
+                    sparkle(ctx, center: CGPoint(x: sx, y: sy),
+                            arm: 2.4 + CGFloat(energy) * 1.4,
+                            color: pearl, alpha: alpha * 0.8)
+                }
+            }
+            // Constellations.
+            let constellations: [[(Double, Double)]] = [
+                [(0.56, 5.5), (0.63, 9.5), (0.70, 6.5),
+                 (0.77, 11)],
+                [(0.14, 6), (0.21, 10.5), (0.28, 7)],
+            ]
+            for group in constellations {
+                var links = Path()
+                for (index, node) in group.enumerated() {
+                    let point = CGPoint(
+                        x: Double(width) * node.0, y: node.1)
+                    if index == 0 { links.move(to: point) }
+                    else { links.addLine(to: point) }
+                }
+                ctx.stroke(links,
+                           with: .color(pearl.opacity(0.18)),
+                           style: StrokeStyle(lineWidth: 0.65))
+                for node in group {
+                    let point = CGPoint(
+                        x: Double(width) * node.0, y: node.1)
+                    glowBlob(ctx, center: point, radius: 4.5,
+                             color: pearl, alpha: 0.26)
+                    ctx.fill(Path(ellipseIn: CGRect(
+                                x: point.x - 1.1,
+                                y: point.y - 1.1,
+                                width: 2.2, height: 2.2)),
+                             with: .color(pearl.opacity(0.92)))
+                }
+            }
+            // Dawn pool travelling with the sun + horizon glow.
+            var dawn = ctx
+            dawn.addFilter(.blur(radius: 6 + energy * 2.5))
+            dawn.fill(Path(ellipseIn: CGRect(
+                         x: headX - 58, y: -9, width: 116,
+                         height: 42)),
+                      with: .color(Color(red: 0.98, green: 0.62,
+                                         blue: 0.32)
+                          .opacity(0.16 + energy * 0.09)))
+            // Ecliptic thread: champagne played, dotted silver
+            // ahead, comet dust trailing the sun.
+            func arcY(_ u: Double) -> CGFloat {
+                let lift = sin(u * .pi) * 2.2
+                let wave = (levelAt(values, u) - 0.42) * 3.4
+                    * (0.6 + energy * 0.6)
+                return 12.6 - CGFloat(lift) - CGFloat(wave)
+            }
+            var arcPlayed = Path()
+            var arcAhead = Path()
+            let samples = 80
+            for i in 0...samples {
+                let u = Double(i) / Double(samples)
+                let point = CGPoint(x: width * u, y: arcY(u))
+                if u <= headU {
+                    if i == 0 { arcPlayed.move(to: point) }
+                    else { arcPlayed.addLine(to: point) }
+                } else {
+                    if arcAhead.isEmpty {
+                        arcAhead.move(to: CGPoint(
+                            x: headX, y: arcY(headU)))
+                    }
+                    arcAhead.addLine(to: point)
+                }
+            }
+            ctx.stroke(arcAhead,
+                       with: .color(pearl.opacity(0.30)),
+                       style: StrokeStyle(lineWidth: 1,
+                                          lineCap: .round,
+                                          dash: [0.1, 4.2]))
+            var arcGlow = ctx
+            arcGlow.addFilter(.blur(radius: 2 + energy * 1.4))
+            arcGlow.stroke(arcPlayed,
+                           with: .color(champagne.opacity(
+                               0.55 + energy * 0.28)),
+                           style: StrokeStyle(lineWidth: 2.4,
+                                              lineCap: .round))
+            ctx.stroke(arcPlayed, with: .linearGradient(
+                Gradient(colors: [
+                    champagne.opacity(0.60),
+                    Color(red: 1, green: 0.92, blue: 0.70)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: width, y: 0)),
+                       style: StrokeStyle(lineWidth: 1.4,
+                                          lineCap: .round))
+            // Golden comet dust behind the sun.
+            if !reduceMotion {
+                for i in 0..<16 {
+                    let back = hash01(i * 31
+                                      + Int(clock * 2.4) * 13)
+                        * 0.14
+                    let u = headU - back
+                    guard u > 0 else { continue }
+                    let px = width * u
+                    let py = arcY(u)
+                        + CGFloat(hash01(i * 37) - 0.5) * 7
+                    let r = 0.5 + hash01(i * 41) * 0.9
+                    ctx.fill(Path(ellipseIn: CGRect(
+                                x: px - r, y: py - r,
+                                width: r * 2, height: r * 2)),
+                             with: .color(champagne.opacity(
+                                0.75 * (1 - back / 0.14))))
+                }
+            }
+            // Shooting stars, two staggered cycles.
+            if !reduceMotion {
+                for lane in 0..<2 {
+                    let period = lane == 0 ? 7.0 : 11.0
+                    let cycle = (clock + Double(lane) * 3.7)
+                        .truncatingRemainder(dividingBy: period)
+                    if cycle < 0.7 {
+                        let round = Int((clock + Double(lane) * 3.7)
+                                        / period)
+                        let startX = Double(width)
+                            * (0.45 + hash01(round * 13 + lane * 7)
+                               * 0.48)
+                        let startY = 3.0
+                            + hash01(round * 17 + lane) * 4
+                        let t = cycle / 0.7
+                        let head = CGPoint(x: startX - t * 58,
+                                           y: startY + t * 11)
+                        let tail = CGPoint(x: head.x + 30,
+                                           y: head.y - 6)
+                        var streak = Path()
+                        streak.move(to: tail)
+                        streak.addLine(to: head)
+                        ctx.stroke(streak,
+                                   with: .linearGradient(
+                                    Gradient(colors: [
+                                        .clear,
+                                        pearl.opacity(
+                                            0.85 * (1 - t))]),
+                                    startPoint: tail,
+                                    endPoint: head),
+                                   style: StrokeStyle(
+                                       lineWidth: 1.3,
+                                       lineCap: .round))
+                        glowBlob(ctx, center: head, radius: 5,
+                                 color: pearl, alpha: 0.5 * (1 - t))
+                    }
+                }
+            }
+            // Distant mountain silhouette + cloud sea at base.
+            var mountains = Path()
+            mountains.move(to: CGPoint(x: 0, y: 24))
+            let peaks = 26
+            for i in 0...peaks {
+                let u = Double(i) / Double(peaks)
+                let peakY = 20.5
+                    - abs(sin(u * 17 + 1.3)) * 2.6
+                    - hash01(i * 7) * 1.2
+                mountains.addLine(to: CGPoint(
+                    x: width * u, y: peakY))
+            }
+            mountains.addLine(to: CGPoint(x: width, y: 24))
+            mountains.closeSubpath()
+            ctx.fill(mountains, with: .color(
+                Color(red: 0.05, green: 0.06, blue: 0.13)
+                    .opacity(0.85)))
+            var cloudSea = ctx
+            cloudSea.addFilter(.blur(radius: 3))
+            cloudSea.fill(Path(ellipseIn: CGRect(
+                             x: -20, y: 19.5,
+                             width: width + 40, height: 7)),
+                          with: .color(pearl.opacity(0.10)))
+
+            // MARK: Moon — destination, waxing with progress
+            let moonC = CGPoint(x: width - 12, y: 12)
+            let moonR: CGFloat = isDragging ? 8.8 : 8.1
+            let moonGlow = 0.35 + headU * 0.65
+            glowBlob(ctx, center: moonC,
+                     radius: moonR + 8 + CGFloat(energy) * 3,
+                     color: pearl,
+                     alpha: 0.20 * moonGlow + energy * 0.06)
+            // 22° halo ring, breathing with the beat.
+            let haloR = moonR + 3.4 + CGFloat(energy) * 1.2
+            ctx.stroke(Path(ellipseIn: CGRect(
+                          x: moonC.x - haloR, y: moonC.y - haloR,
+                          width: haloR * 2, height: haloR * 2)),
+                       with: .color(pearl.opacity(
+                           0.22 * moonGlow)),
+                       style: StrokeStyle(lineWidth: 0.8,
+                                          dash: [3, 3.4],
+                                          dashPhase: reduceMotion
+                                              ? 0
+                                              : CGFloat(clock * 2.4)))
+            // Silver dust moon-road under the moon.
+            for i in 0..<14 {
+                let u = 0.78 + hash01(i * 29) * 0.20
+                let sx = width * u
+                let sy = 19.5 + hash01(i * 31) * 3.4
+                let shimmer = reduceMotion ? 0.8
+                    : 0.5 + 0.5 * sin(clock * 3.4
+                                      + hash01(i * 7) * 6.28)
+                let r = 0.45 + hash01(i * 37) * 0.8
+                ctx.fill(Path(ellipseIn: CGRect(
+                            x: sx - r, y: sy - r * 0.5,
+                            width: r * 2, height: r)),
+                         with: .color(pearl.opacity(
+                            0.5 * shimmer * moonGlow)))
+            }
+            let moonDisc = Path(ellipseIn: CGRect(
+                x: moonC.x - moonR, y: moonC.y - moonR,
+                width: moonR * 2, height: moonR * 2))
+            // Earthshine dark side.
+            ctx.fill(moonDisc, with: .radialGradient(
+                Gradient(colors: [
+                    Color(red: 0.36, green: 0.40, blue: 0.55),
+                    Color(red: 0.15, green: 0.18, blue: 0.32)]),
+                center: CGPoint(x: moonC.x - 2, y: moonC.y - 2),
+                startRadius: 0, endRadius: moonR * 1.5))
+            // Lit phase: crescent → full as progress runs.
+            let illum = min(max(headU, 0.04), 1)
+            var lit = Path()
+            let phaseSteps = 36
+            for i in 0...phaseSteps {
+                let a = Double.pi * (0.5
+                    + Double(i) / Double(phaseSteps))
+                let point = CGPoint(
+                    x: moonC.x + moonR * CGFloat(cos(a)),
+                    y: moonC.y + moonR * CGFloat(sin(a)))
+                if i == 0 { lit.move(to: point) }
+                else { lit.addLine(to: point) }
+            }
+            let terminator = moonR * CGFloat(1 - 2 * illum)
+            for i in 0...phaseSteps {
+                let a = Double.pi * (1.5
+                    - Double(i) / Double(phaseSteps))
+                lit.addLine(to: CGPoint(
+                    x: moonC.x + terminator * CGFloat(cos(a)),
+                    y: moonC.y + moonR * CGFloat(sin(a))))
+            }
+            lit.closeSubpath()
+            var moonLit = ctx
+            moonLit.clip(to: moonDisc)
+            moonLit.fill(lit, with: .radialGradient(
+                Gradient(colors: [
+                    .white,
+                    Color(red: 0.94, green: 0.95, blue: 0.99),
+                    Color(red: 0.72, green: 0.76, blue: 0.89)]),
+                center: CGPoint(x: moonC.x - moonR * 0.55,
+                                y: moonC.y - moonR * 0.4),
+                startRadius: 0, endRadius: moonR * 1.9))
+            moonLit.clip(to: lit)
+            let maria: [(Double, Double, Double)] = [
+                (-0.34, -0.30, 0.34), (0.10, -0.42, 0.26),
+                (-0.08, 0.06, 0.40), (0.34, 0.22, 0.24),
+                (-0.42, 0.34, 0.22),
+            ]
+            for sea in maria {
+                let sx = moonC.x + moonR * CGFloat(sea.0)
+                let sy = moonC.y + moonR * CGFloat(sea.1)
+                let sr = moonR * CGFloat(sea.2)
+                var seaCtx = moonLit
+                seaCtx.addFilter(.blur(radius: 1.2))
+                seaCtx.fill(Path(ellipseIn: CGRect(
+                               x: sx - sr, y: sy - sr * 0.8,
+                               width: sr * 2, height: sr * 1.6)),
+                            with: .color(Color(
+                                red: 0.56, green: 0.62, blue: 0.76)
+                                .opacity(0.36)))
+            }
+            let craters: [(Double, Double, Double)] = [
+                (-0.52, 0.10, 0.12), (0.02, -0.62, 0.10),
+                (0.44, -0.18, 0.11), (-0.18, 0.58, 0.09),
+                (0.52, 0.48, 0.08),
+            ]
+            for crater in craters {
+                let sx = moonC.x + moonR * CGFloat(crater.0)
+                let sy = moonC.y + moonR * CGFloat(crater.1)
+                let sr = moonR * CGFloat(crater.2)
+                moonLit.stroke(Path(ellipseIn: CGRect(
+                                  x: sx - sr, y: sy - sr,
+                                  width: sr * 2, height: sr * 2)),
+                               with: .color(.white.opacity(0.36)),
+                               style: StrokeStyle(lineWidth: 0.65))
+                moonLit.fill(Path(ellipseIn: CGRect(
+                                x: sx - sr * 0.6, y: sy - sr * 0.6,
+                                width: sr * 1.2, height: sr * 1.2)),
+                             with: .color(Color(
+                                red: 0.62, green: 0.67, blue: 0.80)
+                                .opacity(0.30)))
+            }
+            // Bright limb.
+            var limb = Path()
+            limb.addArc(center: moonC, radius: moonR - 0.4,
+                        startAngle: .degrees(105),
+                        endAngle: .degrees(255), clockwise: false)
+            ctx.stroke(limb,
+                       with: .color(.white.opacity(
+                           0.34 + moonGlow * 0.42)),
+                       style: StrokeStyle(lineWidth: 1.1,
+                                          lineCap: .round))
+            // Sparkles orbiting the moon.
+            for i in 0..<5 {
+                let angle = Double(i) / 5 * 2 * .pi
+                    + (reduceMotion ? 0 : clock * 0.35)
+                let px = moonC.x + CGFloat(cos(angle)) * (haloR + 1.4)
+                let py = moonC.y + CGFloat(sin(angle)) * (haloR + 1.4)
+                sparkle(ctx, center: CGPoint(x: px, y: py),
+                        arm: 1.9 + CGFloat(energy) * 1.1,
+                        color: pearl, alpha: 0.75 * moonGlow)
+            }
+
+            // MARK: Sun — plasma head with corona streamers
+            let sunC = CGPoint(x: headX, y: 12)
+            let sunR: CGFloat = isDragging ? 7.2 : 6.5
+            glowBlob(ctx, center: sunC,
+                     radius: sunR + 11 + CGFloat(energy) * 6,
+                     color: Color(red: 0.99, green: 0.72,
+                                  blue: 0.38),
+                     alpha: 0.40 + energy * 0.26)
+            // Curved corona streamers, breathing and turning.
+            for i in 0..<16 {
+                let angle = Double(i) / 16 * 2 * .pi
+                    + (reduceMotion ? 0 : clock * 0.10)
+                let length = Double(sunR) + 3.2
+                    + hash01(i * 19) * 3.4
+                    + energy * 3.2
+                        * (0.6 + 0.4 * sin(clock * 2.6
+                                           + Double(i) * 1.7))
+                let bend = 0.38
+                var streamer = Path()
+                streamer.move(to: CGPoint(
+                    x: sunC.x + CGFloat(cos(angle)) * (sunR - 0.6),
+                    y: sunC.y + CGFloat(sin(angle)) * (sunR - 0.6)))
+                streamer.addQuadCurve(
+                    to: CGPoint(
+                        x: sunC.x + CGFloat(cos(angle + bend))
+                            * CGFloat(length),
+                        y: sunC.y + CGFloat(sin(angle + bend))
+                            * CGFloat(length)),
+                    control: CGPoint(
+                        x: sunC.x + CGFloat(cos(angle + bend * 0.4))
+                            * CGFloat(length * 0.72),
+                        y: sunC.y + CGFloat(sin(angle + bend * 0.4))
+                            * CGFloat(length * 0.72)))
+                var streamerCtx = ctx
+                streamerCtx.addFilter(.blur(radius: 1.1))
+                streamerCtx.stroke(streamer,
+                                   with: .color(Color(
+                                       red: 1, green: 0.76,
+                                       blue: 0.40)
+                                       .opacity(0.42 + energy * 0.28)),
+                                   style: StrokeStyle(
+                                       lineWidth: 1.5,
+                                       lineCap: .round))
+            }
+            // Prominence arcs leaping off the limb.
+            for i in 0..<3 {
+                let baseAngle = -2.2 + Double(i) * 1.9
+                    + (reduceMotion ? 0 : sin(clock * 0.7
+                                              + Double(i)) * 0.2)
+                let lift = 3.4 + energy * 2.6
+                var arc = Path()
+                arc.move(to: CGPoint(
+                    x: sunC.x + CGFloat(cos(baseAngle)) * sunR,
+                    y: sunC.y + CGFloat(sin(baseAngle)) * sunR))
+                arc.addQuadCurve(
+                    to: CGPoint(
+                        x: sunC.x + CGFloat(cos(baseAngle + 0.85))
+                            * sunR,
+                        y: sunC.y + CGFloat(sin(baseAngle + 0.85))
+                            * sunR),
+                    control: CGPoint(
+                        x: sunC.x + CGFloat(cos(baseAngle + 0.42))
+                            * (sunR + CGFloat(lift)),
+                        y: sunC.y + CGFloat(sin(baseAngle + 0.42))
+                            * (sunR + CGFloat(lift))))
+                ctx.stroke(arc,
+                           with: .color(Color(
+                               red: 1, green: 0.66, blue: 0.34)
+                               .opacity(0.70 + energy * 0.22)),
+                           style: StrokeStyle(lineWidth: 1.3,
+                                              lineCap: .round))
+            }
+            // Horizontal lens flare.
+            var flare = ctx
+            flare.addFilter(.blur(radius: 1.6))
+            flare.fill(Path(ellipseIn: CGRect(
+                          x: sunC.x - 26 - CGFloat(energy) * 10,
+                          y: sunC.y - 1.1,
+                          width: 52 + CGFloat(energy) * 20,
+                          height: 2.2)),
+                       with: .color(Color(red: 1, green: 0.86,
+                                          blue: 0.58)
+                           .opacity(0.38 + energy * 0.22)))
+            // Sun disc: white-hot core to amber limb.
+            let sunDisc = Path(ellipseIn: CGRect(
+                x: sunC.x - sunR, y: sunC.y - sunR,
+                width: sunR * 2, height: sunR * 2))
+            ctx.fill(sunDisc, with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: .white, location: 0),
+                    .init(color: Color(red: 1, green: 0.96,
+                                       blue: 0.85), location: 0.40),
+                    .init(color: Color(red: 0.99, green: 0.83,
+                                       blue: 0.50), location: 0.76),
+                    .init(color: Color(red: 0.93, green: 0.63,
+                                       blue: 0.30), location: 1),
+                ]),
+                center: CGPoint(x: sunC.x - sunR * 0.22,
+                                y: sunC.y - sunR * 0.22),
+                startRadius: 0, endRadius: sunR * 1.32))
+            // Granulation churn + two sunspots.
+            var granules = ctx
+            granules.clip(to: sunDisc)
+            for i in 0..<30 {
+                let angle = hash01(i * 41) * 6.283
+                    + clock * 0.06 * (i % 2 == 0 ? 1 : -1)
+                let dist = sqrt(hash01(i * 43)) * Double(sunR) * 0.86
+                let gx = sunC.x + CGFloat(cos(angle) * dist)
+                let gy = sunC.y + CGFloat(sin(angle) * dist)
+                let gr = 0.45 + hash01(i * 47) * 0.85
+                granules.fill(Path(ellipseIn: CGRect(
+                                 x: gx - gr, y: gy - gr,
+                                 width: gr * 2, height: gr * 2)),
+                              with: .color(
+                                Color(red: 0.90, green: 0.60,
+                                      blue: 0.28).opacity(0.10)))
+            }
+            for spot in [(-0.34, 0.18), (0.30, -0.30)] {
+                let sx = sunC.x + sunR * CGFloat(spot.0)
+                let sy = sunC.y + sunR * CGFloat(spot.1)
+                var spotCtx = granules
+                spotCtx.addFilter(.blur(radius: 0.7))
+                spotCtx.fill(Path(ellipseIn: CGRect(
+                                x: sx - 1.15, y: sy - 0.9,
+                                width: 2.3, height: 1.8)),
+                             with: .color(Color(
+                                 red: 0.62, green: 0.36, blue: 0.16)
+                                 .opacity(0.42)))
+            }
+            // Chromosphere rim.
+            ctx.stroke(sunDisc,
+                       with: .color(Color(red: 1, green: 0.90,
+                                          blue: 0.66)
+                           .opacity(0.88)),
+                       style: StrokeStyle(lineWidth: 0.9))
+            sparkle(ctx, center: sunC,
+                    arm: 5.2 + CGFloat(energy) * 2,
+                    color: .white, alpha: 0.55)
+        }
+        .frame(width: width, height: 24)
+        chorusMarker(values: values)
+        }
+        .frame(width: width, height: 24, alignment: .topLeading)
+    }
 
     /// Waveform across the scrubber width in the chosen style,
     /// always dancing from the first frame: measured peaks when
@@ -2628,7 +4488,7 @@ struct DancingWaveformBars: View {
             switch style {
             case .mirroredGradient:
                 return max(Int(width / 5), 1)
-            case .rainbowMarquee:
+            case .rainbowMarquee, .sunMoonStars:
                 return 64
             case .dotMatrix:
                 return max(Int(width / 7), 1)
@@ -2655,11 +4515,24 @@ struct DancingWaveformBars: View {
             case .inkGold: inkGold(values: values)
             case .icePrism: icePrism(values: values)
             case .rainbowMarquee: rainbowMarquee(values: values)
+            case .sunMoonStars: sunMoonStars(values: values)
             }
         }
         .frame(width: width, height: 24, alignment: .topLeading)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
-                   value: player.isPlaying)
+        .overlay(alignment: .topLeading) {
+            chorusBurst(values: values)
+        }
+        .onChange(of: progress) { newProgress in
+            noteProgress(newProgress)
+        }
+        .onChange(of: position) { newPosition in
+            advanceMotion(to: newPosition)
+        }
+        .task(id: chorusBurstStart) {
+            guard let start = chorusBurstStart else { return }
+            try? await Task.sleep(for: .milliseconds(1250))
+            if chorusBurstStart == start { chorusBurstStart = nil }
+        }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25),
                    value: style)
         .onAppear {
@@ -2669,6 +4542,9 @@ struct DancingWaveformBars: View {
         .onChange(of: player.currentTrack?.id) { _ in
             morphBlend = nil
             startedWithoutPeaks = !hasMeasuredPeaks
+            previousProgress = nil
+            chorusBurstStart = nil
+            lastMotionPosition = nil
         }
         .onChange(of: hasMeasuredPeaks) { hasPeaks in
             guard hasPeaks, startedWithoutPeaks, morphBlend == nil

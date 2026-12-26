@@ -101,7 +101,7 @@ struct SettingsView: View {
                         }
                     } label: {
                         SettingsRowLabel(icon: "waveform", title: "进度条样式",
-                                         subtitle: "十版可选：镜像渐变、点阵波形、流光丝带、极光玻璃、鎏金细线、星尘、霓虹光轨、墨金山水、冰晶棱镜、彩虹琉璃。律动、副歌竖线与拖动进度不变。")
+                                         subtitle: "十一版可选：镜影流光、繁星点阵、流光织锦、极光轻纱、鎏金一线、漫天星尘、霓虹双轨、墨金千山、冰晶菱光、虹彩琉璃、日月星辰。律动、高潮点与拖动进度不变。")
                     }
                     #if os(macOS)
                     SettingsToggleRow(icon: "text.bubble", title: "桌面歌词",
