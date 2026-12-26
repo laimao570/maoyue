@@ -22,61 +22,106 @@ struct MusicAccountsSection: View {
     /// then saved order, then guest cards"; tapping an exposed edge moves
     /// that card to the front (and switches to it).
     @State private var stackOrder: [String] = []
+    @State private var dragOffset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var stackExtra: CGFloat { CGFloat(min(max(0, stackedItems.count - 1), 5)) }
-    private var stackWidth: CGFloat { 132 + stackExtra * 30 }
-    private var stackHeight: CGFloat { 214 + stackExtra * 7 }
+    // Aligned stack (洋洋定版，不要错开): every card shares the exact
+    // same frame, no offset/scale/tilt. Only the front card shows;
+    // swipe or tap the indicator pills to bring another
+    // card to the front. The card fills the whole cell row width
+    // (洋洋定版); indicators sit below
+    // with wide 16pt spacing.
+    private var stackHeight: CGFloat { 216 }
 
     @ViewBuilder
     private var accountStack: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack {
             ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
                 stackedCard(item, depth: depth)
             }
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: stackHeight)
+        .offset(x: dragOffset)
+        .simultaneousGesture(swipeGesture)
+    }
+
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                dragOffset = max(-64, min(64, value.translation.width * 0.55))
+            }
+            .onEnded { value in
+                let width: CGFloat = value.translation.width
+                dragOffset = 0
+                guard abs(width) > 56, abs(width) > abs(value.translation.height) else { return }
+                cycle(width < 0 ? 1 : -1)
+            }
+    }
+
+    /// Indicator pills under the card, spaced wide (16pt) so each is an
+    /// easy tap target; the front card's pill stretches and fills.
+    @ViewBuilder
+    private var stackIndicators: some View {
+        HStack(spacing: 16) {
+            ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
+                let isTop: Bool = depth == 0
+                Capsule()
+                    .fill(item.brandColor.opacity(isTop ? 1 : 0.30))
+                    .frame(width: isTop ? 28 : 12, height: 6)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                    .onTapGesture { activate(item) }
+                    .accessibilityLabel("切换到第\(depth + 1)张账号卡")
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.72), value: stackOrder)
     }
 
     @ViewBuilder
     private func stackedCard(_ item: StackItem, depth: Int) -> some View {
-        let d: CGFloat = CGFloat(min(depth, 5))
         let isTop: Bool = depth == 0
-        let opacity: Double = isTop ? 1 : max(0.62, 1 - Double(d) * 0.09)
-        let saturation: Double = isTop ? 1 : max(0.55, 1 - Double(d) * 0.11)
-        let shadowColor: Color = item.brandColor.opacity(isTop ? 0.38 : 0.18)
-        let shadowRadius: CGFloat = isTop ? 16 : 8
-        let shadowX: CGFloat = isTop ? 0 : 3
-        let shadowY: CGFloat = isTop ? 8 : 4
         stackCard(item, isTop: isTop)
-            .offset(x: d * 30, y: d * 7)
-            .scaleEffect(1 - d * 0.022, anchor: .topLeading)
-            .rotation3DEffect(.degrees(Double(d) * -5), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.55)
-            .opacity(opacity)
-            .saturation(saturation)
-            .shadow(color: shadowColor, radius: shadowRadius, x: shadowX, y: shadowY)
+            .opacity(isTop ? 1 : 0)
+            .allowsHitTesting(isTop)
+            .shadow(color: Color.black.opacity(isTop ? 0.16 : 0),
+                    radius: 18, x: 0, y: 9)
             .zIndex(Double(stackedItems.count - depth))
+    }
+
+    private func cycle(_ step: Int) {
+        let items = stackedItems
+        guard items.count > 1 else { return }
+        let index: Int = (step + items.count) % items.count
+        activate(items[index])
+    }
+
+    private func activate(_ item: StackItem) {
+        bringToFront(item.id)
+        switch item {
+        case .account(let account): requestSwitch(to: account)
+        case .guest(let provider): requestGuest(provider)
+        }
     }
 
     var body: some View {
         Section("账号管理") {
-            // Stacked cards (洋洋定版): the current account sits on top,
-            // the rest peek out from behind on the right edge. Tapping an
-            // exposed edge springs that card to the front and switches to
-            // it; login/remove buttons only act on the front card so an
-            // edge tap can never hit them by accident.
-            // Parallel stack (洋洋定版，不要扇形): cards stay parallel,
-            // each deeper card shifts right and slightly down so its edge
-            // peeks out, with perspective tilt, dimming and brand colour
-            // kept so every exposed edge reads clearly. No fan rotation.
-            accountStack
-            .frame(width: stackWidth, height: stackHeight, alignment: .topLeading)
+            // Aligned stack (洋洋定版，不要错开、不要扇形): all cards
+            // share one frame, front card only. Swipe the card, tap the
+            // side arrows or the indicator pills to switch; login/remove
+            // only act on the front card.
+            VStack(spacing: 18) {
+                accountStack
+                if stackedItems.count > 1 { stackIndicators }
+            }
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, 12)
+            .padding(.vertical, 16)
             .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.72), value: stackOrder)
             .listRowInsets(EdgeInsets())
             .accessibilityIdentifier("musicAccountCards")
             if stackedItems.count > 1 {
-                Text("点后面露出的卡片边缘，浮到最上面并切换账号")
+                Text("左右滑动卡片，或点下方指示，切换账号")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -153,51 +198,87 @@ struct MusicAccountsSection: View {
     }
     private func accountCard(_ item: MusicAccount, isTop: Bool) -> some View {
         let isCurrent = manager.currentID == item.id
-        return VStack(spacing: 8) {
-            CachedAsyncImage(url: item.avatarURL.flatMap(URL.init(string:))) {
-                ZStack {
-                    Circle().fill(.quaternary.opacity(0.5))
-                    Text(String(item.nickname.prefix(1)))
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(.secondary)
+        let brand = item.provider.brandColor
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                AccountValidityBadge(status: manager.validity(for: item))
+                Text(item.provider.name)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if isCurrent {
+                    Text("使用中")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
                 }
             }
-            .frame(width: 72, height: 72)
+            Spacer(minLength: 10)
+            CachedAsyncImage(url: item.avatarURL.flatMap(URL.init(string:))) {
+                ZStack {
+                    Circle().fill(brand.opacity(0.14))
+                    Text(String(item.nickname.prefix(1)))
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(brand)
+                }
+            }
+            .frame(width: 58, height: 58)
             .clipShape(Circle())
-            .overlay(Circle().strokeBorder(isCurrent ? Theme.accent : .clear, lineWidth: 2))
+            .overlay(Circle().strokeBorder(
+                LinearGradient(colors: [brand.opacity(0.85), brand.opacity(0.25)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: isCurrent ? 2 : 1.2))
             .overlay(alignment: .bottomTrailing) {
                 if isCurrent {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 20))
+                        .font(.system(size: 17))
                         .foregroundStyle(.white, Theme.accent)
+                        .background(Circle().fill(.ultraThinMaterial).padding(1))
+                        .offset(x: 2, y: 2)
                 }
             }
-            .padding(.top, 4)
-            Text(item.nickname).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(item.provider.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Text(membershipTitle(item))
-                .font(.caption)
-                .foregroundStyle(item.membership?.membership.isMember == true ? Theme.accent : .secondary)
+            Text(item.nickname)
+                .font(.headline)
                 .lineLimit(1)
+                .padding(.top, 12)
+            Text(membershipTitle(item))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(item.membership?.membership.isMember == true ? brand : .secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background((item.membership?.membership.isMember == true ? brand : Color.secondary).opacity(0.10), in: Capsule())
+                .padding(.top, 7)
         }
-        .padding(.bottom, 4)
-        .padding(12)
-        .frame(width: 132)
-        .background { AccountCardBackground(color: item.provider.brandColor, isCurrent: isCurrent) }
-        .overlay(alignment: .topLeading) {
-            AccountValidityBadge(status: manager.validity(for: item)).padding(12)
+        .padding(.vertical, 18)
+        .padding(.horizontal, 22)
+        .frame(maxWidth: .infinity, minHeight: 216, alignment: .topLeading)
+        .background {
+            ZStack {
+                AccountCardBackground(color: brand, isCurrent: isCurrent)
+                AccountCardArt(provider: item.provider, seed: item.id + item.nickname,
+                               detail: accountArtDetail(item))
+            }
         }
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: .bottomTrailing) {
             Button(role: .destructive) { presentation.pendingRemoval = item } label: {
-                Image(systemName: "minus.circle.fill").font(.system(size: 18)).foregroundStyle(.secondary)
+                Image(systemName: "minus.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                    .padding(5)
+                    .background(.ultraThinMaterial, in: Circle())
             }
             .buttonStyle(.borderless)
-            .padding(8)
+            .padding(.bottom, 12)
+            .padding(.trailing, 14)
             .disabled(manager.isSwitching || !isTop)
             .opacity(isTop ? 1 : 0)
             .accessibilityLabel("移除\(item.nickname)")
         }
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onTapGesture {
             bringToFront("account:\(item.id)")
             guard !isCurrent else { return }
@@ -275,38 +356,71 @@ struct MusicAccountsSection: View {
     /// and its login button adds an account for that platform.
     private func guestCard(_ provider: MusicProvider, isTop: Bool) -> some View {
         let isCurrent = manager.isBrowsingAsGuest(provider)
-        return VStack(spacing: 8) {
-            ZStack {
-                Circle().strokeBorder(.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                Image(systemName: "person.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.tertiary)
+        let brand = provider.brandColor
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Circle().fill(brand).frame(width: 7, height: 7)
+                Text(provider.name)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if isCurrent {
+                    Text("使用中")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                }
             }
-            .frame(width: 72, height: 72)
-            .overlay(Circle().strokeBorder(isCurrent ? Theme.accent : .clear, lineWidth: 2))
+            Spacer(minLength: 10)
+            ZStack {
+                Circle().fill(brand.opacity(0.08))
+                Circle().strokeBorder(brand.opacity(0.45),
+                                      style: StrokeStyle(lineWidth: 1.4, dash: [5, 4]))
+                Image(systemName: "person.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(brand.opacity(0.75))
+            }
+            .frame(width: 58, height: 58)
             .overlay(alignment: .bottomTrailing) {
                 if isCurrent {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 20))
+                        .font(.system(size: 17))
                         .foregroundStyle(.white, Theme.accent)
+                        .background(Circle().fill(.ultraThinMaterial).padding(1))
+                        .offset(x: 2, y: 2)
                 }
             }
-            .padding(.top, 4)
-            Text(isCurrent ? "游客" : "未登录").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
-            Text(provider.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(isCurrent ? "游客" : "未登录")
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.top, 12)
             Button("登录") { presentation.addingProvider = provider }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(brand)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(brand.opacity(0.12), in: Capsule())
                 .buttonStyle(.borderless)
                 .disabled(manager.isSwitching || !isTop)
                 .opacity(isTop ? 1 : 0)
                 .lineLimit(1)
+                .padding(.top, 7)
         }
-        .padding(.bottom, 4)
-        .padding(12)
-        .frame(width: 132)
-        .background { AccountCardBackground(color: provider.brandColor, isCurrent: isCurrent, dashed: !isCurrent) }
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.vertical, 18)
+        .padding(.horizontal, 22)
+        .frame(maxWidth: .infinity, minHeight: 216, alignment: .topLeading)
+        .background {
+            ZStack {
+                AccountCardBackground(color: brand, isCurrent: isCurrent, dashed: !isCurrent)
+                AccountCardArt(provider: provider, seed: provider.id,
+                               detail: isCurrent ? "游客模式" : "未登录")
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onTapGesture {
             bringToFront("guest:\(provider.id)")
             guard !isCurrent else { return }
@@ -351,11 +465,25 @@ struct MusicAccountsSection: View {
         Task { await perform { try await manager.browseAsGuest(provider) } }
     }
     private func membershipTitle(_ item: MusicAccount) -> String { manager.membershipTitle(for: item) }
+
+    /// Real facts for the card's right side: login validity and when the
+    /// membership was last verified. Nothing invented — unknown states
+    /// say so.
+    private func accountArtDetail(_ item: MusicAccount) -> String {
+        var lines = ["登录状态 · \(manager.validity(for: item).rawValue)"]
+        if let checkedAt = item.membership?.checkedAt {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "M月d日"
+            lines.append("会员核验 · \(formatter.string(from: checkedAt))")
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 
-/// Platform brand colours for the parallel stack: each card carries its
-/// platform tint so the exposed edges read as a colour strip.
+/// Platform brand colours: each card and its indicator pill carry
+/// the platform tint.
 extension MusicProvider {
     var brandColor: Color {
         switch self {
@@ -368,28 +496,111 @@ extension MusicProvider {
     }
 }
 
-/// Card face: brand-tinted gradient over a material base, a soft gloss
-/// sweeping from the top-leading corner, and a hairline rim that catches
-/// light on the exposed edge. Current card gets a stronger tint and rim.
+/// Card face, kept restrained: a neutral adaptive surface with the brand
+/// colour only as a soft corner glow and a hairline
+/// rim. Current card gets a slightly stronger glow and rim.
 struct AccountCardBackground: View {
     let color: Color
     let isCurrent: Bool
     var dashed = false
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let dark = colorScheme == .dark
         ZStack {
-            shape.fill(.ultraThinMaterial)
+            shape.fill(dark ? Color(white: 0.16) : Color.white)
+            shape.fill(RadialGradient(
+                colors: [color.opacity(isCurrent ? (dark ? 0.30 : 0.20) : (dark ? 0.20 : 0.12)), .clear],
+                center: .topLeading, startRadius: 0, endRadius: 150))
             shape.fill(LinearGradient(
-                colors: [color.opacity(isCurrent ? 0.34 : 0.20), color.opacity(isCurrent ? 0.12 : 0.05)],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
-            shape.fill(LinearGradient(
-                colors: [.white.opacity(0.38), .white.opacity(0.06), .clear],
-                startPoint: .topLeading, endPoint: .center))
+                colors: [.white.opacity(dark ? 0.07 : 0.55), .clear],
+                startPoint: .top, endPoint: .center))
             shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.75), color.opacity(isCurrent ? 0.65 : 0.30)],
+                LinearGradient(colors: [.white.opacity(dark ? 0.22 : 0.9),
+                                        Color.primary.opacity(dark ? 0.18 : 0.10)],
                                startPoint: .topLeading, endPoint: .bottomTrailing),
-                style: StrokeStyle(lineWidth: isCurrent ? 1.4 : 1, dash: dashed ? [5, 4] : []))
+                style: StrokeStyle(lineWidth: isCurrent ? 1.2 : 0.8, dash: dashed ? [5, 4] : []))
         }
+    }
+}
+
+
+/// Right-side card art (洋洋: 右边一大块空白加创意): a huge translucent
+/// platform glyph watermark, a waveform whose bar heights are derived
+/// deterministically from the account seed (each account gets its own
+/// rhythm, stable across launches), and real detail lines. Restrained:
+/// brand colour at low opacity, clipped to the card shape.
+struct AccountCardArt: View {
+    let provider: MusicProvider
+    let seed: String
+    let detail: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var glyph: String {
+        switch provider {
+        case .netease: return "云"
+        case .qq: return "Q"
+        case .kugou: return "酷"
+        case .qishui: return "汽"
+        case .bodian: return "波"
+        }
+    }
+
+    /// FNV-1a over the seed -> 22 bar heights in 6...34.
+    private var bars: [CGFloat] {
+        var hash: UInt64 = 1469598103934665603
+        var heights: [CGFloat] = []
+        for index in 0..<22 {
+            for byte in seed.utf8 {
+                hash ^= UInt64(byte) &+ UInt64(index)
+                hash &*= 1099511628211
+            }
+            heights.append(6 + CGFloat(hash % 29))
+        }
+        return heights
+    }
+
+    var body: some View {
+        let brand = provider.brandColor
+        let dark = colorScheme == .dark
+        ZStack(alignment: .bottomTrailing) {
+            Text(glyph)
+                .font(.system(size: 132, weight: .black, design: .rounded))
+                .foregroundStyle(brand.opacity(dark ? 0.16 : 0.10))
+                .offset(x: 18, y: -22)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            ZStack {
+                ForEach([150, 112, 76], id: \.self) { diameter in
+                    Circle().strokeBorder(brand.opacity(dark ? 0.14 : 0.09), lineWidth: 1.2)
+                        .frame(width: CGFloat(diameter), height: CGFloat(diameter))
+                }
+                Circle().fill(brand.opacity(dark ? 0.20 : 0.14)).frame(width: 10, height: 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.trailing, 58)
+            .padding(.bottom, 26)
+            VStack(alignment: .trailing, spacing: 10) {
+                Text(detail)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .lineSpacing(3)
+                HStack(alignment: .center, spacing: 3) {
+                    ForEach(Array(bars.enumerated()), id: \.offset) { _, height in
+                        Capsule()
+                            .fill(LinearGradient(colors: [brand.opacity(0.85), brand.opacity(0.35)],
+                                                 startPoint: .top, endPoint: .bottom))
+                            .frame(width: 3.5, height: height)
+                    }
+                }
+                .frame(height: 36)
+            }
+            .padding(.trailing, 22)
+            .padding(.bottom, 40)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
