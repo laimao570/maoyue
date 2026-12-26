@@ -95,6 +95,14 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "sparkles", title: "主界面环境背景",
                                       subtitle: "主界面背景随封面颜色变化。",
                                       isOn: $settings.showMainWindowAmbientBackground)
+                    Picker(selection: $settings.progressBarStyle) {
+                        ForEach(ProgressBarStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    } label: {
+                        SettingsRowLabel(icon: "waveform", title: "进度条样式",
+                                         subtitle: "十版可选：镜像渐变、点阵波形、流光丝带、极光玻璃、鎏金细线、星尘、霓虹光轨、墨金山水、冰晶棱镜、彩虹琉璃。律动、副歌竖线与拖动进度不变。")
+                    }
                     #if os(macOS)
                     SettingsToggleRow(icon: "text.bubble", title: "桌面歌词",
                                       subtitle: "在屏幕上悬浮显示当前歌词，可拖动调整位置",

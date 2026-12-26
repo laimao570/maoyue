@@ -232,6 +232,7 @@ struct MainWindow: View {
             LoginSheet()
         }
         .modifier(FirstLaunchOnboarding())
+        .modifier(WhatsNewPresenter())
         #if os(macOS)
         // iOS presents Now Playing exclusively in IOSMainWindow. Adding it
         // here as well leaves a second player visible behind a dragged cover.

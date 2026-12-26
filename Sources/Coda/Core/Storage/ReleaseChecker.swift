@@ -14,6 +14,8 @@ enum ReleaseChecker {
         let url: URL
         /// Direct download URL of the iOS IPA asset, when present.
         let ipaURL: URL?
+        /// Release notes (GitHub release body), cleaned for display.
+        let notes: String?
     }
 
     static var currentVersion: String {
@@ -40,7 +42,25 @@ enum ReleaseChecker {
         let ipa = assets.first { ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true }
         let ipaURL = (ipa?["browser_download_url"] as? String).flatMap(URL.init)
         return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag,
-                       url: url, ipaURL: ipaURL)
+                       url: url, ipaURL: ipaURL,
+                       notes: cleanedNotes(obj["body"] as? String))
+    }
+
+    /// Strips markdown scaffolding from a release body so the update sheet
+    /// can show plain classified notes （修复 / 优化 / 新增 headings kept).
+    static func cleanedNotes(_ body: String?) -> String? {
+        guard let body else { return nil }
+        var lines: [String] = []
+        for raw in body.components(separatedBy: .newlines) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("### ") { line = String(line.dropFirst(4)) }
+            else if line.hasPrefix("## ") || line.hasPrefix("# ") { continue }
+            else if line.hasPrefix("- ") { line = "· " + String(line.dropFirst(2)) }
+            line = line.replacingOccurrences(of: "**", with: "")
+            if !line.isEmpty { lines.append(line) }
+        }
+        let text = lines.joined(separator: "\n")
+        return text.isEmpty ? nil : text
     }
 
     /// True when `remote` is newer than `local` (numeric dotted compare).

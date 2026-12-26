@@ -820,6 +820,7 @@ public struct IOSMainWindow: View {
                 SettingsQuickPanelView()
             }
             .modifier(FirstLaunchOnboarding())
+            .modifier(WhatsNewPresenter())
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
                     if !player.showNowPlaying, let toast = toasts.current {

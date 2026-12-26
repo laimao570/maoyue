@@ -1,0 +1,235 @@
+import SwiftUI
+
+/// In-app update announcement （更新公告）.
+///
+/// Root cause of "软件内没有更新内容公告": the changelog only ever went to
+/// the GitHub Release body (and the macOS Sparkle appcast); nothing inside
+/// the app showed it. This file bundles a short, user-facing copy of each
+/// version's notes, classified 修复 / 优化 / 新增， and presents it once on
+/// the first launch after an update. Settings › 关于猫乐 › 本版更新内容
+/// reopens it any time.
+///
+/// Release checklist: add the new version's entry at the top of `entries`
+/// in the same round that writes CHANGELOG.md, in plain short sentences —
+/// the CHANGELOG paragraph is written for the release page, this one is
+/// what the user reads on the phone.
+enum WhatsNew {
+    struct Entry: Identifiable {
+        let version: String
+        let date: String
+        let sections: [Section]
+        var id: String { version }
+    }
+
+    struct Section: Identifiable {
+        enum Kind: String {
+            case fixed = "修复"
+            case improved = "优化"
+            case added = "新增"
+
+            var systemImage: String {
+                switch self {
+                case .fixed: return "wrench.and.screwdriver.fill"
+                case .improved: return "sparkles"
+                case .added: return "plus.circle.fill"
+                }
+            }
+
+            var tint: Color {
+                switch self {
+                case .fixed: return .orange
+                case .improved: return Theme.accent
+                case .added: return .green
+                }
+            }
+        }
+
+        let kind: Kind
+        let items: [String]
+        var id: String { kind.rawValue }
+    }
+
+    /// Newest first.
+    static let entries: [Entry] = [
+        Entry(version: "1.2.9", date: "2026-12-26", sections: [
+            Section(kind: .added, items: [
+                "进度条十版样式：设置「外观、歌词与交互 › 进度条样式」可切换镜像渐变、点阵波形、流光丝带、极光玻璃、鎏金细线、星尘、霓虹光轨、墨金山水、冰晶棱镜、彩虹琉璃（玻璃管虹彩液体、液面随音律晃荡），律动、副歌竖线与拖动进度不变，默认镜像渐变。",
+                "更新公告：升级后第一次打开会弹出本版更新内容，按修复、优化、新增分类；之后随时可在「设置 › 关于猫乐 › 本版更新内容」重新查看，检查更新时也会显示新版说明。",
+            ]),
+            Section(kind: .improved, items: [
+                "账号卡片（上一版）：整齐对齐堆叠、不再错开，铺满整个单元行，左右滑动切换账号、不要箭头，右边加了平台大字、专属音波和真实登录/会员信息。",
+            ]),
+        ]),
+        Entry(version: "1.2.8", date: "2026-12-26", sections: [
+            Section(kind: .improved, items: [
+                "账号卡片改整齐对齐堆叠：不要错开、不要扇形，所有卡片共用同一位置、只显示最上面一张。",
+                "左右滑动卡片或点下方指示条切换账号，卡片铺满整个单元行宽度，去掉左右箭头，指示条间距加大防误触。",
+                "卡片右边空白加创意：平台大字水印、按账号生成的专属音波、登录状态与会员核验日期等真实信息。",
+                "卡面中性底色加品牌色克制点缀，当前账号带「使用中」标记，游客卡登录为胶囊按钮，深浅色分别适配。",
+            ]),
+        ]),
+        Entry(version: "1.2.7", date: "2026-12-25", sections: [
+            Section(kind: .improved, items: [
+                "切歌再提速：追赶等待、错峰、探活与格式探测全面收紧，下一首预加载和地址预热提前，手动切歌更容易命中已备好的播放器。",
+                "设置「维护与诊断」新增「切歌计时」，显示上一首从点按到出声的总耗时与各段耗时。",
+            ]),
+        ]),
+        Entry(version: "1.2.6", date: "2026-12-25", sections: [
+            Section(kind: .fixed, items: [
+                "小组件切歌跟不上、停在上一首：改为一首歌只刷新一次不再烧系统刷新预算，自然播完小组件自己翻到下一首。",
+                "设置里可看小组件今日刷新次数。",
+            ]),
+        ]),
+    ]
+
+    /// Notes for the running version; falls back to the newest entry not
+    /// newer than it, so a build whose entry was forgotten still shows the
+    /// latest known notes instead of nothing.
+    static var current: Entry? {
+        let version = ReleaseChecker.currentVersion
+        return entries.first { !ReleaseChecker.isNewer($0.version, than: version) }
+            ?? entries.first
+    }
+
+    static let lastSeenVersionKey = "whatsNew.lastSeenVersion"
+}
+
+/// The announcement sheet itself: version header, then 修复 / 优化 / 新增
+/// sections with icon badges. Used both for the once-per-update launch
+/// presentation and from 关于猫乐.
+struct WhatsNewView: View {
+    let entry: WhatsNew.Entry
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    ForEach(entry.sections) { section in
+                        sectionView(section)
+                    }
+                    Text("完整更新记录见 GitHub 仓库的版本发布页。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("更新公告")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("知道了") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "megaphone.fill")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 52, height: 52)
+                .background(
+                    LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.72)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .shadow(color: Theme.accent.opacity(0.35), radius: 5, y: 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("猫乐 \(entry.version)")
+                    .font(.title3.bold())
+                Text("\(entry.date) · 本版更新内容")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func sectionView(_ section: WhatsNew.Section) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: section.kind.systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        LinearGradient(colors: [section.kind.tint, section.kind.tint.opacity(0.72)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(section.kind.rawValue)
+                    .font(.headline)
+            }
+            ForEach(section.items, id: \.self) { item in
+                HStack(alignment: .top, spacing: 8) {
+                    Circle()
+                        .fill(section.kind.tint)
+                        .frame(width: 6, height: 6)
+                        .padding(.top, 7)
+                        .accessibilityHidden(true)
+                    Text(item)
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// Presents the announcement once on the first launch after an update.
+///
+/// A brand-new install does not get it (the onboarding guide owns that
+/// launch; the version is simply marked seen). It also waits for the
+/// disclaimer/onboarding and the update sheet so sheets never fight:
+/// if either is up, the announcement stays pending for the next launch
+/// instead of being silently dropped.
+struct WhatsNewPresenter: ViewModifier {
+    @AppStorage(WhatsNew.lastSeenVersionKey) private var lastSeenVersion = ""
+    @AppStorage("onboarding.completed") private var onboardingCompleted = false
+    @AppStorage(Disclaimer.acceptedVersionKey) private var acceptedDisclaimer = 0
+    @State private var isPresented = false
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                guard !CodaPaths.isOfflineUITest else { return }
+                let version = ReleaseChecker.currentVersion
+                guard lastSeenVersion != version, WhatsNew.current != nil else { return }
+                // Fresh install: onboarding has not run yet, so there is no
+                // "update" to announce. Mark seen and stay out of its way.
+                guard onboardingCompleted || !lastSeenVersion.isEmpty else {
+                    lastSeenVersion = version
+                    return
+                }
+                // Let onboarding / the update sheet go first; retry next launch.
+                guard acceptedDisclaimer >= Disclaimer.version else { return }
+                #if os(iOS)
+                guard !IOSUpdater.shared.showSheet else { return }
+                #endif
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                #if os(iOS)
+                guard !IOSUpdater.shared.showSheet else { return }
+                #endif
+                isPresented = true
+            }
+            .sheet(isPresented: $isPresented, onDismiss: {
+                lastSeenVersion = ReleaseChecker.currentVersion
+            }) {
+                if let entry = WhatsNew.current {
+                    WhatsNewView(entry: entry)
+                }
+            }
+    }
+}

@@ -153,6 +153,52 @@ enum LyricsAnnotation: String, CaseIterable, Identifiable {
     }
 }
 
+/// Player progress-bar style （进度条样式）, switchable in
+/// 设置 › 外观、歌词与交互. All styles keep the dancing waveform,
+/// the chorus marker and drag-to-seek; only the drawing differs.
+enum ProgressBarStyle: String, CaseIterable, Identifiable {
+    /// 版本一：上下镜像柱，蓝→紫→粉渐变，白色竖线进度头（默认）。
+    case mirroredGradient
+    /// 版本二：5 行点阵按律动点亮，青→紫渐变，空心圈进度头。
+    case dotMatrix
+    /// 版本三：平滑曲线加半透明面积填充，发光点沿曲线走。
+    case flowingRibbon
+    /// 版本四：极光玻璃——青绿紫极光带柔光晕染，玻璃高光线。
+    case auroraGlass
+    /// 版本五：鎏金细线——香槟金细柱加金线贯穿，克制高级。
+    case gildedLine
+    /// 版本六：星尘——细柱化作星点，播放处星光闪烁拖尾。
+    case stardust
+    /// 版本七：霓虹光轨——双层霓虹光带，已播段强光未播暗轨。
+    case neonTrack
+    /// 版本八：墨金山水——水墨山峦面积，金线描边。
+    case inkGold
+    /// 版本九：冰晶棱镜——菱形切面，冰蓝折射。
+    case icePrism
+    /// 版本十：彩虹琉璃——玻璃管内虹彩液体，液面随
+    /// 音律晃荡，弯月面发亮，管下焦散彩光。
+    case rainbowMarquee
+
+    var id: String { rawValue }
+
+
+
+    var title: String {
+        switch self {
+        case .mirroredGradient: return String(localized: "镜像渐变")
+        case .dotMatrix: return String(localized: "点阵波形")
+        case .flowingRibbon: return String(localized: "流光丝带")
+        case .auroraGlass: return String(localized: "极光玻璃")
+        case .gildedLine: return String(localized: "鎏金细线")
+        case .stardust: return String(localized: "星尘")
+        case .neonTrack: return String(localized: "霓虹光轨")
+        case .inkGold: return String(localized: "墨金山水")
+        case .icePrism: return String(localized: "冰晶棱镜")
+        case .rainbowMarquee: return String(localized: "彩虹琉璃")
+        }
+    }
+}
+
 @MainActor
 final class SettingsManager: ObservableObject {
     static let shared = SettingsManager()
@@ -224,6 +270,8 @@ final class SettingsManager: ObservableObject {
         static let bottomBarScrollShrink = "settings.bottomBarScrollShrinkEnabled"
         static let bottomBarSyncedLyrics = "settings.bottomBarSyncedLyricsEnabled"
         static let twoFingerLongPressQuickPanel = "settings.twoFingerLongPressQuickPanelEnabled"
+        /// Player progress-bar style (five switchable drawings).
+        static let progressBarStyle = "settings.progressBarStyle"
     }
 
     @Published var audioQuality: AudioQuality {
@@ -579,6 +627,12 @@ final class SettingsManager: ObservableObject {
                                       forKey: Keys.twoFingerLongPressQuickPanel)
         }
     }
+    /// Player progress-bar style. Defaults to the mirrored
+    /// gradient; a stored style that no longer exists falls back
+    /// to it too.
+    @Published var progressBarStyle: ProgressBarStyle {
+        didSet { UserDefaults.standard.set(progressBarStyle.rawValue, forKey: Keys.progressBarStyle) }
+    }
     private init() {
         let defaults = UserDefaults.standard
         audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init(rawValue:)) ?? .exhigh
@@ -655,5 +709,7 @@ final class SettingsManager: ObservableObject {
             defaults.object(forKey: Keys.bottomBarSyncedLyrics) as? Bool ?? false
         twoFingerLongPressQuickPanelEnabled =
             defaults.object(forKey: Keys.twoFingerLongPressQuickPanel) as? Bool ?? true
+        progressBarStyle = defaults.string(forKey: Keys.progressBarStyle)
+            .flatMap(ProgressBarStyle.init(rawValue:)) ?? .mirroredGradient
     }
 }

@@ -13,6 +13,7 @@ struct AboutSections<LicensesRoute: Hashable>: View {
     let licensesRoute: LicensesRoute
     @Binding var showsDisclaimer: Bool
     private let info = AppAboutInfo()
+    @State private var showsWhatsNew = false
 
     var body: some View {
         Section {
@@ -53,6 +54,29 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             }
             .textSelection(.enabled)
             AboutUpdateRows()
+            Button {
+                showsWhatsNew = true
+            } label: {
+                HStack(spacing: Theme.Spacing.control) {
+                    AboutIconBadge(systemImage: "megaphone.fill", tint: .pink)
+                    Text("本版更新内容")
+                    Spacer(minLength: 8)
+                    Text(info.version)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $showsWhatsNew) {
+                if let entry = WhatsNew.current {
+                    WhatsNewView(entry: entry)
+                }
+            }
             if let url = info.websiteURL {
                 AboutLinkRow(title: "官网", systemImage: "globe", tint: Theme.accent,
                              detail: AppAboutInfo.displayAddress(url), url: url)

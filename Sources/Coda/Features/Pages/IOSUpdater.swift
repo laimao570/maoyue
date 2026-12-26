@@ -217,6 +217,18 @@ struct IOSUpdaterSheet: View {
                     Text("当前版本 \(ReleaseChecker.currentVersion)")
                         .font(Theme.Typography.caption).foregroundStyle(.secondary)
                 }
+                if let notes = release.notes {
+                    ScrollView {
+                        Text(notes)
+                            .font(Theme.Typography.caption)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 180)
+                    .padding(12)
+                    .background(.quaternary.opacity(0.5),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
                 Text("已装 TrollStore（巨魔）将自动安装；否则用「下载 IPA」手动侧载")
                     .font(Theme.Typography.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
