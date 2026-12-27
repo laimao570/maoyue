@@ -3,14 +3,23 @@ import CoreGraphics
 import Foundation
 import os
 
-/// Turns a downloaded MV into a silent, seamless 3:4 highlight loop:
-/// the most active 8–12 seconds away from the intro/outro, centre-cropped
-/// to 720x960, with the head cross-faded over the tail so the loop point
-/// has no visible cut. H.264 MP4, a few megabytes.
+/// Turns a downloaded MV into a silent, seamless highlight loop:
+/// the most active 8–12 seconds away from the intro/outro, at the
+/// MV's own aspect fitted inside 720x960, with the head cross-faded
+/// over the tail so the loop point has no visible cut. H.264 MP4,
+/// a few megabytes.
+///
+/// The loop is deliberately NOT reframed to 3:4 here: the old
+/// aspect-fill centre-crop to 720x960 baked a ~44% side crop of a
+/// wide MV into the file, and the lock poster then showed faces
+/// and staging clipped at both edges. NowPlayingManager's
+/// conversion fits the complete frame over a blurred fill for
+/// whichever animated-artwork key the poster switch selects.
 enum MVCoverRenderer {
     private static let log = Logger(subsystem: "com.maoyue.app", category: "mv-cover")
 
-    private static let renderSize = CGSize(width: 720, height: 960)
+    /// Bounding box the complete MV frame is fitted inside.
+    private static let maximumRenderSize = CGSize(width: 720, height: 960)
     private static let framesPerSecond: Int32 = 30
     private static let fadeSeconds: Double = 0.5
     private static let maximumOutputBytes: Int64 = 15 * 1024 * 1024
@@ -61,10 +70,14 @@ enum MVCoverRenderer {
         let start = await highlightStart(asset: asset, duration: duration, clip: clip, token: token)
         if token.isCancelled { throw Failure.exportFailed }
 
+        let renderSize = Self.outputSize(
+            naturalSize: naturalSize, preferredTransform: preferredTransform)
         let composition = try makeComposition(
             track: track, start: start, clip: clip,
-            naturalSize: naturalSize, preferredTransform: preferredTransform)
-        try await export(composition, to: destination, token: token)
+            naturalSize: naturalSize, preferredTransform: preferredTransform,
+            renderSize: renderSize)
+        try await export(composition, renderSize: renderSize,
+                         to: destination, token: token)
     }
 
     // MARK: - Highlight selection
@@ -173,7 +186,8 @@ enum MVCoverRenderer {
     /// last frame therefore equals the first, and the loop is seamless.
     private static func makeComposition(
         track: AVAssetTrack, start: Double, clip: Double,
-        naturalSize: CGSize, preferredTransform: CGAffineTransform
+        naturalSize: CGSize, preferredTransform: CGAffineTransform,
+        renderSize: CGSize
     ) throws -> (composition: AVMutableComposition,
                  videoComposition: AVMutableVideoComposition,
                  tracks: [AVCompositionTrack]) {
@@ -201,8 +215,9 @@ enum MVCoverRenderer {
             throw Failure.unusableSource
         }
 
-        let transform = fillTransform(naturalSize: naturalSize,
-                                      preferredTransform: preferredTransform)
+        let transform = fitTransform(naturalSize: naturalSize,
+                                     preferredTransform: preferredTransform,
+                                     renderSize: renderSize)
         func layer(_ compositionTrack: AVCompositionTrack) -> AVMutableVideoCompositionLayerInstruction {
             let instruction = AVMutableVideoCompositionLayerInstruction(
                 assetTrack: compositionTrack)
@@ -235,17 +250,39 @@ enum MVCoverRenderer {
         return (composition, videoComposition, [body, head])
     }
 
-    /// Aspect-fill into 720x960, centred: the middle of the frame survives,
-    /// which is where the performer is in nearly every MV.
-    private static func fillTransform(
+    /// The MV's displayed size fitted inside the bounding box,
+    /// even dimensions for H.264. A 16:9 MV renders 720x404; a
+    /// vertical MV renders at most 720x960. Never upscaled past
+    /// the source.
+    private static func outputSize(
         naturalSize: CGSize, preferredTransform: CGAffineTransform
+    ) -> CGSize {
+        let displayed = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform)
+        guard displayed.width > 0, displayed.height > 0 else {
+            return maximumRenderSize
+        }
+        let scale = min(maximumRenderSize.width / displayed.width,
+                        maximumRenderSize.height / displayed.height, 1)
+        func even(_ value: CGFloat) -> CGFloat {
+            max(2, (value / 2).rounded(.down) * 2)
+        }
+        return CGSize(width: even(displayed.width * scale),
+                      height: even(displayed.height * scale))
+    }
+
+    /// Aspect-fit into the render size, centred: the complete
+    /// frame survives, nothing cropped, nothing stretched.
+    private static func fitTransform(
+        naturalSize: CGSize, preferredTransform: CGAffineTransform,
+        renderSize: CGSize
     ) -> CGAffineTransform {
         let displayed = CGRect(origin: .zero, size: naturalSize)
             .applying(preferredTransform)
         guard displayed.width > 0, displayed.height > 0 else {
             return preferredTransform
         }
-        let scale = max(renderSize.width / displayed.width,
+        let scale = min(renderSize.width / displayed.width,
                         renderSize.height / displayed.height)
         let placement = CGAffineTransform(
             a: scale, b: 0, c: 0, d: scale,
@@ -257,11 +294,12 @@ enum MVCoverRenderer {
     // MARK: - Export
 
     /// Reader/writer rather than an export preset, so the codec, size and
-    /// bitrate are exactly H.264 720x960 at a few megabytes, silent.
+    /// bitrate are exactly H.264 at the fitted size, a few megabytes, silent.
     private static func export(
         _ built: (composition: AVMutableComposition,
                   videoComposition: AVMutableVideoComposition,
                   tracks: [AVCompositionTrack]),
+        renderSize: CGSize,
         to destination: URL, token: CoverWorkToken
     ) async throws {
         let temporary = destination.deletingLastPathComponent()

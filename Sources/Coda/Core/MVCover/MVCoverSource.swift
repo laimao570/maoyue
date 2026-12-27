@@ -38,7 +38,12 @@ struct MVCoverQQCredentials: Sendable {
 }
 
 /// Finds and downloads a song's MV across platforms: NetEase (attached MV
-/// id, else MV search), then strictly matched QQ Music, then Kugou. Qishui
+/// id, else MV search), then strictly matched QQ Music, Kugou, and finally Bilibili.
+/// Official MVs always rank first; when no official MV exists anywhere,
+/// other-channel videos are accepted too (2026-12-27: 不是官方 MV 也行) —
+/// still strictly matched on title+artist, with covers / live takes /
+/// accompaniment / teaching uploads rejected and duration checked so the
+/// MV can be aligned to the lyrics. Qishui
 /// and Bodian expose no official-MV endpoint in their APIs, so they are not
 /// searched. The download is a temporary file the caller deletes after
 /// rendering; nil on any failure.
@@ -87,6 +92,15 @@ struct MVCoverSource: Sendable {
            let file = await download(candidate) {
             return file
         }
+        if let candidate = await bilibiliCandidate(for: query),
+           let file = await download(candidate) {
+            return file
+        }
+        // Last resort: non-official Kugou uploads (UGC), same strict match.
+        if let candidate = await kugouCandidate(for: query, allowUGC: true),
+           let file = await download(candidate) {
+            return file
+        }
         return nil
     }
 
@@ -95,7 +109,8 @@ struct MVCoverSource: Sendable {
     /// weapi `/song/enhance/play/mv/url` (the endpoint behind the public
     /// `/mv/url?id=&r=` shape), through the app's own client so the login
     /// cookies and weapi signing are the ones playback already uses.
-    /// `r` is the requested resolution tier; 720 is plenty for a 720x960 crop.
+    /// `r` is the requested resolution tier; 720 is plenty for the
+    /// complete-frame highlight loop fitted inside 720x960.
     private func neteaseCandidate(mvID: Int) async -> Candidate? {
         for resolution in [720, 480] {
             guard let data = try? await NeteaseClient.shared.weapi(
@@ -139,11 +154,13 @@ struct MVCoverSource: Sendable {
     // MARK: - Kugou
 
     /// Kugou MV search (`mvsearch.kugou.com/mv_search`), then the tracker
-    /// endpoint resolves the MvHash to per-quality MP4 URLs. Only official,
-    /// non-UGC hits with exact title+singer match are accepted; the remark
+    /// endpoint resolves the MvHash to per-quality MP4 URLs. Official hits
+    /// rank first; UGC uploads are only accepted on the explicit fallback
+    /// pass after every official channel missed. Exact title+singer match
+    /// is always required; the remark
     /// field carries variant tags (伴奏版/TV版/现场…) and is rejected the
     /// same way as title variants.
-    private func kugouCandidate(for query: MVCoverQuery) async -> Candidate? {
+    private func kugouCandidate(for query: MVCoverQuery, allowUGC: Bool = false) async -> Candidate? {
         guard let artist = query.artists.first else { return nil }
         var components = URLComponents(string: "https://mvsearch.kugou.com/mv_search")!
         components.queryItems = [
@@ -155,12 +172,12 @@ struct MVCoverSource: Sendable {
               let json = await getJSON(url),
               let lists = Self.array(Self.dictionary(json["data"])?["lists"])
         else { return nil }
-        // Official first, then the rest; UGC uploads are never the MV.
+        // Official first, then the rest.
         let ordered = lists.sorted {
             (Self.int($0["IsOfficial"]) ?? 0) > (Self.int($1["IsOfficial"]) ?? 0)
         }
         for hit in ordered.prefix(12) {
-            guard (Self.int(hit["IsUgc"]) ?? 0) == 0,
+            guard allowUGC || (Self.int(hit["IsUgc"]) ?? 0) == 0,
                   let name = Self.string(hit["MvName"]),
                   let hash = Self.string(hit["MvHash"]),
                   !Self.isRejectedVariant(name, query: query),
@@ -206,16 +223,148 @@ struct MVCoverSource: Sendable {
         return nil
     }
 
-    private func getJSON(_ url: URL) async -> [String: Any]? {
+    private func getJSON(_ url: URL, cookie: String = "") async -> [String: Any]? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         request.setValue(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
                 + "(KHTML, like Gecko) Version/18.0 Safari/605.1.15",
             forHTTPHeaderField: "User-Agent")
+        if !cookie.isEmpty {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+            request.setValue("https://www.bilibili.com/",
+                             forHTTPHeaderField: "Referer")
+        }
         guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return Self.jsonObject(data)
+    }
+
+    // MARK: - Bilibili (other-channel fallback)
+
+    /// Bilibili as the other-channel fallback (2026-12-27): official
+    /// MVs are often uploaded there by the label when NetEase/QQ/Kugou
+    /// have none, and when there is no official MV anywhere a plain
+    /// video upload of the song is accepted too. Strictly matched —
+    /// title must carry both the
+    /// song title and the artist, variant markers （教学/弹唱/翻唱/
+    /// 现场/伴奏/听歌…) are rejected, duration must sit near the
+    /// song (MV intros run long, so up to +150s), and hits
+    /// labelled 官方MV / Official MV rank first. Playback uses
+    /// the public html5 playurl (mp4, no login; ~360-480p).
+    /// Kuwo's MV search answers "request is illegal" without its
+    /// web anti-bot token, Migu 403s, and YouTube has no keyless
+    /// stable extraction — those channels are not wired up.
+    private func bilibiliCandidate(for query: MVCoverQuery) async -> Candidate? {
+        guard let artist = query.artists.first else { return nil }
+        // Anonymous buvid cookie: search 412s without it.
+        guard let spi = await getJSON(URL(string:
+                "https://api.bilibili.com/x/frontend/finger/spi")!),
+              let buvid = Self.string(Self.dictionary(spi["data"])?["b_3"])
+        else { return nil }
+        let cookie = "buvid3=\(buvid)"
+        let extraRejects = ["教学", "弹唱", "吉他", "尤克里里", "听歌",
+                            "hires", "hi-res", "无损", "英文版", "日文版",
+                            "韩文版", "reaction", "解析", "盘点", "合集",
+                            "翻唱", "cover", "现场", "live", "伴奏",
+                            "纯音乐", "karaoke", "ktv", "消音", "无人声"]
+        let wantedTitle = MotionCoverMatcher.normalized(query.title)
+        let wantedArtist = MotionCoverMatcher.normalized(artist)
+        struct Hit { let bvid: String; let score: Int }
+        var hits: [Hit] = []
+        var seen = Set<String>()
+        // Official first: search labelled 官方MV, then widen to any MV /
+        // video upload of the same song (不是官方 MV 也行). Both passes
+        // share the strict title+artist match and variant rejects below;
+        // official-labelled hits simply score higher and play first.
+        for keyword in ["\(query.title) \(artist) 官方MV",
+                        "\(query.title) \(artist) MV"] {
+            var components = URLComponents(string:
+                "https://api.bilibili.com/x/web-interface/search/type")!
+            components.queryItems = [
+                URLQueryItem(name: "search_type", value: "video"),
+                URLQueryItem(name: "keyword", value: keyword),
+                URLQueryItem(name: "page", value: "1"),
+            ]
+            guard let searchURL = components.url,
+                  let json = await getJSON(searchURL, cookie: cookie),
+                  Self.int(json["code"]) == 0,
+                  let results = Self.array(
+                    Self.dictionary(json["data"])?["result"])
+            else { continue }
+            for hit in results.prefix(20) {
+                guard let bvid = Self.string(hit["bvid"]),
+                      !seen.contains(bvid),
+                      let rawTitle = Self.string(hit["title"]) else { continue }
+                seen.insert(bvid)
+                let title = rawTitle
+                    .replacingOccurrences(of: "<em class=\"keyword\">", with: "")
+                    .replacingOccurrences(of: "</em>", with: "")
+                let normalized = MotionCoverMatcher.normalized(title)
+                guard normalized.contains(wantedTitle),
+                      normalized.contains(wantedArtist),
+                      !Self.isRejectedVariant(title, query: query),
+                      !extraRejects.contains(where: {
+                          normalized.contains($0)
+                              && !wantedTitle.contains($0) })
+                else { continue }
+                if query.duration > 0,
+                   let duration = Self.parseClock(Self.string(hit["duration"])),
+                   duration < query.duration - 20
+                       || duration > query.duration + 150 { continue }
+                var score = 0
+                if normalized.contains("官方mv") || normalized.contains("officialmv")
+                    || normalized.contains("officialmusicvideo") { score += 4 }
+                if normalized.contains("mv") { score += 2 }
+                // Lyric-only uploads are a last resort among videos.
+                if normalized.contains("歌词") { score -= 1 }
+                hits.append(Hit(bvid: bvid, score: score))
+            }
+            // An official-labelled hit in hand is enough; only widen the
+            // search when nothing official turned up.
+            if hits.contains(where: { $0.score >= 4 }) { break }
+        }
+        guard !hits.isEmpty else { return nil }
+        for hit in hits.sorted(by: { $0.score > $1.score }).prefix(3) {
+            var page = URLComponents(string:
+                "https://api.bilibili.com/x/player/pagelist")!
+            page.queryItems = [URLQueryItem(name: "bvid", value: hit.bvid)]
+            guard let pageURL = page.url,
+                  let pageJSON = await getJSON(pageURL, cookie: cookie),
+                  let cid = Self.int(Self.array(pageJSON["data"])?.first?["cid"])
+            else { continue }
+            var play = URLComponents(string:
+                "https://api.bilibili.com/x/player/playurl")!
+            play.queryItems = [
+                URLQueryItem(name: "bvid", value: hit.bvid),
+                URLQueryItem(name: "cid", value: String(cid)),
+                URLQueryItem(name: "qn", value: "64"),
+                URLQueryItem(name: "fnval", value: "1"),
+                URLQueryItem(name: "platform", value: "html5"),
+                URLQueryItem(name: "high_quality", value: "1"),
+            ]
+            guard let playURL = play.url,
+                  let playJSON = await getJSON(playURL, cookie: cookie),
+                  let durl = Self.array(
+                    Self.dictionary(playJSON["data"])?["durl"])?.first,
+                  let address = Self.string(durl["url"]),
+                  let stream = Self.webURL(address) else { continue }
+            let size = Int64(Self.int(durl["size"]) ?? 0)
+            if size == 0 || size <= Self.maximumDownloadBytes {
+                return Candidate(
+                    url: stream,
+                    referer: "https://www.bilibili.com/video/\(hit.bvid)",
+                    cookie: cookie)
+            }
+        }
+        return nil
+    }
+
+    private static func parseClock(_ text: String?) -> TimeInterval? {
+        guard let text else { return nil }
+        let parts = text.split(separator: ":").compactMap { Double($0) }
+        guard !parts.isEmpty else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1 }
     }
 
     // MARK: - QQ Music

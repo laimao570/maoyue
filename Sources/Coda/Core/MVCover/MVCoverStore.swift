@@ -30,13 +30,26 @@ final class MVCoverStore {
          now: @escaping () -> Date = Date.init) {
         self.directory = directory
         self.now = now
+        // The pre-v2 cache holds aspect-fill centre-cropped
+        // 720x960 loops; drop it so no cropped loop is reused
+        // (and its budget is not orphaned in Caches).
+        if directory == Self.defaultDirectory {
+            try? FileManager.default.removeItem(at: Self.legacyDirectory)
+        }
         entries = (try? JSONDecoder().decode(
             [String: Entry].self,
             from: Data(contentsOf: Self.index(in: directory)))) ?? [:]
     }
 
-    /// caches/com.maoyue.app/mv-covers, next to the motion cache.
+    /// caches/com.maoyue.app/mv-covers-v2, next to the motion
+    /// cache. v2 loops keep the complete MV frame at its own
+    /// aspect; v1 loops were centre-cropped to 3:4.
     nonisolated static var defaultDirectory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("com.maoyue.app/mv-covers-v2", isDirectory: true)
+    }
+
+    private nonisolated static var legacyDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.maoyue.app/mv-covers", isDirectory: true)
     }
@@ -96,7 +109,29 @@ final class MVCoverStore {
         let destination = directory.appendingPathComponent(name)
 
         var rendered = false
-        if let source = await MVCoverSource().downloadMV(for: query, qq: qq) {
+        // Player page is downloading this MV right now: wait for
+        // its file (bounded, token-cancelled on skip) rather than
+        // pulling the same MV down twice at once.
+        var waited = 0
+        while FullMVStore.shared.cachedFull(for: track) == nil,
+              FullMVStore.shared.isDownloadingFull(for: track),
+              !token.isCancelled, waited < 120 {
+            try? await Task.sleep(for: .milliseconds(500))
+            waited += 1
+        }
+        // Reuse the player page's cached full MV when present:
+        // the lock-screen highlight then needs no second download
+        // of the same MV (the old ensureHighlight path downloaded
+        // it twice, which is why it was switched off and the lock
+        // loop never got made). The cached file is never deleted.
+        if let full = FullMVStore.shared.cachedFull(for: track) {
+            if !token.isCancelled {
+                try? FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true)
+                rendered = await MVCoverRenderer.render(source: full, to: destination,
+                                                         token: token)
+            }
+        } else if let source = await MVCoverSource().downloadMV(for: query, qq: qq) {
             defer { try? FileManager.default.removeItem(at: source) }
             if !token.isCancelled {
                 try? FileManager.default.createDirectory(

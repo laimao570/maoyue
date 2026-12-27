@@ -304,7 +304,7 @@ final class KugouMusicAPI {
             globalID = Self.string(info?["global_collection_id"])
         }
         guard !globalID.isEmpty, !globalID.hasPrefix("gcid_") else { throw ProviderRequestError.unknown("未能获取酷狗歌单收藏信息，请刷新后重试") }
-        let auth = KugouMusicAuth.shared
+        let auth = playlistIdentity
         let response = try await upstreamRequest("/v3/get_list_info", method: "POST",
             data: ["data": [["global_collection_id": globalID]], "userid": Int(auth.userId) ?? 0, "token": auth.token],
             headers: ["x-router": "pubsongs.kugou.com"])
@@ -2548,11 +2548,12 @@ final class KugouMusicAPI {
             "kg-thash": "5d816a0",
             "kg-rec": "1",
             "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
-            "dfid": KugouMusicAuth.shared.dfid,
-            "mid": KugouMusicAuth.shared.mid,
+            "dfid": playlistCredentials == nil ? KugouMusicAuth.shared.dfid : playlistIdentity.dfid,
+            "mid": playlistCredentials == nil ? KugouMusicAuth.shared.mid : playlistIdentity.mid,
             "clienttime": final["clienttime"] ?? "",
         ]
-        if !KugouMusicAuth.shared.cookieHeader.isEmpty { requestHeaders["Cookie"] = KugouMusicAuth.shared.cookieHeader }
+        let cookieHeader = playlistCredentials == nil ? KugouMusicAuth.shared.cookieHeader : playlistIdentity.cookieHeader
+        if !cookieHeader.isEmpty { requestHeaders["Cookie"] = cookieHeader }
         headers.forEach { requestHeaders[$0.key] = $0.value }
         let response = try await request(path, baseURL: baseURL ?? gateway, method: method, params: final, body: body, headers: requestHeaders)
         if responseAsData { return response }
@@ -2593,6 +2594,24 @@ final class KugouMusicAPI {
     }
 
     private func upstreamBaseParams() -> [String: String] {
+        // An isolated instance (browsing another account) must send that
+        // account's identity, never the active session's.
+        if playlistCredentials != nil {
+            let auth = playlistIdentity
+            var params: [String: String] = [
+                "dfid": auth.dfid,
+                "mid": auth.mid,
+                "uuid": "-",
+                "appid": upstreamAppID,
+                "clientver": upstreamClientVersion,
+                "clienttime": "\(Int(Date().timeIntervalSince1970))",
+            ]
+            if !auth.userId.isEmpty, !auth.token.isEmpty {
+                params["token"] = auth.token
+                params["userid"] = auth.userId
+            }
+            return params
+        }
         let auth = KugouMusicAuth.shared
         var params: [String: String] = [
             "dfid": auth.dfid,
@@ -2614,18 +2633,20 @@ final class KugouMusicAPI {
     }
 
     private func upstreamHeaders(extra: [String: String] = [:]) -> [String: String] {
-        let auth = KugouMusicAuth.shared
+        let isolated = playlistCredentials != nil
+        let identity = playlistIdentity
         var headers: [String: String] = [
             "User-Agent": androidUA,
             "kg-rc": "1",
             "kg-thash": "5d816a0",
             "kg-rec": "1",
             "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
-            "dfid": auth.dfid,
-            "mid": auth.mid,
+            "dfid": isolated ? identity.dfid : KugouMusicAuth.shared.dfid,
+            "mid": isolated ? identity.mid : KugouMusicAuth.shared.mid,
         ]
-        if !auth.cookieHeader.isEmpty {
-            headers["Cookie"] = auth.cookieHeader
+        let cookieHeader = isolated ? identity.cookieHeader : KugouMusicAuth.shared.cookieHeader
+        if !cookieHeader.isEmpty {
+            headers["Cookie"] = cookieHeader
         }
         extra.forEach { headers[$0.key] = $0.value }
         return headers
@@ -2646,6 +2667,22 @@ final class KugouMusicAPI {
     }
 
     private func baseParams() -> [String: String] {
+        if playlistCredentials != nil {
+            let auth = playlistIdentity
+            var p = [
+                "dfid": auth.dfid,
+                "mid": auth.mid,
+                "uuid": "-",
+                "appid": appid,
+                "clientver": clientver,
+                "clienttime": "\(Int(Date().timeIntervalSince1970))",
+            ]
+            if !auth.userId.isEmpty, !auth.token.isEmpty {
+                p["token"] = auth.token
+                p["userid"] = auth.userId
+            }
+            return p
+        }
         let auth = KugouMusicAuth.shared
         var p = [
             "dfid": auth.dfid,

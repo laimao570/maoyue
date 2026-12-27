@@ -19,6 +19,8 @@ struct SettingsView: View {
     @State private var pendingStorageDeletion: StorageItem?
     @State private var automaticCacheLimitMB: Int?
     @State private var showsDisclaimer = false
+    @State private var settingsSearchText = ""
+    @State private var forceExpandedSections: Set<String> = []
     #if os(iOS)
     @State private var showsQuickPanel = false
     #endif
@@ -87,6 +89,32 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if !settingsSearchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Section {
+                        if settingsSearchResults.isEmpty {
+                            Text("没有找到相关设置")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(settingsSearchResults, id: \.title) { entry in
+                            if let page = entry.page {
+                                NavigationLink(value: page) {
+                                    settingsSearchRow(entry)
+                                }
+                                .pageFormNavigationRow()
+                            } else {
+                                Button {
+                                    forceExpandedSections.insert(entry.section)
+                                    settingsSearchText = ""
+                                } label: {
+                                    settingsSearchRow(entry)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } header: {
+                        Text("搜索结果")
+                    }
+                }
                 // 账号管理（卡片 + 添加/导出/导入，原样保留）
                 MusicAccountsSection(presentation: accountsPresentation)
                 #if DEBUG
@@ -94,7 +122,7 @@ struct SettingsView: View {
                 #endif
 
                 // 外观、歌词与交互
-                SettingsCollapsibleSection("外观、歌词与交互") {
+                SettingsCollapsibleSection("外观、歌词与交互", forceExpanded: forceExpandedSections.contains("外观、歌词与交互")) {
                     HStack(spacing: 12) {
                         SettingsRowLabel(icon: "paintbrush", title: "主题模式",
                                          subtitle: "跟随系统会根据设备外观自动切换浅色和深色主题。")
@@ -163,7 +191,7 @@ struct SettingsView: View {
                 }
 
                 // 播放、音效与歌单
-                SettingsCollapsibleSection("播放、音效与歌单") {
+                SettingsCollapsibleSection("播放、音效与歌单", forceExpanded: forceExpandedSections.contains("播放、音效与歌单")) {
                     #if os(iOS)
                     navRow(.playbackAudio, icon: "speaker.wave.2",
                            title: "播放与音频", value: settings.audioQuality.displayName)
@@ -178,7 +206,7 @@ struct SettingsView: View {
                 #endif
 
                 // 车载、耳机与锁屏
-                SettingsCollapsibleSection("车载、耳机与锁屏") {
+                SettingsCollapsibleSection("车载、耳机与锁屏", forceExpanded: forceExpandedSections.contains("车载、耳机与锁屏")) {
                     #if os(iOS)
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
                                       subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给Meowlody，点按岛会打开别的软件；想要岛归Meowlody请关闭此开关。",
@@ -209,7 +237,7 @@ struct SettingsView: View {
                 }
 
                 // 音源、存储与系统
-                SettingsCollapsibleSection("音源、存储与系统") {
+                SettingsCollapsibleSection("音源、存储与系统", forceExpanded: forceExpandedSections.contains("音源、存储与系统")) {
                     SettingsToggleRow(icon: "antenna.radiowaves.left.and.right", title: "官方源",
                                       subtitle: "关闭：使用自定义音源\n开启：使用当前选中帐号的官方源。部分歌曲需官方会员。",
                                       isOn: $settings.enableOfficialSource)
@@ -245,7 +273,7 @@ struct SettingsView: View {
 
                 // 关于收进二级页（洋洋定版）：主页只留一行入口，
                 // 版本/更新/链接/致谢/许可证/免责声明都在二级页。
-                SettingsCollapsibleSection("关于") {
+                SettingsCollapsibleSection("关于", forceExpanded: forceExpandedSections.contains("关于")) {
                     navRow(.about, icon: "info.circle", title: "关于 Meowlody",
                            value: AppAboutInfo().version)
                 }
@@ -254,6 +282,7 @@ struct SettingsView: View {
         }
         .pageFormStyle()
         .tint(Theme.accent)
+        .searchable(text: $settingsSearchText, prompt: "搜索设置")
         #if os(iOS)
         .compatListSpacing(section: 20, horizontalContentMargin: 4)
         #endif
@@ -310,6 +339,70 @@ struct SettingsView: View {
         }
     }
 
+    private struct SettingsSearchEntry {
+        let title: String
+        let subtitle: String
+        let section: String
+        let page: SettingsPage?
+    }
+
+    private var settingsSearchIndex: [SettingsSearchEntry] {
+        var entries: [SettingsSearchEntry] = [
+            .init(title: "主题模式", subtitle: "跟随系统 浅色 深色", section: "外观、歌词与交互", page: nil),
+            .init(title: "主界面环境背景", subtitle: "背景随封面颜色变化", section: "外观、歌词与交互", page: nil),
+            .init(title: "进度条样式", subtitle: "镜影流光 繁星点阵 虹彩琉璃 日月星辰 律动 高潮点", section: "外观、歌词与交互", page: nil),
+            .init(title: "歌词逐字跳动", subtitle: "整句提亮", section: "外观、歌词与交互", page: nil),
+            .init(title: "MV 完整播放（官方优先）", subtitle: "官方 MV 全屏 锁屏小封面", section: "外观、歌词与交互", page: nil),
+            .init(title: "底栏滚动自动收缩", subtitle: "小胶囊", section: "外观、歌词与交互", page: nil),
+            .init(title: "底栏实时同步歌词", subtitle: "迷你播放胶囊歌词", section: "外观、歌词与交互", page: nil),
+            .init(title: "双指长按打开快捷插件", subtitle: "快捷插件面板", section: "外观、歌词与交互", page: nil),
+            .init(title: "允许与其他应用同时播放", subtitle: "混音 灵动岛 锁屏卡", section: "车载、耳机与锁屏", page: nil),
+            .init(title: "桌面与锁屏小组件", subtitle: "小组件 封面 歌词 刷新", section: "车载、耳机与锁屏", page: nil),
+            .init(title: "车载 CarPlay", subtitle: "车机 锁屏 灵动岛", section: "车载、耳机与锁屏", page: nil),
+            .init(title: "官方源", subtitle: "自定义音源 会员", section: "音源、存储与系统", page: nil),
+            .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台", section: "音源、存储与系统", page: nil),
+            .init(title: "账号管理", subtitle: "添加账号 导出 导入 切换账号", section: "账号管理", page: nil),
+        ]
+        #if os(iOS)
+        entries += [
+            .init(title: "播放器界面", subtitle: "动态封面 第一层 第二层 MV 锁屏大海报 背景样式", section: "外观、歌词与交互", page: .playerAppearance),
+            .init(title: "全屏天际歌词", subtitle: "全屏歌词", section: "外观、歌词与交互", page: .skylineLyrics),
+            .init(title: "播放与音频", subtitle: "音质 音效 均衡器", section: "播放、音效与歌单", page: .playbackAudio),
+        ]
+        #endif
+        entries += [
+            .init(title: "Cover Flow", subtitle: "封面流", section: "外观、歌词与交互", page: .coverFlow),
+            .init(title: "听歌报告", subtitle: "听歌统计", section: "播放、音效与歌单", page: .listeningReport),
+            .init(title: "本地与服务器", subtitle: "本地音乐 WebDAV", section: "播放、音效与歌单", page: .localSources),
+            .init(title: "自定义音源", subtitle: "导入脚本 插件源", section: "音源、存储与系统", page: .customSources),
+            .init(title: "存储详情", subtitle: "缓存 歌曲缓存 上限 清理", section: "音源、存储与系统", page: .storage),
+            .init(title: "关于 Meowlody", subtitle: "版本 检查更新 致谢 许可证", section: "关于", page: .about),
+        ]
+        return entries
+    }
+
+    private var settingsSearchResults: [SettingsSearchEntry] {
+        let query = settingsSearchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return [] }
+        return settingsSearchIndex.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.subtitle.localizedCaseInsensitiveContains(query)
+                || $0.section.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func settingsSearchRow(_ entry: SettingsSearchEntry) -> some View {
+        HStack(spacing: 12) {
+            SettingsRowLabel(icon: "magnifyingglass", title: entry.title, subtitle: nil)
+            Spacer(minLength: 8)
+            Text(entry.section)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
+        }
+    }
+
     private func navRow(_ page: SettingsPage, icon: String, title: String, value: String?) -> some View {
         NavigationLink(value: page) {
             HStack(spacing: 12) {
@@ -344,17 +437,19 @@ enum SettingsLayout {
 /// 大标题左列全页一致对齐。
 struct SettingsCollapsibleSection<Content: View>: View {
     let title: String
+    var forceExpanded = false
     @State private var isExpanded = false
     @ViewBuilder var content: () -> Content
 
-    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, forceExpanded: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
+        self.forceExpanded = forceExpanded
         self.content = content
     }
 
     var body: some View {
         Section {
-            if isExpanded {
+            if isExpanded || forceExpanded {
                 content()
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }

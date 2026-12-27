@@ -63,7 +63,7 @@ final class FullMVStore {
             from: Data(contentsOf: Self.index(in: directory)))) ?? [:]
     }
 
-    /// caches/com.maoyue.app/full-mv, next to the mv-covers folder.
+    /// caches/com.maoyue.app/full-mv, next to the mv-covers-v2 folder.
     nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.maoyue.app/full-mv", isDirectory: true)
@@ -83,6 +83,14 @@ final class FullMVStore {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         touchIfStale(url)
         return url
+    }
+
+    /// True while this song's full MV is downloading for the
+    /// player page; the lock-screen highlight waits for that file
+    /// instead of downloading the same MV a second time.
+    func isDownloadingFull(for track: Track) -> Bool {
+        guard let key = MVCoverStore.songKey(track) else { return false }
+        return inflight[key] != nil
     }
 
     /// The saved highlight loop, without waiting. The lock screen's
