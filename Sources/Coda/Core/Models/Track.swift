@@ -9,18 +9,6 @@ struct ArtistRef: Codable, Hashable, Identifiable {
         self.name = name
     }
 
-    init(id: Int, name: String, platformSong: ProviderSong?, artists: [ArtistRef],
-         album: AlbumRef, durationMS: Int, alias: [String], transNames: [String],
-         fee: Int, mvID: Int, trackNo: Int, disc: String?, noCopyright: Bool,
-         isCloud: Bool, embeddedPrivilege: TrackPrivilege?) {
-        self.id = id; self.name = name; self.platformSong = platformSong
-        self.artists = artists; self.album = album; self.durationMS = durationMS
-        self.alias = alias; self.transNames = transNames; self.fee = fee
-        self.mvID = mvID; self.trackNo = trackNo; self.disc = disc
-        self.noCopyright = noCopyright; self.isCloud = isCloud
-        self.embeddedPrivilege = embeddedPrivilege
-    }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(Int.self, forKey: .id)) ?? 0
@@ -84,6 +72,18 @@ struct Track: Codable, Hashable, Identifiable {
     /// A user-owned track (imported file / WebDAV server). It has no
     /// platform song; `LocalSourceStore` resolves its playback URL by id
     /// before any platform request. Ids are stable and negative.
+    init(id: Int, name: String, platformSong: ProviderSong?, artists: [ArtistRef],
+         album: AlbumRef, durationMS: Int, alias: [String], transNames: [String],
+         fee: Int, mvID: Int, trackNo: Int, disc: String?, noCopyright: Bool,
+         isCloud: Bool, embeddedPrivilege: TrackPrivilege?) {
+        self.id = id; self.name = name; self.platformSong = platformSong
+        self.artists = artists; self.album = album; self.durationMS = durationMS
+        self.alias = alias; self.transNames = transNames; self.fee = fee
+        self.mvID = mvID; self.trackNo = trackNo; self.disc = disc
+        self.noCopyright = noCopyright; self.isCloud = isCloud
+        self.embeddedPrivilege = embeddedPrivilege
+    }
+
     init(localID: Int, name: String, artists: [ArtistRef], album: AlbumRef, durationMS: Int) {
         id = localID
         self.name = name
