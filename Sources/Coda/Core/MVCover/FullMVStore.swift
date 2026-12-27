@@ -52,6 +52,9 @@ final class FullMVStore {
     private let now: () -> Date
     private var entries: [String: Entry]
     private var inflight: [String: Task<URL?, Never>] = [:]
+    /// HTTP headers for remote stream URLs (referer/cookie),
+    /// keyed by absolute URL string; read by the MV player.
+    private(set) var streamHeaders: [String: [String: String]] = [:]
     private var generation = 0
 
     init(directory: URL = FullMVStore.defaultDirectory,
@@ -149,6 +152,30 @@ final class FullMVStore {
             ensureHighlightInBackground(track, token: token)
         }
         return url
+    }
+
+    /// Fastest MV URL: cached file instantly, otherwise the
+    /// resolved remote URL for online streaming right away —
+    /// never wait for the whole download, never cache-only.
+    /// The cache download races in the background so the next
+    /// play is local. Nil only when nothing strictly matches.
+    func fastestVideo(for track: Track, token: CoverWorkToken) async -> URL? {
+        if let cached = cachedFull(for: track) { return cached }
+        let query = MVCoverQuery(track: track)
+        let qq = MVCoverQQCredentials.current()
+        guard let candidate = await MVCoverSource()
+            .resolveCandidate(for: query, qq: qq),
+              !token.isCancelled else {
+            // Resolution found nothing streamable; fall back to
+            // the download path (it re-checks every source).
+            return await fullVideo(for: track, token: token,
+                                   ensureHighlight: false)
+        }
+        streamHeaders[candidate.url.absoluteString] = candidate.headers
+        // Cache race in background; streaming does not wait.
+        Task { _ = await self.fullVideo(for: track, token: token,
+                                        ensureHighlight: false) }
+        return candidate.url
     }
 
     /// Drops every full MV. The highlight cache is separate;

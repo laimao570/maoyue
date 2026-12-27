@@ -333,8 +333,8 @@ struct OfficialMVEntryButton: View {
         let identity = trackIdentity
         let token = CoverWorkGate.noteTrack(key: DynamicCoverModel.coverKey(track))
         Task { @MainActor in
-            let url = await FullMVStore.shared.fullVideo(
-                for: track, token: token, ensureHighlight: false)
+            let url = await FullMVStore.shared.fastestVideo(
+                for: track, token: token)
             // Live checks only: the generation must not have
             // moved on, and the player must still be on the song
             // this MV belongs to. Otherwise drop it silently —

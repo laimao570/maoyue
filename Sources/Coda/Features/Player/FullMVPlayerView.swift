@@ -274,7 +274,11 @@ private final class FullMVPlayerModel: ObservableObject {
                 self.syncTick()
             }
         }
-        let item = AVPlayerItem(url: url)
+        let headers = FullMVStore.shared.streamHeaders[url.absoluteString]
+        let asset = headers.map {
+            AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": $0])
+        } ?? AVURLAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
         itemStatus = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard let self else { return }
             let status = item.status

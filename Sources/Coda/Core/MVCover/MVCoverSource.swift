@@ -53,10 +53,32 @@ struct MVCoverSource: Sendable {
     /// Hard cap on the source download; a 720p MV is normally well under it.
     static let maximumDownloadBytes: Int64 = 80 * 1024 * 1024
 
-    private struct Candidate: Sendable {
+    struct Candidate: Sendable {
         let url: URL
         let referer: String
         let cookie: String
+        var headers: [String: String] {
+            var h = ["Referer": referer,
+                     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"]
+            if !cookie.isEmpty { h["Cookie"] = cookie }
+            return h
+        }
+    }
+    typealias MVStreamCandidate = Candidate
+
+    /// Fastest path (2026-12-27 洋洋哥哥定版：在线也可以缓存，
+    /// 怎么快怎么来，不用省流量）：resolve the first strictly
+    /// matched candidate URL WITHOUT downloading it, so the
+    /// player can stream it online immediately while the cache
+    /// download races in the background. Official first.
+    func resolveCandidate(for query: MVCoverQuery,
+                          qq: MVCoverQQCredentials) async -> Candidate? {
+        if query.mvID > 0, let c = await neteaseCandidate(mvID: query.mvID) { return c }
+        if let c = await neteaseSearchCandidate(for: query) { return c }
+        if let c = await qqCandidate(for: query, qq: qq) { return c }
+        if let c = await kugouCandidate(for: query) { return c }
+        if let c = await bilibiliCandidate(for: query) { return c }
+        return await kugouCandidate(for: query, allowUGC: true)
     }
 
     private let session: URLSession
