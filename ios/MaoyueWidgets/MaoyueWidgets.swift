@@ -408,23 +408,16 @@ struct MaoyueNowPlayingWidget: Widget {
             .systemSmall, .systemMedium,
             .accessoryRectangular, .accessoryCircular, .accessoryInline,
         ])
-        .maoyueFullBleed()
-    }
-}
-
-extension WidgetConfiguration {
-    /// iOS 17+ insets widget content by default margins, which
-    /// shrinks the big-poster cover and leaves the background
-    /// showing as a border. Disable the margins so the poster
-    /// fills the whole widget; the other styles pad themselves.
-    /// On iOS 16 there are no default margins to disable.
-    @WidgetConfigurationBuilder
-    func maoyueFullBleed() -> some WidgetConfiguration {
-        if #available(iOSApplicationExtension 17.0, *) {
-            contentMarginsDisabled()
-        } else {
-            self
-        }
+        // iOS 17+ insets widget content by default margins, which
+        // shrinks the big-poster cover and leaves the background
+        // showing as a border. Disable the margins so the poster
+        // fills the whole widget; the other styles pad themselves.
+        // `contentMarginsDisabled` is available since iOS 15 and
+        // is a no-op before iOS 17, so it compiles and runs as-is
+        // on the iOS 16 deployment target with no availability
+        // branch (WidgetConfiguration has no result builder for
+        // conditional branches).
+        .contentMarginsDisabled()
     }
 }
 
