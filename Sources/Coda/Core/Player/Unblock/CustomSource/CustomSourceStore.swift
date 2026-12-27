@@ -283,6 +283,9 @@ final class CustomSourceStore: ObservableObject {
         unload(source.id)
         do {
             try saveOrThrow()
+            // A new or replaced script must not inherit the old
+            // script's remembered misses (same name keeps the same id).
+            Task { await UnblockFailureMemory.shared.removeAll() }
         } catch {
             // Never report success for a source that did not reach disk:
             // it would vanish on relaunch and look like a failed import.
@@ -457,6 +460,7 @@ final class CustomSourceStore: ObservableObject {
     func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
         sources.move(fromOffsets: offsets, toOffset: destination)
         save()
+        Task { await UnblockFailureMemory.shared.removeAll() }
     }
 
     /// Reorders sources to the given id sequence (ids not named
@@ -472,6 +476,7 @@ final class CustomSourceStore: ObservableObject {
             return left == right ? lhs.offset < rhs.offset : left < right
         }.map(\.element)
         save()
+        Task { await UnblockFailureMemory.shared.removeAll() }
     }
 
     func remove(_ id: String) {
@@ -480,6 +485,7 @@ final class CustomSourceStore: ObservableObject {
         statuses[id] = nil
         updateNotices[id] = nil
         save()
+        Task { await UnblockFailureMemory.shared.removeAll() }
     }
 
     func reload(_ id: String) async {

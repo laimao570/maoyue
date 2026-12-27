@@ -29,17 +29,17 @@ struct ThemeSettingsSection: View {
                                 .frame(width: 64, height: 64)
                             Text(skin.title)
                                 .font(.caption.weight(skinRaw == skin.rawValue ? .bold : .regular))
-                                .foregroundStyle(skinRaw == skin.rawValue ? theme.accent : .secondary)
+                                .foregroundStyle(skinRaw == skin.rawValue ? theme.settingsAccent : .secondary)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(skinRaw == skin.rawValue ? theme.accent.opacity(0.12) : Color.primary.opacity(0.04))
+                                .fill(skinRaw == skin.rawValue ? theme.settingsAccent.opacity(0.12) : Color.primary.opacity(0.04))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(skinRaw == skin.rawValue ? theme.accent : Color.primary.opacity(0.10),
+                                .stroke(skinRaw == skin.rawValue ? theme.settingsAccent : Color.primary.opacity(0.10),
                                         lineWidth: skinRaw == skin.rawValue ? 2 : 1)
                         )
                     }
@@ -74,12 +74,12 @@ struct ThemeSettingsSection: View {
                                     if item == theme {
                                         Image(systemName: "checkmark")
                                             .font(.caption.bold())
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(item == .monochrome ? Color.black : Color.white)
                                     }
                                 }
                                 .overlay {
                                     Circle().strokeBorder(
-                                        item == theme ? item.accent : Color.primary.opacity(0.12),
+                                        item == theme ? item.settingsAccent : Color.primary.opacity(0.12),
                                         lineWidth: item == theme ? 2.5 : 1)
                                 }
                         }
@@ -107,7 +107,7 @@ struct ThemeSettingsSection: View {
         } header: {
             Text("皮肤与主题")
         } footer: {
-            Text("皮肤只换封面的装裱方式，官方动态封面与官方 MV 照常工作。桌面图标图案不变，只换底色；Meowlody 蓝是默认图标。")
+            Text("皮肤只换封面的装裱方式，官方动态封面照常工作。桌面图标图案不变，只换底色；Meowlody 蓝是默认图标。")
         }
     }
 
@@ -117,7 +117,7 @@ struct ThemeSettingsSection: View {
             .fill(theme.gradient)
             .overlay(Image(systemName: "music.note").foregroundStyle(.white))
             .frame(width: 56, height: 56)
-        sample.playerSkin(skin, isPlaying: false, accent: theme.accent, size: 56)
+        sample.playerSkin(skin, isPlaying: false, accent: theme.settingsAccent, size: 56)
     }
 
     #if os(iOS)

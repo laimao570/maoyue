@@ -176,7 +176,7 @@ struct NowPlayingView: View {
             await player.loadCurrentLyricsIfNeeded()
         }
         #endif
-        .onChange(of: player.currentTrack?.id) { _ in
+        .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in
             if playlistTrack != nil { playlistTrack = player.currentTrack }
             iPadComments = iPadPanel == .comments
                 ? player.currentTrack.map { SongCommentsStore(trackID: $0.id) } : nil
@@ -444,7 +444,7 @@ struct NowPlayingView: View {
                     registerPortraitControlsActivity()
                 }
             }
-            .onChange(of: player.currentTrack?.id) { _ in restartPortraitControlsIdleTimer() }
+            .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in restartPortraitControlsIdleTimer() }
             .onChange(of: player.isPlaying) { _ in registerPortraitControlsActivity() }
             .onChange(of: playerVoiceOverEnabled) { _ in registerPortraitControlsActivity() }
             .task(id: portraitControlsActivityGeneration) {
@@ -2216,7 +2216,7 @@ struct NowPlayingScrubber: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("nowPlayingProgress")
-        .onChange(of: player.currentTrack?.id) { _ in
+        .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in
             if isDragging {
                 cancelledDuringGesture = true
                 cancelScrubbing()
@@ -2326,7 +2326,7 @@ private struct LyricsSourceMenu: View {
     @EnvironmentObject private var player: PlayerService
 
     private var selectedSourceTitle: String {
-        let mode = LyricsSource.saved(for: player.currentTrack?.id ?? 0)
+        let mode = player.currentTrack.map { LyricsSource.saved(for: $0) } ?? .automatic
         if mode == .automatic && player.lyricsSourceLoading { return "自动优选中…" }
         guard let source = player.resolvedLyricsSource else { return "" }
         let wordTimed = player.lyrics?.lines.contains { ($0.words?.count ?? 0) > 1 } == true

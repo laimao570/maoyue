@@ -624,7 +624,7 @@ enum LyricCoverRenderer {
         // `foregroundRenderPending` instead of queueing here.
         var holdsHeavySlot = false
         if !lowPriority {
-            // Bounded wait: if another render (MV export, a hung
+            // Bounded wait: if another render (a hung export
             // writer) holds the slot past 8 s, render anyway
             // without it. Queueing unboundedly meant the second
             // lyric segment never rendered while the first 8 s

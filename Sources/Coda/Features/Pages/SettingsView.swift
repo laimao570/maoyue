@@ -20,7 +20,7 @@ struct SettingsView: View {
     @State private var automaticCacheLimitMB: Int?
     @State private var showsDisclaimer = false
     @State private var settingsSearchText = ""
-    @State private var forceExpandedSections: Set<String> = []
+    @State private var forceExpandTokens: [String: Int] = [:]
     #if os(iOS)
     @State private var showsQuickPanel = false
     #endif
@@ -103,7 +103,7 @@ struct SettingsView: View {
                                 .pageFormNavigationRow()
                             } else {
                                 Button {
-                                    forceExpandedSections.insert(entry.section)
+                                    forceExpandTokens[entry.section, default: 0] += 1
                                     settingsSearchText = ""
                                 } label: {
                                     settingsSearchRow(entry)
@@ -116,13 +116,14 @@ struct SettingsView: View {
                     }
                 }
                 // 账号管理（卡片 + 添加/导出/导入，原样保留）
-                MusicAccountsSection(presentation: accountsPresentation)
+                MusicAccountsSection(presentation: accountsPresentation,
+                                     forceExpandToken: forceExpandTokens["账号管理"] ?? 0)
                 #if DEBUG
                 TemporarySettingsSection(showOnboarding: { showsOnboardingPreview = true })
                 #endif
 
                 // 外观、歌词与交互
-                SettingsCollapsibleSection("外观、歌词与交互", forceExpanded: forceExpandedSections.contains("外观、歌词与交互")) {
+                SettingsCollapsibleSection("外观、歌词与交互", forceExpandToken: forceExpandTokens["外观、歌词与交互"] ?? 0) {
                     HStack(spacing: 12) {
                         SettingsRowLabel(icon: "paintbrush", title: "主题模式",
                                          subtitle: "跟随系统会根据设备外观自动切换浅色和深色主题。")
@@ -142,7 +143,7 @@ struct SettingsView: View {
                                       isOn: $settings.showMainWindowAmbientBackground)
                     HStack(spacing: 12) {
                         SettingsRowLabel(icon: "waveform", title: "进度条样式",
-                                         subtitle: "十一版可选：镜影流光、繁星点阵、流光织锦、极光轻纱、鎏金一线、漫天星尘、霓虹双轨、墨金千山、冰晶菱光、虹彩琉璃、日月星辰。律动、高潮点与拖动进度不变。")
+                                         subtitle: "七版可选：鎏金一线、日月星辰、流体胶囊、动态声波、律动波浪、高潮分段、光晕极光条。律动、高潮点与拖动进度不变。")
                         Spacer(minLength: 8)
                         Picker("进度条样式", selection: $settings.progressBarStyle) {
                             ForEach(ProgressBarStyle.allCases) { style in
@@ -171,9 +172,6 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "textformat", title: "歌词逐字跳动",
                                       subtitle: "关闭后歌词将整句提亮。",
                                       isOn: $settings.lyricsWordJumpEnabled)
-                    SettingsToggleRow(icon: "play.tv", title: "MV 完整播放（官方优先）",
-                                      subtitle: "已开启：播放页海报位置静音完整播放 MV（官方优先，没有官方时其他渠道视频也用），点 MV 或全屏按钮进全屏（可开声，开声时歌曲暂停不双声）；锁屏受 iOS 限制不挂 MV，还是小封面、不自动全屏。关闭后不加载 MV。",
-                                      isOn: $settings.mvCoverEnabled)
                     if UIDevice.current.userInterfaceIdiom == .phone {
                     SettingsToggleRow(icon: "capsule", title: "底栏滚动自动收缩",
                                       subtitle: "向下滚动页面时底栏收缩成小胶囊，向上滚动或回到顶部展开。中央胶囊下滑也可手动收缩，收缩后上滑展开。",
@@ -191,7 +189,7 @@ struct SettingsView: View {
                 }
 
                 // 播放、音效与歌单
-                SettingsCollapsibleSection("播放、音效与歌单", forceExpanded: forceExpandedSections.contains("播放、音效与歌单")) {
+                SettingsCollapsibleSection("播放、音效与歌单", forceExpandToken: forceExpandTokens["播放、音效与歌单"] ?? 0) {
                     #if os(iOS)
                     navRow(.playbackAudio, icon: "speaker.wave.2",
                            title: "播放与音频", value: settings.audioQuality.displayName)
@@ -206,7 +204,7 @@ struct SettingsView: View {
                 #endif
 
                 // 车载、耳机与锁屏
-                SettingsCollapsibleSection("车载、耳机与锁屏", forceExpanded: forceExpandedSections.contains("车载、耳机与锁屏")) {
+                SettingsCollapsibleSection("车载、耳机与锁屏", forceExpandToken: forceExpandTokens["车载、耳机与锁屏"] ?? 0) {
                     #if os(iOS)
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
                                       subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给Meowlody，点按岛会打开别的软件；想要岛归Meowlody请关闭此开关。",
@@ -237,13 +235,13 @@ struct SettingsView: View {
                 }
 
                 // 音源、存储与系统
-                SettingsCollapsibleSection("音源、存储与系统", forceExpanded: forceExpandedSections.contains("音源、存储与系统")) {
+                SettingsCollapsibleSection("音源、存储与系统", forceExpandToken: forceExpandTokens["音源、存储与系统"] ?? 0) {
                     SettingsToggleRow(icon: "antenna.radiowaves.left.and.right", title: "官方源",
-                                      subtitle: "关闭：使用自定义音源\n开启：使用当前选中帐号的官方源。部分歌曲需官方会员。",
+                                      subtitle: "开启：官方源与自定义/跨平台音源竞速，完整版优先、试听最后。\n关闭：先用自定义音源，找不到再用当前账号官方源兜底。部分歌曲需官方会员。",
                                       isOn: $settings.enableOfficialSource)
                     HStack(spacing: 12) {
                         SettingsRowLabel(icon: "arrow.triangle.swap", title: "音源链顺序",
-                                         subtitle: "官方、自定义与跨平台三档的尝试顺序；官方源关闭时只用自定义音源。")
+                                         subtitle: "竞速优先顺序：排前面的先出发、同等音质优先胜出；官方源关闭时先用自定义音源、官方兜底。")
                         Spacer(minLength: 8)
                         Picker("音源链顺序", selection: $settings.sourceChainOrder) {
                             ForEach(AudioSourceChainOrder.allCases) { order in
@@ -273,7 +271,7 @@ struct SettingsView: View {
 
                 // 关于收进二级页（洋洋定版）：主页只留一行入口，
                 // 版本/更新/链接/致谢/许可证/免责声明都在二级页。
-                SettingsCollapsibleSection("关于", forceExpanded: forceExpandedSections.contains("关于")) {
+                SettingsCollapsibleSection("关于", forceExpandToken: forceExpandTokens["关于"] ?? 0) {
                     navRow(.about, icon: "info.circle", title: "关于 Meowlody",
                            value: AppAboutInfo().version)
                 }
@@ -347,53 +345,239 @@ struct SettingsView: View {
     }
 
     private var settingsSearchIndex: [SettingsSearchEntry] {
+        // Every entry must land somewhere real: rows in this form expand
+        // their section, rows in a sub-page open that sub-page. Entries
+        // for settings that live outside Settings （睡眠定时/歌词翻译 in
+        // the player page) and for the other platform are not listed,
+        // because tapping them used to expand a section that does not
+        // contain the setting at all.
         var entries: [SettingsSearchEntry] = [
             .init(title: "主题模式", subtitle: "跟随系统 浅色 深色", section: "外观、歌词与交互", page: nil),
             .init(title: "主界面环境背景", subtitle: "背景随封面颜色变化", section: "外观、歌词与交互", page: nil),
-            .init(title: "进度条样式", subtitle: "镜影流光 繁星点阵 虹彩琉璃 日月星辰 律动 高潮点", section: "外观、歌词与交互", page: nil),
+            .init(title: "进度条样式", subtitle: "鎏金一线 日月星辰 流体胶囊 动态声波 律动波浪 高潮分段 光晕极光条 律动 高潮点", section: "外观、歌词与交互", page: nil),
+            .init(title: "官方源", subtitle: "自定义音源 会员 试听", section: "音源、存储与系统", page: nil),
+            .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台 竞速", section: "音源、存储与系统", page: nil),
+            .init(title: "歌曲缓存", subtitle: "缓存上限 存储空间 清理", section: "音源、存储与系统", page: nil),
+            .init(title: "账号管理", subtitle: "添加账号 导出 导入 切换账号 会员", section: "账号管理", page: nil),
+            .init(title: "检查更新", subtitle: "新版本 升级 更新公告 本版更新内容", section: "关于", page: .about),
+        ]
+        #if os(iOS)
+        entries += [
             .init(title: "歌词逐字跳动", subtitle: "整句提亮", section: "外观、歌词与交互", page: nil),
-            .init(title: "MV 完整播放（官方优先）", subtitle: "官方 MV 全屏 锁屏小封面", section: "外观、歌词与交互", page: nil),
             .init(title: "底栏滚动自动收缩", subtitle: "小胶囊", section: "外观、歌词与交互", page: nil),
             .init(title: "底栏实时同步歌词", subtitle: "迷你播放胶囊歌词", section: "外观、歌词与交互", page: nil),
             .init(title: "双指长按打开快捷插件", subtitle: "快捷插件面板", section: "外观、歌词与交互", page: nil),
             .init(title: "允许与其他应用同时播放", subtitle: "混音 灵动岛 锁屏卡", section: "车载、耳机与锁屏", page: nil),
             .init(title: "桌面与锁屏小组件", subtitle: "小组件 封面 歌词 刷新", section: "车载、耳机与锁屏", page: nil),
             .init(title: "车载 CarPlay", subtitle: "车机 锁屏 灵动岛", section: "车载、耳机与锁屏", page: nil),
-            .init(title: "官方源", subtitle: "自定义音源 会员", section: "音源、存储与系统", page: nil),
-            .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台", section: "音源、存储与系统", page: nil),
-            .init(title: "账号管理", subtitle: "添加账号 导出 导入 切换账号", section: "账号管理", page: nil),
-        ]
-        #if os(iOS)
-        entries += [
-            .init(title: "播放器界面", subtitle: "动态封面 第一层 第二层 MV 锁屏大海报 背景样式", section: "外观、歌词与交互", page: .playerAppearance),
+            .init(title: "播放器界面", subtitle: "动态封面 锁屏大海报 背景样式", section: "外观、歌词与交互", page: .playerAppearance),
+            .init(title: "锁屏大海报", subtitle: "锁屏自动全屏 息屏封面", section: "外观、歌词与交互", page: .playerAppearance),
+            .init(title: "动态封面", subtitle: "官方动态 封面 合唱分列", section: "外观、歌词与交互", page: .playerAppearance),
+            .init(title: "灵动岛", subtitle: "岛上歌词 锁屏卡 系统卡歌手行歌词", section: "车载、耳机与锁屏", page: .playerAppearance),
+            .init(title: "歌词注音", subtitle: "罗马音 假名 译文", section: "外观、歌词与交互", page: .playerAppearance),
             .init(title: "全屏天际歌词", subtitle: "全屏歌词", section: "外观、歌词与交互", page: .skylineLyrics),
             .init(title: "播放与音频", subtitle: "音质 音效 均衡器", section: "播放、音效与歌单", page: .playbackAudio),
+            .init(title: "音质与码率", subtitle: "无损 高品质 蜂窝网络音质", section: "播放、音效与歌单", page: .playbackAudio),
+            .init(title: "音量控制", subtitle: "音量 声音大小", section: "播放、音效与歌单", page: .playbackAudio),
+            .init(title: "均衡器", subtitle: "音效 EQ 自动混音", section: "播放、音效与歌单", page: .playbackAudio),
+            .init(title: "交叉淡化", subtitle: "切歌过渡 自动混音 响度均衡 跳过静音", section: "播放、音效与歌单", page: .playbackAudio),
+        ]
+        #else
+        entries += [
+            .init(title: "桌面歌词", subtitle: "悬浮歌词 水平居中", section: "外观、歌词与交互", page: nil),
+            .init(title: "车载与锁屏", subtitle: "CarPlay 车机", section: "车载、耳机与锁屏", page: nil),
         ]
         #endif
         entries += [
             .init(title: "Cover Flow", subtitle: "封面流", section: "外观、歌词与交互", page: .coverFlow),
             .init(title: "听歌报告", subtitle: "听歌统计", section: "播放、音效与歌单", page: .listeningReport),
             .init(title: "本地与服务器", subtitle: "本地音乐 WebDAV", section: "播放、音效与歌单", page: .localSources),
-            .init(title: "自定义音源", subtitle: "导入脚本 插件源", section: "音源、存储与系统", page: .customSources),
+            .init(title: "自定义音源", subtitle: "导入脚本 插件源 测速", section: "音源、存储与系统", page: .customSources),
             .init(title: "存储详情", subtitle: "缓存 歌曲缓存 上限 清理", section: "音源、存储与系统", page: .storage),
-            .init(title: "关于 Meowlody", subtitle: "版本 检查更新 致谢 许可证", section: "关于", page: .about),
+            .init(title: "关于 Meowlody", subtitle: "版本 检查更新 致谢 许可证 更新公告", section: "关于", page: .about),
         ]
         return entries
     }
 
-    private var settingsSearchResults: [SettingsSearchEntry] {
-        let query = settingsSearchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return [] }
-        return settingsSearchIndex.filter {
-            $0.title.localizedCaseInsensitiveContains(query)
-                || $0.subtitle.localizedCaseInsensitiveContains(query)
-                || $0.section.localizedCaseInsensitiveContains(query)
+    // MARK: - 设置搜索匹配（拼音/首字母/同义词/模糊/错别字/标题优先/高亮）
+
+    private static let settingsSynonyms: [[String]] = [
+        ["锁屏", "息屏", "熄屏", "锁屏界面"],
+        ["音质", "码率", "高品质", "无损"],
+        ["缓存", "存储", "清理", "空间", "占内存"],
+        ["歌词", "字幕", "译文", "翻译"],
+        ["封面", "海报", "专辑图", "动态封面"],
+        ["小组件", "桌面组件", "widget"],
+        ["灵动岛", "岛"],
+        ["账号", "账户", "登录", "登入"],
+        ["音源", "插件", "脚本", "插件源"],
+        ["主题", "外观", "深色", "浅色", "皮肤", "暗黑"],
+        ["进度条", "播放条", "律动"],
+        ["底栏", "底边栏", "导航栏", "胶囊"],
+        ["均衡器", "eq", "音效"],
+        ["音量", "声音大小"],
+        ["更新", "版本", "升级", "新版"],
+        ["车载", "carplay", "车机"],
+        ["混音", "同时播放"],
+        ["报告", "统计", "听歌时长"],
+        ["本地", "服务器", "webdav"],
+        ["关于", "致谢", "许可证", "开源"],
+        ["全屏", "大海报"],
+    ]
+
+    private func settingsSearchNormalize(_ text: String) -> String {
+        text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+    }
+
+    /// 全拼（去声调去空格），如「锁屏」→ "suoping"。
+    private func settingsSearchPinyin(_ text: String) -> String {
+        let mutable = NSMutableString(string: text)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+        return settingsSearchNormalize(mutable as String)
+    }
+
+    /// 拼音首字母，如「锁屏大海报」→ "spdhb"。
+    private func settingsSearchInitials(_ text: String) -> String {
+        text.map { char in
+            let mutable = NSMutableString(string: String(char))
+            CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+            CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+            return (mutable as String).first.map { String($0).lowercased() } ?? ""
+        }.joined()
+    }
+
+    private func settingsSearchIsSubsequence(_ needle: String, of haystack: String) -> Bool {
+        var iterator = haystack.makeIterator()
+        for char in needle {
+            var found = false
+            while let next = iterator.next() {
+                if next == char { found = true; break }
+            }
+            if !found { return false }
         }
+        return true
+    }
+
+    private func settingsSearchEditDistance(_ a: String, _ b: String) -> Int {
+        let aChars = Array(a), bChars = Array(b)
+        if abs(aChars.count - bChars.count) > 2 { return 99 }
+        var previous = Array(0...bChars.count)
+        for i in 1...max(1, aChars.count) {
+            var current = [i] + Array(repeating: 0, count: bChars.count)
+            if !bChars.isEmpty {
+                for j in 1...bChars.count {
+                    current[j] = min(previous[j] + 1, current[j - 1] + 1,
+                                     previous[j - 1] + (aChars[i - 1] == bChars[j - 1] ? 0 : 1))
+                }
+            }
+            previous = current
+        }
+        return previous[bChars.count]
+    }
+
+    /// 单个词对一条设置的得分；0 = 不匹配。标题优先于解释，解释优先于分组。
+    private func settingsSearchScore(term: String, entry: SettingsSearchEntry) -> Int {
+        let query = settingsSearchNormalize(term)
+        guard !query.isEmpty else { return 0 }
+        let title = settingsSearchNormalize(entry.title)
+        let subtitle = settingsSearchNormalize(entry.subtitle)
+        let section = settingsSearchNormalize(entry.section)
+        if title == query { return 100 }
+        if title.contains(query) { return 80 }
+        let isLatin = query.allSatisfy { $0.isASCII && $0.isLetter }
+        if isLatin {
+            if settingsSearchPinyin(entry.title).contains(query) { return 70 }
+            if settingsSearchInitials(entry.title).contains(query) { return 65 }
+        }
+        // 同义词：搜「息屏」也能找到「锁屏」，搜「息屏大海报」这类
+        // 复合词把同义词替换进去再比（「锁屏大海报」）。
+        for group in Self.settingsSynonyms {
+            for word in group {
+                let normalized = settingsSearchNormalize(word)
+                guard query.contains(normalized) else { continue }
+                for synonym in group {
+                    let replaced = query.replacingOccurrences(
+                        of: normalized, with: settingsSearchNormalize(synonym))
+                    if title.contains(replaced) { return 60 }
+                    if subtitle.contains(replaced) { return 48 }
+                }
+            }
+        }
+        if subtitle.contains(query) { return 50 }
+        if isLatin, settingsSearchPinyin(entry.subtitle).contains(query)
+            || settingsSearchInitials(entry.subtitle).contains(query) { return 45 }
+        if section.contains(query) { return 40 }
+        if query.count >= 2, settingsSearchIsSubsequence(query, of: title) { return 35 }
+        // 错别字容错：和标题、或解释里的单个词差一两个字也算。
+        // 解释是空格分隔的词表，整串比长度差太多永远匹配不上。
+        let tolerance = query.count >= 4 ? 2 : 1
+        let words = [title] + entry.subtitle.split(whereSeparator: { $0.isWhitespace })
+            .map { settingsSearchNormalize(String($0)) }
+        for candidate in words where abs(candidate.count - query.count) <= tolerance {
+            if settingsSearchEditDistance(query, candidate) <= tolerance { return 30 }
+        }
+        if query.count >= 2, settingsSearchIsSubsequence(query, of: subtitle) { return 25 }
+        return 0
+    }
+
+    private var settingsSearchResults: [SettingsSearchEntry] {
+        let terms = settingsSearchText.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !terms.isEmpty else { return [] }
+        return settingsSearchIndex.enumerated()
+            .compactMap { index, entry -> (entry: SettingsSearchEntry, score: Int, index: Int)? in
+                var total = 0
+                for term in terms {
+                    let score = settingsSearchScore(term: term, entry: entry)
+                    guard score > 0 else { return nil }
+                    total += score
+                }
+                return (entry, total, index)
+            }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+            .map(\.entry)
+    }
+
+    /// 高亮标题/解释里命中的词（原词或同义词），拼音命中不高亮。
+    private func settingsSearchHighlighted(_ text: String, font: Font) -> AttributedString {
+        var attributed = AttributedString(text)
+        let terms = settingsSearchText.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var needles = terms
+        for term in terms {
+            for group in Self.settingsSynonyms
+            where group.contains(where: { settingsSearchNormalize($0) == settingsSearchNormalize(term) }) {
+                needles += group
+            }
+        }
+        for needle in needles where !needle.isEmpty {
+            var searchRange = text.startIndex..<text.endIndex
+            while let range = text.range(of: needle, options: .caseInsensitive, range: searchRange) {
+                if let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                   let upper = AttributedString.Index(range.upperBound, within: attributed) {
+                    attributed[lower..<upper].foregroundColor = .accentColor
+                    attributed[lower..<upper].font = font.weight(.bold)
+                }
+                searchRange = range.upperBound..<text.endIndex
+            }
+        }
+        return attributed
     }
 
     private func settingsSearchRow(_ entry: SettingsSearchEntry) -> some View {
         HStack(spacing: 12) {
-            SettingsRowLabel(icon: "magnifyingglass", title: entry.title, subtitle: nil)
+            SettingsRowIcon(icon: "magnifyingglass")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(settingsSearchHighlighted(entry.title, font: .body))
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if !entry.subtitle.isEmpty {
+                    Text(settingsSearchHighlighted(entry.subtitle, font: .footnote))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
             Spacer(minLength: 8)
             Text(entry.section)
                 .font(.footnote)
@@ -437,19 +621,22 @@ enum SettingsLayout {
 /// 大标题左列全页一致对齐。
 struct SettingsCollapsibleSection<Content: View>: View {
     let title: String
-    var forceExpanded = false
+    /// Increment to expand once (settings search landing). It is a
+    /// trigger, not a latch: the old Bool stayed true forever, so a
+    /// section opened from search could never be collapsed again.
+    var forceExpandToken = 0
     @State private var isExpanded = false
     @ViewBuilder var content: () -> Content
 
-    init(_ title: String, forceExpanded: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, forceExpandToken: Int = 0, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
-        self.forceExpanded = forceExpanded
+        self.forceExpandToken = forceExpandToken
         self.content = content
     }
 
     var body: some View {
         Section {
-            if isExpanded || forceExpanded {
+            if isExpanded {
                 content()
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -478,6 +665,13 @@ struct SettingsCollapsibleSection<Content: View>: View {
             .accessibilityLabel(title)
             .accessibilityHint(isExpanded ? "点按折叠" : "点按展开")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+        }
+        .onChange(of: forceExpandToken) { token in
+            if token > 0 {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                    isExpanded = true
+                }
+            }
         }
     }
 }

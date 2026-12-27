@@ -119,7 +119,7 @@ struct NowPlayingQualityControl: View {
                               retryTitle: failed && !playsExternalSource ? "重新获取音质列表" : nil,
                               retryAction: failed && !playsExternalSource
                                   ? { Task { await loadQualities() } } : nil)
-        .onChange(of: player.currentTrack?.id) { _ in showsPanel = false }
+        .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in showsPanel = false }
     }
 
     /// 总是最高 first, then tiers high-to-low — same order the

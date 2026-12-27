@@ -13,13 +13,9 @@ final class SleepTimer: ObservableObject {
         }
     }
 
-    #if os(macOS)
     @Published private(set) var state: State = .inactive {
         didSet { if state != oldValue { onStateChange?(state) } }
     }
-    #else
-    @Published private(set) var state: State = .inactive
-    #endif
 
     var onDeadlineReached: (() -> Void)?
     /// Fired `fadeOutSeconds` before the deadline so playback can
@@ -29,13 +25,13 @@ final class SleepTimer: ObservableObject {
     /// fade already in progress can restore the volume.
     var onCancelled: (() -> Void)?
     static let fadeOutSeconds: TimeInterval = 30
-    #if os(macOS)
     /// Every change of `state`. The player uses it to drop an already-armed
     /// hand-over the moment "stop after this track" is chosen, and to re-arm
     /// one if that is cancelled — a hand-over would otherwise carry playback
-    /// past the end the listener asked to stop at.
+    /// past the end the listener asked to stop at. (iOS: the smart
+    /// crossfade swaps before the outgoing song ends, so without this
+    /// the timer only stopped the NEXT song.)
     var onStateChange: ((State) -> Void)?
-    #endif
 
     private var deadlineTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?

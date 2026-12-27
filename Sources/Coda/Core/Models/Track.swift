@@ -93,6 +93,16 @@ struct Track: Codable, Hashable, Identifiable {
     /// Imported-file / WebDAV track: no platform, negative stable id.
     var isLocalSourceTrack: Bool { platformSong == nil && id < 0 }
 
+    /// Identity for "did the song change" checks: platform +
+    /// id + title + artist. The bare numeric id recurs across
+    /// platforms for different songs (and the same title/artist
+    /// on two platforms is still a different stream/cover).
+    var playbackIdentityKey: String {
+        let platform = platformSong?.identityKey
+            ?? (id < 0 ? "local-\(id)" : "netease-\(id)")
+        return "\(platform)|\(name)|\(artistNames)"
+    }
+
     init(id: Int, song: ProviderSong, artists: [ArtistRef], album: AlbumRef) {
         self.id = id
         name = song.name

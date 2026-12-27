@@ -45,16 +45,13 @@ struct NowPlayingPortraitArtwork: View {
                     cover: image,
                     isPlaying: isPlaying,
                     motionEnabled: settings.motionCoverEnabled,
-                    mvEnabled: settings.mvCoverEnabled,
                         lyricEnabled: false
                 )
             }
         }
-        .overlay {
-            // Theme wash: faint, never covers the sharp artwork.
-            (PlayerColorTheme(rawValue: themeRaw) ?? .classicBlue).backdropWash
-                .allowsHitTesting(false)
-        }
+        // No theme wash over the cover itself: the page backdrop
+        // already carries backdropWash, and washing the artwork
+        // too tinted the sharp cover (double wash).
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .playerSkin(PlayerSkin(rawValue: skinRaw) ?? .classic,

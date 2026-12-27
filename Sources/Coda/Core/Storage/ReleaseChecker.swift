@@ -53,10 +53,21 @@ enum ReleaseChecker {
         var lines: [String] = []
         for raw in body.components(separatedBy: .newlines) {
             var line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("### ") { line = String(line.dropFirst(4)) }
-            else if line.hasPrefix("## ") || line.hasPrefix("# ") { continue }
-            else if line.hasPrefix("- ") { line = "· " + String(line.dropFirst(2)) }
+            if line.hasPrefix("## ") || line.hasPrefix("# ") { continue }
+            if line.hasPrefix("###") {
+                line = String(line.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
+                line = "· " + String(line.dropFirst(2))
+            }
+            if line == "---" || line == "***" || line.hasPrefix("|") { continue }
             line = line.replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            // [text](url) -> text
+            if let regex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\([^)]*\\)") {
+                line = regex.stringByReplacingMatches(
+                    in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "$1")
+            }
             if !line.isEmpty { lines.append(line) }
         }
         let text = lines.joined(separator: "\n")
@@ -64,14 +75,28 @@ enum ReleaseChecker {
     }
 
     /// True when `remote` is newer than `local` (numeric dotted compare).
+    /// A leading "v" and a "-beta" style suffix are understood: the old
+    /// compare read "1.3.5-beta" as 1.3.0, so a beta release never
+    /// counted as newer than 1.3.4, and the final 1.3.5 never counted
+    /// as newer than its own beta.
     static func isNewer(_ remote: String, than local: String) -> Bool {
-        let a = remote.split(separator: ".").map { Int($0) ?? 0 }
-        let b = local.split(separator: ".").map { Int($0) ?? 0 }
-        for i in 0..<max(a.count, b.count) {
-            let x = i < a.count ? a[i] : 0
-            let y = i < b.count ? b[i] : 0
+        func parse(_ version: String) -> (numbers: [Int], isPrerelease: Bool) {
+            var text = version.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("v") || text.hasPrefix("V") { text = String(text.dropFirst()) }
+            let isPrerelease = text.contains("-")
+            let core = text.split(separator: "-", maxSplits: 1).first.map(String.init) ?? text
+            let numbers = core.split(separator: ".").map { part in
+                Int(part.prefix(while: { $0.isNumber })) ?? 0
+            }
+            return (numbers, isPrerelease)
+        }
+        let a = parse(remote), b = parse(local)
+        for i in 0..<max(a.numbers.count, b.numbers.count) {
+            let x = i < a.numbers.count ? a.numbers[i] : 0
+            let y = i < b.numbers.count ? b.numbers[i] : 0
             if x != y { return x > y }
         }
-        return false
+        // Same numbers: the final release is newer than its prerelease.
+        return b.isPrerelease && !a.isPrerelease
     }
 }

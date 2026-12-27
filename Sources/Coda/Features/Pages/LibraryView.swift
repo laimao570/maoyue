@@ -226,6 +226,50 @@ struct LibraryView: View {
                 }
             }
             if account.hasAuthCookie || !accountManager.accounts.isEmpty {
+                // 全部歌单: every platform's playlists collected into one
+                // shelf on top (same cards as below), first card opens the
+                // merged de-duplicated total. Browsing never stops playback.
+                if allPlaylistEntries.count > 1 {
+                    HStack(spacing: 8) {
+                        Text("全")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Color(red: 0.10, green: 0.43, blue: 0.88), in: Circle())
+                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                        Text("全部歌单 · \(allPlaylistEntries.count)")
+                            .font(.headline)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    ProfileDetailCoverShelf(itemCount: allPlaylistEntries.count + 1,
+                                            resetKey: allPlaylistEntries.first?.playlist.id) { visibleCount in
+                        Button {
+                            openDestination(.allPlaylistsTotal(allPlaylistEntries))
+                        } label: {
+                            CoverCardBody(coverURL: allPlaylistEntries.first?.playlist.coverURL?.resizedImageURL(1024),
+                                          title: "全部歌单总和",
+                                          subtitle: "\(allPlaylistEntries.count) 个歌单合并去重",
+                                          reservesTitleSpace: true)
+                        }
+                        .buttonStyle(.interactiveCard)
+                        ForEach(Array(allPlaylistEntries.prefix(max(0, visibleCount - 1)).enumerated()),
+                                id: \.offset) { _, entry in
+                            Button {
+                                if entry.ownerID == accountManager.currentID {
+                                    openDestination(.playlist(entry.playlist.id))
+                                } else {
+                                    openDestination(.playlistBrowse(entry.playlist, ownerID: entry.ownerID))
+                                }
+                            } label: {
+                                PlaylistCoverCard(playlist: entry.playlist,
+                                                  subtitle: "\(entry.provider.name) · \(entry.playlist.trackCount) 首")
+                            }
+                            .buttonStyle(.interactiveCard)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
                 // Every logged-in platform's playlists, selected first.
                 ForEach(orderedHomeAccounts) { item in
                     let playlists = homePlaylists(for: item)
@@ -321,6 +365,15 @@ struct LibraryView: View {
         }
     }
 
+    /// Every logged-in account's playlists in one list, current first.
+    private var allPlaylistEntries: [AllPlaylistEntry] {
+        orderedHomeAccounts.flatMap { item in
+            homePlaylists(for: item).map {
+                AllPlaylistEntry(playlist: $0, ownerID: item.id, provider: item.provider)
+            }
+        }
+    }
+
     /// Avatar-row order: selected in the middle, the rest
     /// alternating left/right (inner pair first, then outer),
     /// so five accounts read as two — main — two.
@@ -363,15 +416,62 @@ struct LibraryView: View {
     /// Capture the active account's real playlists so its section stays
     /// visible after switching to another platform.
     private func cacheCurrentPlaylists() {
-        guard let id = accountManager.currentID, !account.userPlaylists.isEmpty else { return }
+        // Drop caches of removed accounts so their playlists cannot
+        // resurface as ghosts if the same account is added back later.
+        let knownIDs = Set(accountManager.accounts.map(\.id))
+        var pruned = cachedPlaylists.filter { knownIDs.contains($0.key) }
+        guard let id = accountManager.currentID, account.isLoggedIn else {
+            if pruned != cachedPlaylists {
+                cachedPlaylists = pruned
+                if let data = try? JSONEncoder().encode(cachedPlaylists) {
+                    UserDefaults.standard.set(data, forKey: Self.playlistCacheKey)
+                }
+            }
+            return
+        }
         var seen = Set<Int>()
         let playlists = (phoneCreatedPlaylists + account.subscribedPlaylists)
             .filter { seen.insert($0.id).inserted }
-        guard cachedPlaylists[id] != playlists else { return }
-        cachedPlaylists[id] = playlists
+        // An empty list only clears the cache once bootstrap finished:
+        // before that it just means "not loaded yet", but afterwards a
+        // user who deleted every playlist must not keep ghost cards.
+        if playlists.isEmpty && !account.isBootstrapped {
+            if pruned != cachedPlaylists {
+                cachedPlaylists = pruned
+                if let data = try? JSONEncoder().encode(cachedPlaylists) {
+                    UserDefaults.standard.set(data, forKey: Self.playlistCacheKey)
+                }
+            }
+            return
+        }
+        pruned[id] = playlists
+        guard pruned != cachedPlaylists else { return }
+        cachedPlaylists = pruned
         if let data = try? JSONEncoder().encode(cachedPlaylists) {
             UserDefaults.standard.set(data, forKey: Self.playlistCacheKey)
         }
+    }
+
+    /// Same per-account album/artist cache the collections page reads.
+    /// It used to be written only when the user opened that page while
+    /// the account was active, so switching away first left the other
+    /// account's grouped albums/artists empty.
+    private func cacheCurrentCollections() {
+        guard let id = accountManager.currentID, account.isLoggedIn,
+              account.isBootstrapped, account.sublistsError == nil else { return }
+        let knownIDs = Set(accountManager.accounts.map(\.id))
+        var albums = AccountCollectionCache.load("library.homeAlbums.v1") as [String: [CachedAlbum]]
+        var artists = AccountCollectionCache.load("library.homeArtists.v1") as [String: [CachedArtist]]
+        albums = albums.filter { knownIDs.contains($0.key) }
+        artists = artists.filter { knownIDs.contains($0.key) }
+        albums[id] = account.likedAlbums.map {
+            CachedAlbum(id: $0.id, name: $0.name, picUrl: $0.picUrl, artistName: $0.artistName)
+        }
+        artists[id] = account.likedArtists.map {
+            CachedArtist(id: $0.id, name: $0.name, picUrl: $0.picUrl)
+        }
+        AccountCollectionCache.save(albums, key: "library.homeAlbums.v1")
+        AccountCollectionCache.save(artists, key: "library.homeArtists.v1")
     }
 
     private func platformBadge(_ provider: MusicProvider, size: CGFloat) -> some View {
@@ -472,7 +572,14 @@ struct LibraryView: View {
         .padding(.top, 8)
         .onAppear { cacheCurrentPlaylists() }
         .onChange(of: account.libraryRevision) { _ in cacheCurrentPlaylists() }
+        // NetEase library refreshes and playlist creation update
+        // userPlaylists without bumping libraryRevision; without this
+        // the per-account cache stayed at the launch snapshot.
+        .onChange(of: account.userPlaylists) { _ in cacheCurrentPlaylists() }
+        .onChange(of: account.likedAlbums) { _ in cacheCurrentCollections() }
+        .onChange(of: account.likedArtists) { _ in cacheCurrentCollections() }
         .onChange(of: accountManager.currentID) { _ in cacheCurrentPlaylists() }
+        .onChange(of: accountManager.accounts.map(\.id)) { _ in cacheCurrentPlaylists() }
     }
 
     private func homePlaylistShelf(_ playlists: [PlaylistSummary], owner: MusicAccount) -> some View {

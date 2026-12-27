@@ -2,13 +2,13 @@ import SwiftUI
 
 /// Lightweight per-account caches for liked albums/artists, captured while
 /// an account is active so every logged-in account can show grouped.
-private struct CachedAlbum: Codable, Identifiable {
+struct CachedAlbum: Codable, Identifiable {
     let id: Int; let name: String; let picUrl: String?; let artistName: String
 }
-private struct CachedArtist: Codable, Identifiable {
+struct CachedArtist: Codable, Identifiable {
     let id: Int; let name: String; let picUrl: String?
 }
-private enum AccountCollectionCache {
+enum AccountCollectionCache {
     static func load<T: Decodable>(_ key: String) -> [String: [T]] {
         guard let data = UserDefaults.standard.data(forKey: key),
               let decoded = try? JSONDecoder().decode([String: [T]].self, from: data)
@@ -166,10 +166,16 @@ struct LibrarySectionView: View {
     }
 
     private var isEmpty: Bool {
+        // Only accounts that still exist count: caches of removed
+        // accounts used to make this page render a blank grouped list
+        // instead of the empty state.
         switch section {
-        case .createdPlaylists, .subscribedPlaylists: return playlists.isEmpty && cachedPlaylists.values.allSatisfy(\.isEmpty)
-        case .albums: return account.likedAlbums.isEmpty && cachedAlbums.values.allSatisfy(\.isEmpty)
-        case .artists: return account.likedArtists.isEmpty && cachedArtists.values.allSatisfy(\.isEmpty)
+        case .createdPlaylists, .subscribedPlaylists:
+            return playlists.isEmpty && orderedAccounts.allSatisfy { groupedPlaylists(for: $0).isEmpty }
+        case .albums:
+            return account.likedAlbums.isEmpty && orderedAccounts.allSatisfy { groupedAlbums(for: $0).isEmpty }
+        case .artists:
+            return account.likedArtists.isEmpty && orderedAccounts.allSatisfy { groupedArtists(for: $0).isEmpty }
         }
     }
 
@@ -326,7 +332,9 @@ struct LibrarySectionView: View {
             action()
         } else {
             Task {
-                do { try await accountManager.select(owner); action() }
+                // Browsing another account's album/artist must not stop
+                // the song, same as browsing its playlists.
+                do { try await accountManager.select(owner, preservePlayback: true); action() }
                 catch { ToastCenter.shared.show(error.localizedDescription) }
             }
         }
@@ -335,12 +343,17 @@ struct LibrarySectionView: View {
     /// Capture the active account's albums/artists for grouped display.
     private func cacheCurrentCollections() {
         guard let id = accountManager.currentID else { return }
-        if !account.likedAlbums.isEmpty {
+        // A successful refresh that returns nothing clears the cache
+        // (un-collected everything must not leave ghost cards); a
+        // failed refresh keeps the previous cache instead.
+        guard account.sublistsError == nil else { return }
+        let knownIDs = Set(accountManager.accounts.map(\.id))
+        cachedAlbums = cachedAlbums.filter { knownIDs.contains($0.key) }
+        cachedArtists = cachedArtists.filter { knownIDs.contains($0.key) }
+        if section == .albums || section == .artists {
             cachedAlbums[id] = groupedAlbums(for: MusicAccount(
                 id: id, provider: account.provider, userID: "", nickname: "", credentials: [:]))
             AccountCollectionCache.save(cachedAlbums, key: "library.homeAlbums.v1")
-        }
-        if !account.likedArtists.isEmpty {
             cachedArtists[id] = groupedArtists(for: MusicAccount(
                 id: id, provider: account.provider, userID: "", nickname: "", credentials: [:]))
             AccountCollectionCache.save(cachedArtists, key: "library.homeArtists.v1")

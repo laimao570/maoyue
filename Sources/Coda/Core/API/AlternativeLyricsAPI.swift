@@ -19,13 +19,46 @@ enum LyricsSource: String, CaseIterable, Identifiable {
         case .amll: return "AMLL 社区逐词"
         }
     }
+    /// Per-track identity for saved choices: platform + id, not
+    /// the bare numeric id — the same id on NetEase and QQ is a
+    /// different song, and an id-only key handed one song's
+    /// chosen lyric source (and timing offset below) to the other.
+    static func identityKey(for track: Track) -> String {
+        if let song = track.platformSong { return song.identityKey }
+        if track.id < 0 { return "local-\(track.id)|\(track.name)|\(track.artistNames)" }
+        return "netease-\(track.id)"
+    }
+    static func saved(for track: Track, defaults: UserDefaults = .standard) -> Self {
+        let sources = defaults.dictionary(forKey: "lyrics.trackSources") as? [String: String] ?? [:]
+        if let saved = sources[identityKey(for: track)] {
+            return Self(rawValue: saved) ?? .automatic
+        }
+        // Legacy id-only keys only ever unambiguously belonged
+        // to a NetEase track; a platform track must not inherit
+        // the NetEase song that shares its numeric id.
+        if track.platformSong == nil, track.id >= 0,
+           let legacy = sources[String(track.id)] {
+            return Self(rawValue: legacy) ?? .automatic
+        }
+        return .automatic
+    }
+    func save(for track: Track, defaults: UserDefaults = .standard) {
+        var sources = defaults.dictionary(forKey: "lyrics.trackSources") as? [String: String] ?? [:]
+        sources[Self.identityKey(for: track)] = self == .automatic ? nil : rawValue
+        if track.platformSong == nil, track.id >= 0 {
+            sources[String(track.id)] = nil
+        }
+        defaults.set(sources, forKey: "lyrics.trackSources")
+    }
     static func saved(for trackID: Int, defaults: UserDefaults = .standard) -> Self {
         let sources = defaults.dictionary(forKey: "lyrics.trackSources") as? [String: String] ?? [:]
-        return sources[String(trackID)].flatMap(Self.init(rawValue:)) ?? .automatic
+        return (sources["netease-\(trackID)"] ?? sources[String(trackID)])
+            .flatMap(Self.init(rawValue:)) ?? .automatic
     }
     func save(for trackID: Int, defaults: UserDefaults = .standard) {
         var sources = defaults.dictionary(forKey: "lyrics.trackSources") as? [String: String] ?? [:]
-        sources[String(trackID)] = self == .automatic ? nil : rawValue
+        sources["netease-\(trackID)"] = self == .automatic ? nil : rawValue
+        sources[String(trackID)] = nil
         defaults.set(sources, forKey: "lyrics.trackSources")
     }
 }
@@ -770,12 +803,97 @@ enum LyricsTimingStore {
         }
     }
 
+    private static func songKey(identity: String, source: LyricsSource) -> String {
+        "lyrics.timing.\(identity).\(source.rawValue)"
+    }
+
     private static func songKey(trackID: Int, source: LyricsSource) -> String {
-        "lyrics.timing.\(trackID).\(source.rawValue)"
+        songKey(identity: "netease-\(trackID)", source: source)
     }
 
     private static func sourceKey(_ source: LyricsSource) -> String {
         "lyrics.timing.source.\(source.rawValue)"
+    }
+
+    /// Identity-keyed variants (see `LyricsSource.identityKey`):
+    /// a platform track never reads/writes the legacy id-only
+    /// keys, which belong to the NetEase song sharing its id.
+    static func steps(track: Track, source: LyricsSource?,
+                      defaults: UserDefaults = .standard) -> Int {
+        let identity = LyricsSource.identityKey(for: track)
+        let legacyKey = track.platformSong == nil && track.id >= 0
+            ? "lyrics.timing.\(track.id)" : nil
+        guard let source, source != .automatic else {
+            if let legacyKey,
+               let legacy = defaults.object(forKey: legacyKey) as? Int {
+                return legacy
+            }
+            return defaults.object(
+                forKey: "lyrics.timing.\(identity)") as? Int ?? 0
+        }
+        if let saved = defaults.object(
+            forKey: songKey(identity: identity, source: source)) as? Int {
+            return saved
+        }
+        if let legacyKey,
+           let legacy = defaults.object(forKey: legacyKey) as? Int {
+            return legacy
+        }
+        // Pre-identity per-source key for a NetEase track.
+        if track.platformSong == nil, track.id >= 0,
+           let old = defaults.object(
+               forKey: "lyrics.timing.\(track.id).\(source.rawValue)") as? Int {
+            return old
+        }
+        let delta = defaults.object(forKey: sourceKey(source)) as? Int ?? 0
+        return defaultSteps(for: source) + delta
+    }
+
+    static func save(steps: Int, track: Track, source: LyricsSource?,
+                     defaults: UserDefaults = .standard) {
+        let identity = LyricsSource.identityKey(for: track)
+        guard let source, source != .automatic else {
+            if steps == 0 {
+                defaults.removeObject(forKey: "lyrics.timing.\(identity)")
+            } else {
+                defaults.set(steps, forKey: "lyrics.timing.\(identity)")
+            }
+            if track.platformSong == nil, track.id >= 0 {
+                defaults.removeObject(forKey: "lyrics.timing.\(track.id)")
+            }
+            return
+        }
+        defaults.set(steps, forKey: songKey(identity: identity, source: source))
+        let delta = steps - defaultSteps(for: source)
+        if delta == 0 {
+            defaults.removeObject(forKey: sourceKey(source))
+        } else {
+            defaults.set(delta, forKey: sourceKey(source))
+        }
+        if track.platformSong == nil, track.id >= 0 {
+            defaults.removeObject(forKey: "lyrics.timing.\(track.id)")
+            defaults.removeObject(
+                forKey: "lyrics.timing.\(track.id).\(source.rawValue)")
+        }
+    }
+
+    static func reset(track: Track, source: LyricsSource?,
+                      defaults: UserDefaults = .standard) -> Int {
+        let identity = LyricsSource.identityKey(for: track)
+        if let source, source != .automatic {
+            defaults.removeObject(
+                forKey: songKey(identity: identity, source: source))
+            defaults.removeObject(forKey: sourceKey(source))
+        }
+        defaults.removeObject(forKey: "lyrics.timing.\(identity)")
+        if track.platformSong == nil, track.id >= 0 {
+            defaults.removeObject(forKey: "lyrics.timing.\(track.id)")
+            if let source, source != .automatic {
+                defaults.removeObject(
+                    forKey: "lyrics.timing.\(track.id).\(source.rawValue)")
+            }
+        }
+        return defaultSteps(for: source)
     }
 
     static func steps(trackID: Int, source: LyricsSource?,

@@ -56,6 +56,11 @@ enum WidgetPublisher {
     private static var lastForceReloadAt: Date?
     private static var lastContentPending = false
     private static var artworkPendingTrackID: Int?
+    /// Track key whose artwork file actually landed in the
+    /// shared container. `hasArtwork` used to be `!trackChanged`,
+    /// claiming a cover that never downloaded (no picUrl / fetch
+    /// failed) for the rest of the song.
+    private static var artworkReadyKey: String?
     /// Reloads actually requested today, for Settings diagnostics.
     private(set) static var reloadCountToday: Int {
         get {
@@ -120,6 +125,10 @@ enum WidgetPublisher {
             lastContentPending = false
             continuationTask?.cancel()
             continuationTask = nil
+            artworkTask?.cancel()
+            artworkTask = nil
+            artworkPendingTrackID = nil
+            artworkReadyKey = nil
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 requestReload()
             }
@@ -160,7 +169,7 @@ enum WidgetPublisher {
                 ))
             }
         }
-        let trackKey = "\(track.id)|\(track.name)|\(track.artistNames)"
+        let trackKey = track.playbackIdentityKey
         let trackChanged = isTrackChange || lastTrackKey != trackKey
         lastTrackID = track.id
         lastTrackKey = trackKey
@@ -200,8 +209,14 @@ enum WidgetPublisher {
             || player.isBuffering
             || (player.lyrics == nil && !player.lyricsLoadFailed)
             || artworkPendingTrackID == track.id
-        let signature = "\(track.id)|\(player.isPlaying)|\(currentLine ?? "")|"
-            + "\(upcoming.count)|\(Int(upcoming.first?.date.timeIntervalSince1970 ?? 0))"
+        // Identity, not id alone: a same-id different song (or a
+        // changed next track) inside the dedupe window used to
+        // be swallowed, leaving the widget on the previous title.
+        let nextForSignature = nextTrack(player: player, current: track)
+        let signature = "\(trackKey)|\(player.isPlaying)|\(currentLine ?? "")|"
+            + "\(upcoming.count)|\(Int(upcoming.first?.date.timeIntervalSince1970 ?? 0))|"
+            + "\(nextForSignature.map { "\($0.id)|\($0.name)" } ?? "")|"
+            + "\(artworkReadyKey == trackKey)"
         if !critical, signature == lastPublishedSignature,
            contentPending == lastContentPending,
            let last = lastPublishedProgress {
@@ -252,7 +267,7 @@ enum WidgetPublisher {
                     nextLyricDate: upcoming.first?.date,
             isPlaying: player.isPlaying, progress: position,
             duration: duration,
-            updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming,
+            updatedAt: now, hasArtwork: artworkReadyKey == trackKey, upcomingLyrics: upcoming,
             nextTrackID: next?.id, nextTitle: next?.name,
             nextArtist: next?.artistNames, nextAlbum: next?.album.name,
             nextDuration: next?.duration, trackEndDate: endDate,
@@ -398,6 +413,7 @@ enum WidgetPublisher {
 
     private static func fetchArtwork(for track: Track, snapshot: WidgetNowPlayingSnapshot) {
         artworkTask?.cancel()
+        artworkReadyKey = nil
         artworkPendingTrackID = track.id
         guard let url = track.album.picUrl?.resizedImageURL(512) else {
             artworkPendingTrackID = nil
@@ -406,7 +422,7 @@ enum WidgetPublisher {
         artworkTask = Task {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   !Task.isCancelled,
-                  lastTrackKey == "\(track.id)|\(track.name)|\(track.artistNames)",
+                  lastTrackKey == track.playbackIdentityKey,
                   // Bounded decode: some platform covers ignore the
                   // requested 512px and arrive at original size;
                   // UIImage(data:) would decode all of it just to
@@ -423,6 +439,7 @@ enum WidgetPublisher {
             // ago if the widget reloaded in between. The fresh
             // publish below flips hasArtwork on the current snapshot.
             guard WidgetSharedStore.writeArtwork(jpeg) else { return }
+            artworkReadyKey = track.playbackIdentityKey
             lastPublishedSignature = nil
             publish(player: PlayerService.shared)
         }

@@ -27,6 +27,10 @@ final class IOSUpdater: NSObject, ObservableObject {
 
     @Published var phase: Phase = .idle
     @Published var showSheet = false
+    /// Only the latest check may publish its result: a slow earlier
+    /// check used to overwrite a newer check's answer (or reopen the
+    /// sheet after the user had already dealt with it).
+    private var checkGeneration = 0
 
     /// The one in-flight download, if any. Continuation, task and session
     /// live together so a second download can never overwrite the first
@@ -45,9 +49,13 @@ final class IOSUpdater: NSObject, ObservableObject {
         }
         phase = .checking
         if interactive { showSheet = true }
+        checkGeneration += 1
+        let generation = checkGeneration
         Task {
             do {
                 let latest = try await ReleaseChecker.latest()
+                guard generation == checkGeneration else { return }
+                if case .downloading = phase { return }
                 if ReleaseChecker.isNewer(latest.version, than: ReleaseChecker.currentVersion) {
                     phase = .available(latest)
                     showSheet = true
@@ -56,7 +64,11 @@ final class IOSUpdater: NSObject, ObservableObject {
                     if !interactive { showSheet = false }
                 }
             } catch {
+                guard generation == checkGeneration else { return }
+                if case .downloading = phase { return }
                 phase = .failed(error.localizedDescription)
+                // A background check that fails must not pop the sheet.
+                if !interactive { showSheet = false }
             }
         }
     }
@@ -108,7 +120,9 @@ final class IOSUpdater: NSObject, ObservableObject {
         phase = .downloading(0)
         Task {
             do {
-                let localURL = try await downloadIPA(from: ipaURL, filename: "maoyue-\(release.version).ipa")
+                // A tag may contain "/" and other path characters.
+                let safeVersion = release.version.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "-" }
+                let localURL = try await downloadIPA(from: ipaURL, filename: "maoyue-\(String(safeVersion)).ipa")
                 phase = .readyToInstall(localURL)
                 share(localURL)
             } catch {
@@ -196,12 +210,31 @@ extension IOSUpdater: URLSessionDownloadDelegate {
                                                 appropriateFor: nil,
                                                 create: true))
             ?? FileManager.default.temporaryDirectory
+        // A 404/500 body downloads "successfully" as an HTML file;
+        // handing that to a signing tool as an .ipa only fails there.
+        if let http = downloadTask.response as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) {
+            Task { @MainActor in
+                self.finishDownload(task: downloadTask, result: .failure(
+                    NSError(domain: "IOSUpdater", code: http.statusCode,
+                            userInfo: [NSLocalizedDescriptionKey: String(localized: "下载更新失败（HTTP \(http.statusCode)），请稍后重试")])))
+            }
+            return
+        }
         let dest = dir.appendingPathComponent(downloadTask.taskDescription ?? "maoyue.ipa")
         try? FileManager.default.removeItem(at: dest)
-        let moved = (try? { try FileManager.default.moveItem(at: location, to: dest); return true }()) ?? false
-        let result = moved ? dest : location
+        do {
+            try FileManager.default.moveItem(at: location, to: dest)
+        } catch {
+            // The temporary location is reaped when this delegate
+            // returns, so it must never be reported as the result.
+            Task { @MainActor in
+                self.finishDownload(task: downloadTask, result: .failure(error))
+            }
+            return
+        }
         Task { @MainActor in
-            self.finishDownload(task: downloadTask, result: .success(result))
+            self.finishDownload(task: downloadTask, result: .success(dest))
         }
     }
 

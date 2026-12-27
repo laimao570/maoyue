@@ -112,6 +112,8 @@ enum Destination: Hashable {
     /// opening it must not stop the current account's playback. The
     /// account only becomes active when a song is actually played.
     case playlistBrowse(PlaylistSummary, ownerID: String)
+    /// 全部歌单总和: all platforms' playlists merged, de-duplicated.
+    case allPlaylistsTotal([AllPlaylistEntry])
     case radarPlaylist(Int)
     case album(Int)
     case artist(Int)
@@ -233,6 +235,8 @@ struct DestinationsModifier: ViewModifier {
         case .playlistBrowse(let summary, let ownerID):
             PlaylistDetailView(playlistID: summary.id, isLikedList: summary.isLikedSongsList,
                                browseSummary: summary, browseOwnerID: ownerID)
+        case .allPlaylistsTotal(let entries):
+            AllPlaylistsTotalView(entries: entries)
         case .radarPlaylist(let id):
             PlaylistDetailView(playlistID: id, recommendationContext: .radar)
         case .album(let id):

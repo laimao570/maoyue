@@ -185,9 +185,16 @@ final class MusicAccountManager: ObservableObject {
     }
 
     func refreshMemberships() async {
-        for item in accounts {
-            guard !Task.isCancelled else { return }
-            await refreshStatus(of: item)
+        // Accounts are independent; serial refresh made the last
+        // account's VIP line wait for every earlier account's two
+        // network round-trips. Persisting inside refreshStatus is
+        // synchronous on the main actor, so parallel finishes cannot
+        // overwrite each other's snapshot.
+        let items = accounts
+        await withTaskGroup(of: Void.self) { group in
+            for item in items {
+                group.addTask { await self.refreshStatus(of: item) }
+            }
         }
     }
 
@@ -397,6 +404,10 @@ final class MusicAccountManager: ObservableObject {
     }
 
     private func activate(_ provider: MusicProvider, preservePlayback: Bool = false, afterSwitch: (() -> Void)? = nil) async {
+        // A different account may hold the VIP entitlement the previous
+        // one lacked: remembered source misses are not account-scoped,
+        // so they must not carry over the switch.
+        Task { await UnblockFailureMemory.shared.removeAll() }
         // Tapping an account avatar/card only switches the browsing
         // account: the playing song, queue and mini player stay put.
         // Resetting here paused and cleared the current track, so the

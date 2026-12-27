@@ -86,6 +86,10 @@ final class QishuiQueueContinuation {
             defer { if !Task.isCancelled { task = nil } }
             do {
                 let page = try await QishuiMusicAPI.shared.continueFeed(state, excluding: ids, played: played)
+                // A cancelled load (user paused / played something
+                // else meanwhile) must not deliver success: the
+                // completion would hijack playback back to the feed.
+                try Task.checkCancellation()
                 try context.check(ticket)
                 completion(.success((try PlatformMusicAPI.shared.tracks(page.songs), page.state)))
             } catch {

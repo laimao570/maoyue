@@ -13,6 +13,7 @@ final class MusicAccountsPresentation: ObservableObject {
 struct MusicAccountsSection: View {
     @ObservedObject private var manager = MusicAccountManager.shared
     @ObservedObject var presentation: MusicAccountsPresentation
+    var forceExpandToken = 0
     // A tap that lands while a switch is in flight is remembered, not
     // dropped: when the switch finishes, the latest pending target is
     // switched to. The manager still runs one switch at a time.
@@ -123,7 +124,7 @@ struct MusicAccountsSection: View {
     }
 
     var body: some View {
-        SettingsCollapsibleSection("账号管理") {
+        SettingsCollapsibleSection("账号管理", forceExpandToken: forceExpandToken) {
             // Aligned stack (洋洋定版，不要错开、不要扇形): all cards
             // share one frame, front card only. Swipe / indicator pills
             // browse without switching (song keeps playing); tap the

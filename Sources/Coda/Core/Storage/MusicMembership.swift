@@ -109,7 +109,17 @@ enum MusicMembership: String, Codable {
     }
 
     private static func timestamp(_ number: Double) -> Date {
-        Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)
+        // Some endpoints send the expiry as a bare YYYYMMDD number
+        // (20271231), which as epoch seconds lands in 1970 and read
+        // as long-expired membership.
+        if number == number.rounded(), (20_000_101...20_991_231).contains(Int(number)) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            formatter.dateFormat = "yyyyMMdd"
+            if let date = formatter.date(from: String(Int(number))) { return date }
+        }
+        return Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)
     }
 }
 

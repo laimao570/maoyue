@@ -61,7 +61,7 @@ final class MotionCoverStore {
 
     /// Identity for dynamic-cover purposes, never nil: album key when
     /// known, otherwise artist/title/track id (singles, some platforms).
-    /// A nil album key must not skip MV/lock-screen layers.
+    /// A nil album key must not skip lock-screen layers.
     nonisolated static func coverKey(_ track: Track) -> String {
         if let album = albumKey(track) { return album }
         let artist = MotionCoverMatcher.normalized(track.artists.first?.name ?? "")

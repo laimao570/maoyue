@@ -96,14 +96,14 @@ final class PlayerService: ObservableObject {
             // (another platform or version), and an id-only guard
             // then never published the change to the widget (or
             // reloaded the timing steps / audio profile).
-            let key = currentTrack.map { "\($0.id)|\($0.name)|\($0.artistNames)" }
-            let oldKey = oldValue.map { "\($0.id)|\($0.name)|\($0.artistNames)" }
+            let key = currentTrack?.playbackIdentityKey
+            let oldKey = oldValue?.playbackIdentityKey
             guard key != oldKey else { return }
             // Until the lyric source resolves, only a legacy
             // per-song value applies; the source default and the
             // per-source cached delta land with the lyrics.
             lyricsTimingSteps = currentTrack.map {
-                LyricsTimingStore.steps(trackID: $0.id, source: nil)
+                LyricsTimingStore.steps(track: $0, source: nil)
             } ?? 0
             // The widget must follow the track change itself, not
             // whenever lyrics/scrobble/play-state happen to publish
@@ -128,9 +128,14 @@ final class PlayerService: ObservableObject {
         tailSilenceSkippedTrackID = nil
         applyEffectiveVolume()
         guard let track else { return }
+        let identity = track.playbackIdentityKey
         Task { @MainActor [weak self] in
             let profile = await TrackAudioProfiler.shared.profile(trackID: track.id)
-            guard let self, self.currentTrack?.id == track.id,
+            // Identity, not id alone: a same-id different song
+            // must not inherit this profile's loudness trim or
+            // head-silence seek.
+            guard let self,
+                  self.currentTrack?.playbackIdentityKey == identity,
                   let profile else { return }
             // A cached file whose length disagrees with the track
             // is a different edit/version (or a trial fragment):
@@ -154,8 +159,14 @@ final class PlayerService: ObservableObject {
     /// User volume times the measured loudness trim. Sleep-fade
     /// and crossfade write the engine gain directly and restore
     /// through here when they finish.
+    /// Sleep-fade multiplier while the fade runs; every volume
+    /// restore (track change, profile load, crossfade swap)
+    /// goes through it, or a cut during the fade blasted full
+    /// volume until the next fade step.
+    private var sleepFadeGain: Float?
     private func applyEffectiveVolume() {
         engine.volume = min(max(volume * loudnessTrim, 0), 1)
+            * (sleepFadeGain ?? 1)
     }
     /// Positive values display lyrics earlier; integer tenths avoid rounding drift.
     @Published private(set) var lyricsTimingSteps = 0 {
@@ -174,7 +185,7 @@ final class PlayerService: ObservableObject {
         guard let track = currentTrack else { return }
         lyricsTimingSteps = steps
         scheduleLyricsResync()
-        LyricsTimingStore.save(steps: steps, trackID: track.id,
+        LyricsTimingStore.save(steps: steps, track: track,
                                source: resolvedLyricsSource)
         WidgetPublisher.publish(player: self, forceCritical: true)
     }
@@ -183,7 +194,7 @@ final class PlayerService: ObservableObject {
     func resetLyricsTiming() {
         guard let track = currentTrack else { return }
         lyricsTimingSteps = LyricsTimingStore.reset(
-            trackID: track.id, source: resolvedLyricsSource)
+            track: track, source: resolvedLyricsSource)
         scheduleLyricsResync()
         WidgetPublisher.publish(player: self, forceCritical: true)
     }
@@ -192,7 +203,7 @@ final class PlayerService: ObservableObject {
     /// any cached per-song/per-source adjustment.
     func applyLyricsTiming(for source: LyricsSource) {
         guard let track = currentTrack else { return }
-        let steps = LyricsTimingStore.steps(trackID: track.id, source: source)
+        let steps = LyricsTimingStore.steps(track: track, source: source)
         if steps != lyricsTimingSteps {
             lyricsTimingSteps = steps
             WidgetPublisher.publish(player: self)
@@ -480,6 +491,11 @@ final class PlayerService: ObservableObject {
         return engine.currentPlaybackTime ?? progress
     }
     private var pendingSeek: (target: TimeInterval, itemID: UUID)?
+    /// Seek target chosen while the stream URL was still
+    /// resolving (no engine item yet): the install that lands
+    /// must start there, not at the position captured when
+    /// resolution began.
+    private var seekResumeOverride: (generation: Int, position: TimeInterval)?
     private var seekCompletion: (@MainActor () -> Void)?
     private var clockSampling: Task<Void, Never>?
     private var lyricsResync: Task<Void, Never>?
@@ -523,6 +539,12 @@ final class PlayerService: ObservableObject {
     /// Set by an automatic advance and consumed by `startPlaying`: a song that
     /// turns out to be missing offline is skipped rather than reported.
     private var pendingAutoAdvance = false
+    /// Request tokens for async advances: a pause (or a newer
+    /// explicit play) invalidates a context load / FM advance
+    /// that has not landed yet, so it cannot hijack playback
+    /// after the listener already moved on.
+    private var contextLoadRequest = 0
+    private var fmAdvanceRequest = 0
     private var currentWasAdvanced = false
 
     // MARK: - Queue prefetch (song cache)
@@ -547,6 +569,13 @@ final class PlayerService: ObservableObject {
         }
         sleepTimer.onCancelled = { [weak self] in
             self?.cancelSleepFade()
+        }
+        sleepTimer.onStateChange = { [weak self] state in
+            // "Stop after this track": drop any armed/fading
+            // hand-over now — the smart fade swaps before the
+            // outgoing song ends, so it would otherwise carry
+            // playback into the next song and only stop there.
+            if state == .endOfCurrentTrack { self?.cancelCrossfade() }
         }
         // The iPad uses the system volume control; avoid a second persisted
         // gain underneath it. Other layouts retain their in-app volume control.
@@ -833,6 +862,7 @@ final class PlayerService: ObservableObject {
     func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
               context: PlayContext? = nil, startPosition: TimeInterval = 0) {
         guard !tracks.isEmpty else { return }
+        contextLoadRequest += 1
         let provider = MusicProviderContext.shared.current
         guard tracks.allSatisfy({ $0.isLocalSourceTrack || ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
@@ -887,8 +917,24 @@ final class PlayerService: ObservableObject {
         isLoadingQishuiFeed = false
     }
 
+    /// Whether this track belongs to the platform in use.
+    /// Checked BEFORE any queue mutation: advance/jump used to
+    /// move currentIndex (or consume the play-next head) and
+    /// only then discover the mismatch in startPlaying, leaving
+    /// the index pointing at a song that never started.
+    private func canPlay(_ track: Track) -> Bool {
+        track.isLocalSourceTrack
+            || (track.platformSong?.source.rawValue ?? "netease")
+                == MusicProviderContext.shared.current.rawValue
+    }
+
     func playTrack(_ track: Track) {
-        if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
+        guard canPlay(track) else {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            return
+        }
+        if let idx = activeQueue.firstIndex(where: { $0 == track })
+            ?? activeQueue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
             startPlaying(track)
         } else {
@@ -949,13 +995,26 @@ final class PlayerService: ObservableObject {
             elapsed: progress, rate: isPlaying ? 1 : 0)
     }
 
-    func pause() {
+    func pause(cancellingPendingAdvance: Bool = true) {
+        if cancellingPendingAdvance {
+            contextLoadRequest += 1
+            fmAdvanceRequest += 1
+            if offlineScan != nil {
+                // A scan that lands after the pause would start
+                // playing on its own.
+                offlineScan?.cancel()
+                offlineScan = nil
+                offlineScanID = UUID()
+                resolveGeneration += 1
+            }
+        }
         fmLoadID = nil
         cancelQishuiFeedLoad()
         if let resolution = trackResolution, resolution.generation == resolveGeneration {
             resolveGeneration += 1
             resolution.task.cancel()
             trackResolution = nil
+            seekResumeOverride = nil
             clearEngine()
             releaseCurrentPlaybackResources()
         }
@@ -979,6 +1038,7 @@ final class PlayerService: ObservableObject {
     /// volume. Cancelling the timer restores it at once.
     private func beginSleepFade() {
         sleepFadeTask?.cancel()
+        sleepFadeGain = 1
         let steps = 60
         sleepFadeTask = Task { @MainActor [weak self] in
             for step in 1...steps {
@@ -986,12 +1046,12 @@ final class PlayerService: ObservableObject {
                     for: .seconds(SleepTimer.fadeOutSeconds / Double(steps)))
                 guard let self, !Task.isCancelled else { return }
                 let t = Double(step) / Double(steps)
-                let gain = Float(cos(t * .pi / 2))
-                // Read the live user volume + loudness trim each
-                // step: dragging the volume during the fade is
-                // honoured instead of overwritten by a stale start.
-                self.engine.volume = min(
-                    max(self.volume * self.loudnessTrim, 0), 1) * gain
+                // applyEffectiveVolume reads the live user volume
+                // + loudness trim each step: dragging the volume
+                // during the fade is honoured instead of
+                // overwritten by a stale start.
+                self.sleepFadeGain = Float(cos(t * .pi / 2))
+                self.applyEffectiveVolume()
             }
         }
     }
@@ -1000,6 +1060,7 @@ final class PlayerService: ObservableObject {
         guard sleepFadeTask != nil else { return }
         sleepFadeTask?.cancel()
         sleepFadeTask = nil
+        sleepFadeGain = nil
         applyEffectiveVolume()
     }
 
@@ -1008,6 +1069,7 @@ final class PlayerService: ObservableObject {
     private func finishSleepFade() {
         sleepFadeTask?.cancel()
         sleepFadeTask = nil
+        sleepFadeGain = nil
         applyEffectiveVolume()
     }
 
@@ -1027,7 +1089,12 @@ final class PlayerService: ObservableObject {
     private func hardCutToPrevious() {
         guard let idx = PlaybackAdvancePlan.previousIndex(
             queueCount: activeQueue.count, currentIndex: currentIndex,
-            isFM: isFMMode, repeatMode: repeatMode) else { return }
+            isFM: isFMMode, repeatMode: repeatMode),
+              activeQueue.indices.contains(idx) else { return }
+        guard canPlay(activeQueue[idx]) else {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            return
+        }
         currentIndex = idx
         startPlaying(activeQueue[idx])
     }
@@ -1087,6 +1154,11 @@ final class PlayerService: ObservableObject {
         cloudHistoryReporter.discontinuity()
         kugouReporter.willSeek(position: engine.currentPlaybackTime ?? progress)
         let target = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
+        // Seeking back before the measured tail re-arms the
+        // tail-silence skip for this play-through.
+        if let tailStart = audioProfile?.tailSilenceStart, target < tailStart {
+            tailSilenceSkippedTrackID = nil
+        }
         zzTrace("seek target=\(target) item=\(engine.itemID != nil) state=\(engine.state) progress=\(progress)")
         progress = target
         guard let itemID = engine.itemID else {
@@ -1095,6 +1167,9 @@ final class PlayerService: ObservableObject {
             // ends on this path latches `isScrubbing` and freezes the
             // progress bar (samplePlaybackClock early-returns on it).
             isScrubbing = false
+            if trackResolution?.generation == resolveGeneration {
+                seekResumeOverride = (resolveGeneration, target)
+            }
             updateLyricsCursor(at: target)
             lyricsCursor.seekRevision &+= 1
             persistState()
@@ -1445,12 +1520,22 @@ final class PlayerService: ObservableObject {
 
     /// Jump to a track in the upcoming list (queue panel click).
     func jumpTo(_ track: Track) {
+        guard canPlay(track) else {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            return
+        }
         if let nextIdx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.removeSubrange(0...nextIdx)
             startPlaying(track)
             return
         }
-        if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
+        // Prefer the upcoming occurrence: a repeated song's
+        // first match can be the current/history row, and
+        // jumping there replays backwards instead of forward.
+        let idx = activeQueue.indices.first {
+            $0 > currentIndex && activeQueue[$0].id == track.id
+        } ?? activeQueue.firstIndex(where: { $0.id == track.id })
+        if let idx {
             currentIndex = idx
             startPlaying(track)
         }
@@ -1461,18 +1546,24 @@ final class PlayerService: ObservableObject {
             playNextList.remove(at: idx)
             return
         }
-        if let idx = queue.firstIndex(where: { $0.id == track.id }), idx != currentIndex || shuffleEnabled {
-            queue.remove(at: idx)
-        }
-        if let idx = shuffledQueue.firstIndex(where: { $0.id == track.id }) {
-            shuffledQueue.remove(at: idx)
-        }
+        // Only an upcoming occurrence may be removed. The old
+        // first-match removal could delete the CURRENT song
+        // from both queues (duplicate id later in the queue),
+        // leaving currentIndex pointing at the next song.
+        guard let idx = activeQueue.indices.first(where: {
+            $0 > currentIndex && activeQueue[$0].id == track.id
+        }) else { return }
+        removeQueueRow(at: idx, trackID: track.id)
     }
 
     /// Queue rows carry their occurrence, so a repeated song selects the row
     /// the listener clicked rather than its first occurrence.
     func jumpToUpcoming(at index: Int, matching trackID: Int) {
         guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
+        guard canPlay(selected.track) else {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            return
+        }
         switch selected.origin {
         case .inserted(let offset):
             playNextList.removeSubrange(0...offset)
@@ -1562,30 +1653,42 @@ final class PlayerService: ObservableObject {
         playNextList = []
         currentIndex = -1
         source = .none
-        Task { await fmAdvance() }
+        contextLoadRequest += 1
+        requestFMAdvance()
+    }
+
+    private func requestFMAdvance() {
+        fmAdvanceRequest += 1
+        let request = fmAdvanceRequest
+        Task { await fmAdvance(request: request) }
     }
 
     func fmNext() {
         guard isFMMode else { return }
-        Task { await fmAdvance() }
+        requestFMAdvance()
     }
 
     func fmTrash() {
         guard isFMMode, let track = currentTrack else { return }
+        fmAdvanceRequest += 1
+        let request = fmAdvanceRequest
         Task {
-            await fmAdvance()
+            await fmAdvance(request: request)
             try? await NeteaseAPI.fmTrash(id: track.id)
         }
     }
 
-    private func fmAdvance() async {
-        guard isFMMode, fmLoadID == nil else { return }
+    private func fmAdvance(request: Int? = nil) async {
+        guard isFMMode, fmLoadID == nil,
+              request == nil || request == fmAdvanceRequest else { return }
         if usesOfflineQueue {
             advanceOffline()
             return
         }
         if fmUpcoming.isEmpty {
-            pause()
+            // Internal pause while refilling: it must not
+            // invalidate this very advance.
+            pause(cancellingPendingAdvance: false)
             let requestID = UUID()
             fmLoadID = requestID
             let refill = await PersonalFMRefill.load { self.fmLoadID == requestID }
@@ -1593,7 +1696,8 @@ final class PlayerService: ObservableObject {
             if case .loaded(let tracks) = refill { fmUpcoming = tracks }
             fmLoadID = nil
         }
-        guard !fmUpcoming.isEmpty else { return }
+        guard !fmUpcoming.isEmpty,
+              request == nil || request == fmAdvanceRequest else { return }
         let track = fmUpcoming.removeFirst()
         pendingAutoAdvance = true
         startPlaying(track)
@@ -1616,6 +1720,20 @@ final class PlayerService: ObservableObject {
             offlineHasCandidates: usesOfflineQueue && !nextCandidates().isEmpty,
             repeatMode: repeatMode, qishuiFeed: source.qishuiFeed,
             isLoadingQishuiFeed: isLoadingQishuiFeed)
+        // Platform precheck before any mutation (see canPlay).
+        let stepTarget: Track? = switch step {
+        case .playNext: playNextList.first
+        case .queue(let idx): activeQueue.indices.contains(idx) ? activeQueue[idx] : nil
+        default: nil
+        }
+        if let stepTarget, !canPlay(stepTarget) {
+            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
+            if !userInitiated {
+                isPlaying = false
+                NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+            }
+            return
+        }
         // Manual skip reuses the preloaded next deck when it is ready
         // for exactly this step: no cold resolve, no re-buffer. The
         // outgoing scrobble settles here (completeCrossfade expects it
@@ -1635,7 +1753,7 @@ final class PlayerService: ObservableObject {
             pendingAutoAdvance = !userInitiated
             advanceOffline()
         case .personalFM:
-            Task { await fmAdvance() }
+            requestFMAdvance()
         case .playNext:
             let track = playNextList.removeFirst()
             pendingAutoAdvance = !userInitiated
@@ -1703,6 +1821,7 @@ final class PlayerService: ObservableObject {
         guard isPlaying else { return }
 
         if repeatMode == .one, !isFMMode {
+            tailSilenceSkippedTrackID = nil
             scrobbled = false
             historySession = nil
             seek(to: 0)
@@ -1727,6 +1846,7 @@ final class PlayerService: ObservableObject {
     /// the scrobble is settled exactly once before either swap.
     private func crossfadeTick() {
         guard SettingsManager.shared.autoMix.isEnabled,
+              sleepTimer.state != .endOfCurrentTrack,
               isPlaying, !isFMMode, repeatMode != .one,
               currentTrack != nil,
               engine.state == .playing, !isBuffering,
@@ -1828,8 +1948,9 @@ final class PlayerService: ObservableObject {
             // fade (dropping it would jump the level at fade start);
             // the incoming song's trim is applied when its profile
             // loads after the swap.
-            let base = volume
+            let base = volume * (sleepFadeGain ?? 1)
             let outgoingBase = min(max(volume * loudnessTrim, 0), 1)
+                * (sleepFadeGain ?? 1)
             // MeloX's envelope: the progress is smoothstepped before the
             // cos/sin (equal-power) gains, so the fade eases in and out
             // instead of starting and ending abruptly.
@@ -1998,8 +2119,9 @@ final class PlayerService: ObservableObject {
                 autoMixTransitionProgress = progress
                 autoMixIncomingSongName = xf.track.name
             }
-            let base = volume
+            let base = volume * (sleepFadeGain ?? 1)
             let outgoingBase = min(max(volume * loudnessTrim, 0), 1)
+                * (sleepFadeGain ?? 1)
             let gains = AutoMixFadeEnvelope.gains(at: progress, curve: plan.fadeCurve)
             engine.volume = outgoingBase * gains.outgoing
             xf.deck.volume = base * gains.incoming
@@ -2090,6 +2212,7 @@ final class PlayerService: ObservableObject {
         }
         guard crossfade == nil, currentTrack?.id == currentID,
               generation == resolveGeneration, isPlaying, !isFMMode,
+              sleepTimer.state != .endOfCurrentTrack,
               repeatMode != .one else { return }
         let config = SettingsManager.shared.autoMix.configuration
         // preloadOnly arms the spare deck for a fast manual skip /
@@ -2327,7 +2450,25 @@ final class PlayerService: ObservableObject {
     }
 
     private func completeCrossfade(_ xf: Crossfade) {
+        guard canPlay(xf.track) else {
+            cancelCrossfade()
+            advanceToNext(userInitiated: false)
+            return
+        }
         crossfade = nil
+        // The incoming song gets its own resolve generation:
+        // sharing the outgoing one let its lyrics fetch, item
+        // retry and failure handling leak across the seam
+        // (same-id songs especially).
+        resolveGeneration += 1
+        let generation = resolveGeneration
+        trackResolution = nil
+        seekResumeOverride = nil
+        attemptedUnblockSources.removeAll()
+        itemRetryGeneration = nil
+        offlineIssue = nil
+        qishuiFeedDrained = false
+        isBuffering = false
         clearAutoMixTransitionStatus()
         // The pair changed: the coordinator plans the next pair from
         // scratch, and any delivered plan for this pair is dead.
@@ -2367,7 +2508,7 @@ final class PlayerService: ObservableObject {
         // The spare deck was built with the EQ curve from arm time; a curve
         // change during the fade must not leave the new song on stale gains.
         engine.setEqualizerConfiguration(SettingsManager.shared.equalizer.configuration)
-        installEngineCallbacks(engine, for: nextTrack, generation: xf.generation,
+        installEngineCallbacks(engine, for: nextTrack, generation: generation,
                                installationID: xf.installationID, sourceID: xf.external?.id,
                                remoteURL: xf.remoteURL, durationMS: xf.durationMS)
         if xf.plan != nil {
@@ -2378,7 +2519,7 @@ final class PlayerService: ObservableObject {
             engine.resetRate()
             engine.resetAutoMixEqualizer()
         } else if rate > 0 { engine.rate = rate }
-        engine.volume = volume
+        applyEffectiveVolume()
         // The swap may happen while the incoming deck never started (a
         // smart plan whose splice point was never reached before the
         // outgoing song ended): make sure it is playing.
@@ -2417,9 +2558,9 @@ final class PlayerService: ObservableObject {
         NowPlayingManager.shared.updateMetadata(for: nextTrack, duration: duration)
         updateLyricsCursor(at: progress)
         lyricsCursor.seekRevision &+= 1
-        Task { await loadLyrics(for: nextTrack, generation: xf.generation) }
+        Task { await loadLyrics(for: nextTrack, generation: generation) }
         scrobbleStartIfNeeded()
-        itemBecameReady(generation: xf.generation)
+        itemBecameReady(generation: generation)
         persistState()
     }
 
@@ -2488,10 +2629,11 @@ final class PlayerService: ObservableObject {
                 isLoadingQishuiFeed: isLoadingQishuiFeed)
             switch step {
             case .queue(let idx):
-                guard activeQueue.indices.contains(idx) else { return nil }
+                guard activeQueue.indices.contains(idx),
+                      canPlay(activeQueue[idx]) else { return nil }
                 return (step, activeQueue[idx])
             case .playNext:
-                guard let first = playNextList.first else { return nil }
+                guard let first = playNextList.first, canPlay(first) else { return nil }
                 return (step, first)
             default:
                 return nil
@@ -2500,7 +2642,8 @@ final class PlayerService: ObservableObject {
             guard let idx = PlaybackAdvancePlan.previousIndex(
                 queueCount: activeQueue.count, currentIndex: currentIndex,
                 isFM: isFMMode, repeatMode: repeatMode) else { return nil }
-            guard activeQueue.indices.contains(idx) else { return nil }
+            guard activeQueue.indices.contains(idx),
+                  canPlay(activeQueue[idx]) else { return nil }
             return (.queue(index: idx), activeQueue[idx])
         }
     }
@@ -2509,10 +2652,11 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
-        guard track.isLocalSourceTrack || (track.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else {
+        guard canPlay(track) else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
+        seekResumeOverride = nil
         fmLoadID = nil
         cancelQishuiFeedLoad()
         qishuiFeedDrained = false
@@ -3216,8 +3360,13 @@ final class PlayerService: ObservableObject {
             duration = TimeInterval(durationMS) / 1000
             NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
         }
+        var effectiveResumeAt = resumeAt
+        if let override = seekResumeOverride, override.generation == generation {
+            effectiveResumeAt = override.position
+            seekResumeOverride = nil
+        }
         let length = durationMS.map { TimeInterval($0) / 1000 } ?? duration
-        let initialPosition = max(0, length > 0.1 ? min(resumeAt, length - 0.1) : resumeAt)
+        let initialPosition = max(0, length > 0.1 ? min(effectiveResumeAt, length - 0.1) : effectiveResumeAt)
         zzTrace("install start=\(initialPosition) resumeAt=\(resumeAt) file=\(asset.url.isFileURL) ext=\(asset.url.pathExtension)")
         let extendedBuffer = !asset.url.isFileURL
             && ["lossless", "hires", "jyeffect", "sky", "jymaster"].contains(servedQuality ?? "")
@@ -3370,7 +3519,7 @@ final class PlayerService: ObservableObject {
         guard let track = currentTrack else { return }
         lyricsLoad?.task.cancel()
         lyricsLoad = nil
-        source.save(for: track.id)
+        source.save(for: track)
         await loadLyrics(for: track, generation: resolveGeneration, userInitiated: true)
         scheduleLyricsResync()
     }
@@ -3392,7 +3541,7 @@ final class PlayerService: ObservableObject {
         // useful request. Startup and presentation share this same task.
         let requestID = UUID()
         lyricsRequestID = requestID
-        let source = LyricsSource.saved(for: track.id)
+        let source = LyricsSource.saved(for: track)
         if lyrics == nil { lyricsSource = source }
         lyricsSourceLoading = true
         let task = Task { await fetchLyrics(for: track, generation: generation, source: source, requestID: requestID, userInitiated: userInitiated) }
@@ -3434,7 +3583,7 @@ final class PlayerService: ObservableObject {
                   generation == resolveGeneration, currentTrack?.id == track.id else { return }
             lyricsLoadFailed = lyrics == nil
             // Keep the displayed lyrics and their selection if a replacement fails.
-            if lyrics != nil { lyricsSource.save(for: track.id) }
+            if lyrics != nil { lyricsSource.save(for: track) }
             if let message = source.failureToast(for: error, userInitiated: userInitiated, keptLyrics: !(lyrics?.isEmpty ?? true)) {
                 ToastCenter.shared.show(message)
             }
@@ -3544,6 +3693,7 @@ final class PlayerService: ObservableObject {
     /// pair; a queue edit that changes "next" drops the stale deck.
     private func scheduleNextDeckPreload(current: Track) {
         guard !isFMMode, repeatMode != .one,
+              sleepTimer.state != .endOfCurrentTrack,
               let target = manualCrossfadeTarget(direction: .next),
               target.track.id != current.id else { return }
         if let xf = crossfade, xf.track.id != target.track.id {
@@ -3848,9 +3998,17 @@ final class PlayerService: ObservableObject {
     func play(context: PlayContext) {
         // Personal FM is a stream, not a fixed list — restart it in place.
         guard context.kind != .fm else { return startFM() }
+        contextLoadRequest += 1
+        let request = contextLoadRequest
+        let generation = resolveGeneration
         Task {
             do {
                 guard let resolved = try await resolve(context) else { return }
+                // A newer explicit play / pause / skip while this
+                // place was loading wins; landing now would
+                // hijack playback back to the stale tap.
+                guard request == contextLoadRequest,
+                      generation == resolveGeneration else { return }
                 play(tracks: resolved.tracks, source: resolved.source, context: context)
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)

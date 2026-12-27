@@ -51,6 +51,19 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.3.5", date: "2026-12-27", sections: [
+            Section(kind: .fixed, items: [
+                "灵动岛状态对不上修复：播放页正在播，岛上却显示灰色暂停。根因是拖进度、缓冲时临时速度为零被写给系统，岛以为暂停了。现在只认正在播放这个状态，暂停、恢复、切歌马上同步岛上，按钮保持可点。",
+                "MV 整层删除：MV 匹配和自带歌词保证不了，很多对不上、没歌词。入口、开关、自动播全删，播放页只显示封面，不再播错的 MV。",
+            ]),
+            Section(kind: .improved, items: [
+                "进度条七版定版：只留鎏金一线、日月星辰，加流体胶囊、动态声波、律动波浪、高潮分段、光晕极光条；选过被删样式的自动回鎏金。",
+                "设置搜索更聪明：拼音、首字母、同义词（息屏找锁屏）、打错字都能找到，命中词高亮。",
+            ]),
+            Section(kind: .added, items: [
+                "全部歌单总和：「我的」页顶部把所有平台歌单收在一起，第一张总和卡点开是所有歌合并去重，可播放全部。",
+            ]),
+        ]),
         Entry(version: "1.3.4", date: "2026-12-27", sections: [
             Section(kind: .fixed, items: [
                 "点账号头像不再停歌：以前点首页上面的账号头像切换账号，正在播的歌会停、迷你条消失。现在点头像只是换个账号看，歌照常播；点歌单里的歌播放才接管。",
@@ -173,8 +186,10 @@ enum WhatsNew {
     /// latest known notes instead of nothing.
     static var current: Entry? {
         let version = ReleaseChecker.currentVersion
+        // No fallback to the newest entry: on a build older than every
+        // bundled entry that showed a future version's notes as if they
+        // were this version's.
         return entries.first { !ReleaseChecker.isNewer($0.version, than: version) }
-            ?? entries.first
     }
 
     static let lastSeenVersionKey = "whatsNew.lastSeenVersion"
@@ -279,7 +294,7 @@ struct WhatsNewView: View {
 /// A brand-new install does not get it (the onboarding guide owns that
 /// launch; the version is simply marked seen). It also waits for the
 /// disclaimer/onboarding and the update sheet so sheets never fight:
-/// if either is up, the announcement stays pending for the next launch
+/// if either is up, the announcement retries when they finish
 /// instead of being silently dropped.
 struct WhatsNewPresenter: ViewModifier {
     @AppStorage(WhatsNew.lastSeenVersionKey) private var lastSeenVersion = ""
@@ -289,27 +304,12 @@ struct WhatsNewPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task {
-                guard !CodaPaths.isOfflineUITest else { return }
-                let version = ReleaseChecker.currentVersion
-                guard lastSeenVersion != version, WhatsNew.current != nil else { return }
-                // Fresh install: onboarding has not run yet, so there is no
-                // "update" to announce. Mark seen and stay out of its way.
-                guard onboardingCompleted || !lastSeenVersion.isEmpty else {
-                    lastSeenVersion = version
-                    return
-                }
-                // Let onboarding / the update sheet go first; retry next launch.
-                guard acceptedDisclaimer >= Disclaimer.version else { return }
-                #if os(iOS)
-                guard !IOSUpdater.shared.showSheet else { return }
-                #endif
-                try? await Task.sleep(nanoseconds: 900_000_000)
-                #if os(iOS)
-                guard !IOSUpdater.shared.showSheet else { return }
-                #endif
-                isPresented = true
-            }
+            .task { await attempt() }
+            // If onboarding/disclaimer blocked the first attempt, retry
+            // in the same launch once they finish instead of silently
+            // waiting for the next cold start.
+            .onChange(of: onboardingCompleted) { _ in Task { await attempt() } }
+            .onChange(of: acceptedDisclaimer) { _ in Task { await attempt() } }
             .sheet(isPresented: $isPresented, onDismiss: {
                 lastSeenVersion = ReleaseChecker.currentVersion
             }) {
@@ -317,5 +317,28 @@ struct WhatsNewPresenter: ViewModifier {
                     WhatsNewView(entry: entry)
                 }
             }
+    }
+
+    private func attempt() async {
+        guard !CodaPaths.isOfflineUITest, !isPresented else { return }
+        let version = ReleaseChecker.currentVersion
+        guard lastSeenVersion != version, WhatsNew.current != nil else { return }
+        // Fresh install: onboarding has not run yet, so there is no
+        // "update" to announce. Mark seen and stay out of its way.
+        guard onboardingCompleted || !lastSeenVersion.isEmpty else {
+            lastSeenVersion = version
+            return
+        }
+        // Let onboarding / the update sheet go first.
+        guard acceptedDisclaimer >= Disclaimer.version else { return }
+        #if os(iOS)
+        guard !IOSUpdater.shared.showSheet else { return }
+        #endif
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        guard !isPresented, lastSeenVersion != version else { return }
+        #if os(iOS)
+        guard !IOSUpdater.shared.showSheet else { return }
+        #endif
+        isPresented = true
     }
 }

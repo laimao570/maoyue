@@ -239,7 +239,10 @@ enum PlaybackAdvancePlan {
     static func previousIndex(queueCount: Int, currentIndex: Int, isFM: Bool,
                               repeatMode: RepeatMode) -> Int? {
         guard !isFM, queueCount > 0 else { return nil }
-        let index = currentIndex - 1
+        // A stale index past the end (queue edited under the
+        // player) must clamp to the last song, never hand the
+        // caller an out-of-bounds subscript.
+        let index = min(currentIndex - 1, queueCount - 1)
         if index >= 0 { return index }
         guard repeatMode == .all, queueCount > 1 else { return nil }
         return queueCount - 1

@@ -57,7 +57,7 @@ final class CoverWorkToken: @unchecked Sendable {
 ///   for `settleSeconds`. Cache hits never wait: callers mount them
 ///   before asking the gate.
 /// - Heavy CPU work additionally runs one at a time through
-///   `acquireHeavy`: MV and lyric-cover renders used to run
+///   `acquireHeavy`: lyric-cover renders used to run
 ///   concurrently for the same song (and, on
 ///   fast skips, for several songs at once), saturating the CPU
 ///   while the lock screen was trying to animate.
@@ -188,7 +188,7 @@ enum CoverWorkGate {
     /// was cancelled while waiting (the slot is handed on, no CPU
     /// was spent). Every true return must pair with `releaseHeavy`.
     /// With `timeout`, returns false when the slot stayed busy
-    /// that long (holder hung or a long MV export): the caller
+    /// that long (holder hung or a long export): the caller
     /// decides whether to proceed without the slot instead of
     /// queueing forever behind it — a queued lyric segment
     /// never mounts and the lock screen keeps looping the

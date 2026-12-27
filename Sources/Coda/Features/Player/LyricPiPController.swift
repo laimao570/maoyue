@@ -58,7 +58,7 @@ final class LyricPiPController: NSObject, ObservableObject {
     /// 上一帧像素缓冲 + 内容签名：签名不变就不重绘，只重新包装入队。
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastContentKey: String?
-    private var lastTrackID: Int?
+    private var lastTrackKey: String?
 
     private static let renderSize = CGSize(width: 640, height: 360)
     private static let hostSize = CGSize(width: 320, height: 180)
@@ -142,7 +142,7 @@ final class LyricPiPController: NSObject, ObservableObject {
         pipController = controller
 
         lastContentKey = nil
-        lastTrackID = player.currentTrack?.id
+        lastTrackKey = player.currentTrack?.playbackIdentityKey
         // 先入一帧再启动：小窗打开时立刻有歌词，不会先黑一下。
         enqueueCurrentFrame(displayImmediately: true)
         startTimer()
@@ -228,7 +228,7 @@ final class LyricPiPController: NSObject, ObservableObject {
         hostView = nil
         lastPixelBuffer = nil
         lastContentKey = nil
-        lastTrackID = nil
+        lastTrackKey = nil
     }
 
     private static var keyWindow: UIWindow? {
@@ -256,9 +256,9 @@ final class LyricPiPController: NSObject, ObservableObject {
 
     private func tick() {
         // 切歌：清掉已排队的旧帧，下一帧立刻是新歌（≤0.5s 内更新）。
-        let trackID = player.currentTrack?.id
-        if trackID != lastTrackID {
-            lastTrackID = trackID
+        let trackKey = player.currentTrack?.playbackIdentityKey
+        if trackKey != lastTrackKey {
+            lastTrackKey = trackKey
             lastContentKey = nil
             displayLayer?.flush()
             syncTimebase(force: true)

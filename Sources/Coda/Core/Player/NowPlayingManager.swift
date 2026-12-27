@@ -282,6 +282,45 @@ final class NowPlayingManager {
 
     private init() {}
 
+    private var remoteTargetsRegistered = false
+
+    /// Single source of truth for the system card / Dynamic Island:
+    /// the player's intent (`isPlaying`), never a transient engine
+    /// rate. Seek, buffering and quality switches report rate 0
+    /// while the song is still playing; publishing that flipped
+    /// the island to a grey paused triangle while the player page
+    /// showed pause (playing), and the artwork-mounted heartbeat /
+    /// reassert throttles then never repaired it.
+    private func desiredRate(passedRate: Double? = nil) -> Double {
+        guard let player else { return passedRate ?? 0 }
+        if !player.isPlaying { return 0 }
+        if let passedRate, passedRate > 0 { return passedRate }
+        return 1
+    }
+
+    private func ensureRemoteCommandsEnabled() {
+        let center = MPRemoteCommandCenter.shared()
+        for command in [center.playCommand, center.pauseCommand,
+                        center.togglePlayPauseCommand, center.nextTrackCommand,
+                        center.previousTrackCommand,
+                        center.changePlaybackPositionCommand] {
+            command.isEnabled = true
+        }
+    }
+
+    /// Repair only on mismatch, so the heartbeat can call this
+    /// without churning nowPlayingInfo / restarting artwork.
+    private func syncPlaybackStateIfNeeded(reason: String) {
+        guard currentKey != nil, !info.isEmpty, let player else { return }
+        ensureRemoteCommandsEnabled()
+        let desired: MPNowPlayingPlaybackState = player.isPlaying ? .playing : .paused
+        let infoRate = info[MPNowPlayingInfoPropertyPlaybackRate] as? Double
+        let rateOK = player.isPlaying ? (infoRate ?? 0) > 0 : (infoRate ?? 0) == 0
+        if MPNowPlayingInfoCenter.default().playbackState != desired || !rateOK {
+            publishInfo(reason: reason)
+        }
+    }
+
     func attach(to player: PlayerService) {
         self.player = player
         #if os(iOS)
@@ -302,6 +341,20 @@ final class NowPlayingManager {
             command.isEnabled = true
         }
 
+        // Re-attach must not stack handlers (a doubled toggle
+        // handler pauses then resumes, looking like a dead button).
+        if remoteTargetsRegistered {
+            for command in [center.playCommand, center.pauseCommand,
+                            center.togglePlayPauseCommand, center.nextTrackCommand,
+                            center.previousTrackCommand,
+                            center.changePlaybackPositionCommand,
+                            center.likeCommand,
+                            center.changeShuffleModeCommand,
+                            center.changeRepeatModeCommand] {
+                command.removeTarget(nil)
+            }
+        }
+        remoteTargetsRegistered = true
         center.playCommand.addTarget { [weak player] _ in
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
             if !player.isPlaying { player.togglePlayPause() }
@@ -403,11 +456,19 @@ final class NowPlayingManager {
             }
             .store(in: &playbackStateCancellables)
 
+        // Pause/resume/start anywhere in the app syncs the island
+        // at once, even if that path forgot updateElapsed.
+        player.$isPlaying
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.syncPlaybackStateIfNeeded(reason: "播放状态同步")
+            }
+            .store(in: &playbackStateCancellables)
+
         // Toggling a dynamic-cover switch re-applies to the current song
         // immediately instead of waiting for the next track.
         let settings = SettingsManager.shared
         Publishers.MergeMany([settings.$motionCoverEnabled.dropFirst(),
-                              settings.$mvCoverEnabled.dropFirst(),
                               settings.$showLyricsTranslation.dropFirst(),
                               settings.$lyricAmbienceEnabled.dropFirst(),
                               settings.$duetLyricsEnabled.dropFirst(),
@@ -505,8 +566,18 @@ final class NowPlayingManager {
             // whole dictionary for an identical report makes the
             // system re-read the artwork and can restart the
             // animated cover off the song timeline.
+            let oldBaseArtist = baseArtist
             baseArtist = track.artistNames
             var changed = false
+            // Artist corrected for the same song while the row
+            // shows the artist (not a lyric): refresh it now —
+            // the lyric poll only runs while playing, so a
+            // paused card kept the stale name indefinitely.
+            if displayedArtist == oldBaseArtist, displayedArtist != baseArtist {
+                displayedArtist = baseArtist
+                info[MPMediaItemPropertyArtist] = baseArtist
+                changed = true
+            }
             for (field, value) in [(MPMediaItemPropertyTitle, track.name),
                                    (MPMediaItemPropertyAlbumTitle, track.album.name)] {
                 if info[field] as? String != value { info[field] = value; changed = true }
@@ -542,7 +613,7 @@ final class NowPlayingManager {
             MPMediaItemPropertyAlbumTitle: track.album.name,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
-            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: desiredRate(),
             // Declare the session as audio so system surfaces treat it as a
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
@@ -552,8 +623,13 @@ final class NowPlayingManager {
         // New track: info has no artwork keys, so writing it now clears
         // the previous track's static + animated artwork immediately.
         Self.notePublish(reason: "切歌元数据")
+        ensureRemoteCommandsEnabled()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = .playing
+        MPNowPlayingInfoCenter.default().playbackState =
+            (player?.isPlaying ?? true) ? .playing : .paused
+        lastWrittenElapsed = 0
+        lastWrittenRate = desiredRate()
+        lastElapsedWriteDate = Date()
         refreshLikeState()
 
         artworkTask?.cancel()
@@ -663,9 +739,9 @@ final class NowPlayingManager {
 
     /// Lock-screen dynamic cover (iOS 26+). The 锁屏大海报 switch
     /// owns the presentation for EVERY layer, official motion and
-    /// MV included (device 2026-12-27, 《你瞒我瞒》: switch off
+    /// included (device 2026-12-27, 《你瞒我瞒》: switch off
     /// yet an auto-fullscreen cropped poster, because only the
-    /// framed still was gated and the official/MV layer still
+    /// framed still was gated and the official layer still
     /// mounted the tall key): switch on mounts the tall 3:4 key
     /// (iOS presents it as the fullscreen poster) with the
     /// complete frame fitted over a blurred fill, never cropped;
@@ -674,12 +750,8 @@ final class NowPlayingManager {
     /// the small static cover, tap to expand) and strips any
     /// tall artwork a previous state left mounted. Lock layers,
     /// best first: 1. official motion (Apple -> NetEase -> QQ),
-    /// 2. the official MV highlight short loop, 3. framed poster
-    /// (switch on) / static cover. iOS animated artwork only
-    /// loops a short file on the
-    /// system's own clock — it cannot play a whole MV in sync with
-    /// the song — so the lock screen gets the ~10 s MV highlight
-    /// loop for the current song, never the full MV.
+    /// 2. framed poster
+    /// (switch on) / static cover. iOS animated artwork only /// loops a short file on the system's own clock.
     ///
     /// Two phases, shared with the player page through CoverWorkGate:
     /// 1. Cache phase (instant, no settle wait): the best cached
@@ -736,7 +808,7 @@ final class NowPlayingManager {
 
         // Poster switch off: strip the tall key NOW, before any
         // lookup. Toggling off used to leave the previous tall
-        // layer (framed still, official, MV) on screen for the
+        // layer (framed still, official) on screen for the
         // whole lookup — and forever when the chain returned
         // early — so the lock screen stayed an auto-fullscreen
         // poster with the switch off. The square variant (small
@@ -773,9 +845,9 @@ final class NowPlayingManager {
             }
         }
         // 开关关时不挂 framed-cover animated layer, and the
-        // official/MV layers below mount square-only (see
+        // official layers below mount square-only (see
         // setAnimatedArtwork): ANY tall-key animated artwork —
-        // still loop, official motion, MV highlight — makes iOS
+        // still loop, official motion — makes iOS
         // present the lock screen as an automatic fullscreen
         // poster (device: 《遐想》, 《你瞒我瞒》). Switch off is
         // the small-cover presentation for every layer; the
@@ -812,8 +884,7 @@ final class NowPlayingManager {
 
 
         // 1. Official motion: Apple -> NetEase -> QQ. A found file
-        // that fails to mount does not end the chain: the MV
-        // highlight (or lyric layer) below stays the lock screen
+        // that fails to mount does not end the chain: the lyric layer below stays the lock screen
         // instead of the static cover.
         if settings.motionCoverEnabled {
             if let url = await withTimeout(15, { await MotionCoverStore.shared.video(for: track, token: token) }) {
@@ -843,11 +914,11 @@ final class NowPlayingManager {
             return
         }
         if !lockLyricCoverEnabled {
-            // Nothing dynamic for this song (no official, no MV):
+            // Nothing dynamic for this song (no official motion):
             // drop any animated layer a previous state mounted so
             // the lock screen cannot keep looping another song's.
             if !mountedPoster { clearAnimatedArtwork() }
-            Self.recordLockDiagnostic("无官方动态，锁屏静态小封面（不自动全屏，MV 不上锁屏）")
+            Self.recordLockDiagnostic("无官方动态，锁屏静态小封面（不自动全屏）")
             return
         }
         // 2. Cover + lyrics: first segment mounts as soon as it
@@ -1625,7 +1696,7 @@ final class NowPlayingManager {
 
     /// Mounts one video as animated artwork on exactly ONE key,
     /// chosen by the 锁屏大海报 switch — the single choke point
-    /// every lock layer (official, MV, framed, lyric) passes
+    /// every lock layer (official, framed, lyric) passes
     /// through, so no layer can bypass the switch:
     /// - Switch ON: the tall 3:4 key only. The iPhone lock
     ///   screen honours it as the auto-fullscreen poster.
@@ -1633,19 +1704,19 @@ final class NowPlayingManager {
     ///   screen ignores it (mounting square-only in 1.1.5 killed
     ///   the lock dynamic cover entirely), so the lock screen
     ///   keeps the small 512px static cover, tap to expand —
-    ///   the small-cover presentation, official/MV included.
+    ///   the small-cover presentation, official included.
     /// The opposite key is stripped in the same publish, so a
     /// variant mounted under the other switch state (or a
     /// previous layer) never lingers beside the new one.
     ///
     /// Asset aspect must match its key or the system ignores it:
     /// a native-ratio video mounts as-is; anything else (square
-    /// NetEase covers, wide MV highlights, tall Apple covers
+    /// NetEase covers, tall Apple covers
     /// fitted to square) is converted once to a cached file
     /// with the COMPLETE frame fitted over a blurred, darkened
     /// fill of itself — never scale-to-fill cropped (the old
     /// conversion cut 12.5% off each side of a square cover and
-    /// ~44% off a wide MV: the 《你瞒我瞒》 edge crop), never
+    /// ~44% off a wide frames: the 《你瞒我瞒》 edge crop), never
     /// stretched. Returns whether the chosen variant mounted,
     /// so callers can fall through when a file fails to mount.
     @discardableResult
@@ -1657,7 +1728,7 @@ final class NowPlayingManager {
         }
         guard stillCurrent() else { return false }
         // Read the switch at mount time, not lookup time: a
-        // toggle during a long official/MV lookup must not let
+        // toggle during a long official lookup must not let
         // the finishing mount resurrect the poster (the toggle
         // also re-applies with a fresh generation, this is the
         // second guard). The framed still loop exists only for
@@ -1705,8 +1776,7 @@ final class NowPlayingManager {
         // to mush); fitted to the poster and upscaled by the
         // system to full width it only gets blurrier. Reject
         // square official files that are low-bitrate or truly
-        // low-resolution and let the caller fall through (MV
-        // loop, framed complete cover when the poster switch
+        // low-resolution and let the caller fall through (        // loop, framed complete cover when the poster switch
         // is on, else the small static cover). Tall official
         // files (Apple) and sharp square files (high bitrate)
         // pass; our own framed/lyric renders are never gated.
@@ -2005,7 +2075,7 @@ final class NowPlayingManager {
             // Complete frame fitted whole over a blurred,
             // darkened fill of itself. Scale-to-fill cropping
             // (the previous reframing) cut the sides off square
-            // official covers and nearly half of wide MV frames
+            // official covers and nearly half of wide frames
             // — faces and cover text clipped at the poster
             // edges on device. The blurred bands are the price
             // of showing the whole picture; nothing is cropped
@@ -2393,7 +2463,12 @@ final class NowPlayingManager {
         // above is the ownership claim; the rewrite only
         // risks restarting artwork loading (device diag:
         // heartbeat x26 alongside one lyric mount).
-        if !mountedArtworkIDs.isEmpty { return }
+        if !mountedArtworkIDs.isEmpty {
+            // No periodic rewrite, but a state mismatch (island
+            // showing paused while we play) must still be repaired.
+            syncPlaybackStateIfNeeded(reason: "心跳状态修复")
+            return
+        }
         lastHeartbeatPublish = Date()
         let elapsed = clampedElapsed(rawElapsed)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
@@ -2547,7 +2622,10 @@ final class NowPlayingManager {
         return duration > 0 ? min(value, duration) : value
     }
 
-    func updateElapsed(_ rawElapsed: TimeInterval, rate: Double) {
+    func updateElapsed(_ rawElapsed: TimeInterval, rate passedRate: Double) {
+        // Transient rate 0 (seek/buffering) while playing must not
+        // flip the island to paused; paused always publishes 0.
+        let rate = desiredRate(passedRate: passedRate)
         let elapsed = clampedElapsed(rawElapsed)
         // No periodic writes: the system extrapolates progress from
         // the last elapsed+rate on its own. Rewriting the whole
@@ -2568,7 +2646,11 @@ final class NowPlayingManager {
             expectedDelta = abs(elapsed - expected)
         }
         let seekJump = expectedDelta > 2.5
-        guard rateChanged || seekJump else { return }
+        let stateMismatch = player.map {
+            MPNowPlayingInfoCenter.default().playbackState
+                != ($0.isPlaying ? .playing : .paused)
+        } ?? false
+        guard rateChanged || seekJump || stateMismatch else { return }
         #if os(iOS)
         // Seek or resume re-aligns the lyric video; pause alone
         // does not (the system pauses animated artwork with
@@ -2584,9 +2666,8 @@ final class NowPlayingManager {
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         Self.notePublish(reason: seekJump ? "进度跳变" : "播放速率变化")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        if rateChanged {
-            MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
-        }
+        MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
+        ensureRemoteCommandsEnabled()
         refreshSystemCardLyric(force: true)
     }
 
@@ -2600,19 +2681,24 @@ final class NowPlayingManager {
     /// Meowlody. (1.1.5 removed the Live Activity island; what remains
     /// is the system media island, whose tap target iOS decides
     /// from Now Playing ownership — there is no URL to configure.)
-    func reassertOwnership(elapsed rawElapsed: TimeInterval, rate: Double) {
+    func reassertOwnership(elapsed rawElapsed: TimeInterval, rate passedRate: Double) {
         guard currentKey != nil, !info.isEmpty else { return }
+        let rate = desiredRate(passedRate: passedRate)
+        let stateMismatch = player.map {
+            MPNowPlayingInfoCenter.default().playbackState
+                != ($0.isPlaying ? .playing : .paused)
+        } ?? false
         // Deck state callbacks can fire this in bursts; an
         // identical re-assert within a second only churns the
         // dictionary (and the animated artwork with it).
-        if let last = lastReassert, last.rate == rate,
+        if !stateMismatch, let last = lastReassert, last.rate == rate,
            Date().timeIntervalSince(last.date) < 1 { return }
         // While animated artwork is mounted and playing, a
         // reassert rewrite (x22 in the device diag) buys
         // nothing the heartbeat activation does not, and each
         // rewrite can restart artwork loading. Pause/resume
         // (rate change) still writes at once.
-        if !mountedArtworkIDs.isEmpty, rate > 0,
+        if !stateMismatch, !mountedArtworkIDs.isEmpty, rate > 0,
            let last = lastReassert, last.rate == rate,
            Date().timeIntervalSince(last.date) < 30 { return }
         lastReassert = (Date(), rate)
@@ -2626,6 +2712,7 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState =
             rate > 0 ? .playing : .paused
+        ensureRemoteCommandsEnabled()
         Self.recordOwnershipDiagnostic(
             "重申归属 rate=\(rate > 0 ? 1 : 0)")
         refreshSystemCardLyric(force: true)

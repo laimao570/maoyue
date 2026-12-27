@@ -189,7 +189,16 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
     }
 
     func seek(to seconds: TimeInterval) {
-        guard let player else { initialSeek = max(seconds, 0); return }
+        guard let player else {
+            // Load is still resolving the format: remember the
+            // target AND mark the seek in flight, or the playing
+            // transition never reports seek completion and the
+            // player's pendingSeek latches (progress/lyrics frozen).
+            initialSeek = max(seconds, 0)
+            isSeeking = true
+            finishedPosition = nil
+            return
+        }
         isSeeking = true
         finishedPosition = nil
         player.volume = 0

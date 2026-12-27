@@ -126,7 +126,7 @@ struct LoopingVideo: UIViewRepresentable {
 
     func updateUIView(_ view: LoopingVideoView, context: Context) {
         view.onReady = onReady
-        // Layer upgrades (element -> MV -> real motion) reuse the same
+        // Layer upgrades (element -> real motion) reuse the same
         // player/layer and only swap the item; previously the URL change
         // was ignored and the placeholder video kept playing.
         view.setURL(url)

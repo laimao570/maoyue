@@ -475,6 +475,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 977AC5BC0767B03AD12C37A3 /* Debug.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconCoralRed AppIconDeepTeal AppIconViolet AppIconAmberGold AppIconRosePink AppIconMonochrome";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				DEVELOPMENT_TEAM = "";
@@ -546,6 +547,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = B00277ADAC538A9623C07E30 /* Release.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconCoralRed AppIconDeepTeal AppIconViolet AppIconAmberGold AppIconRosePink AppIconMonochrome";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				DEVELOPMENT_TEAM = "";

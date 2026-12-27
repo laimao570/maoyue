@@ -219,6 +219,10 @@ private final class SpectrumStore: @unchecked Sendable {
     private let levels: UnsafeMutablePointer<Float>
     /// Whether the tap has produced audio recently.
     private let liveFlag: UnsafeMutablePointer<Int32>
+    /// Uptime of the last analysed buffer, so `isLive` expires
+    /// when delivery stalls (buffering) instead of freezing the
+    /// last levels as if sound were still arriving.
+    private let lastBufferUptime: UnsafeMutablePointer<Double>
 
     /// Scratch buffers — preallocated because the audio thread must not malloc.
     private let window: UnsafeMutablePointer<Float>
@@ -260,6 +264,8 @@ private final class SpectrumStore: @unchecked Sendable {
         levels.initialize(repeating: 0, count: Self.totalBands)
         liveFlag = .allocate(capacity: 1)
         liveFlag.initialize(to: 0)
+        lastBufferUptime = .allocate(capacity: 1)
+        lastBufferUptime.initialize(to: 0)
         window = .allocate(capacity: n)
         mono = .allocate(capacity: n)
         ring = .allocate(capacity: n)
@@ -295,6 +301,7 @@ private final class SpectrumStore: @unchecked Sendable {
         detectors.deallocate()
         levels.deallocate()
         liveFlag.deallocate()
+        lastBufferUptime.deallocate()
         window.deallocate()
         mono.deallocate()
         ring.deallocate()
@@ -308,7 +315,11 @@ private final class SpectrumStore: @unchecked Sendable {
         if let fftSetup { vDSP_destroy_fftsetup(fftSetup) }
     }
 
-    var isLive: Bool { liveFlag.pointee != 0 }
+    var isLive: Bool {
+        liveFlag.pointee != 0
+            && ProcessInfo.processInfo.systemUptime
+                - lastBufferUptime.pointee < 0.75
+    }
 
     func level(at index: Int) -> Float {
         guard index >= 0, index < Self.totalBands else { return 0 }
@@ -331,6 +342,7 @@ private final class SpectrumStore: @unchecked Sendable {
         pendingMelody = 0
         _ = onsets.take(now: ProcessInfo.processInfo.systemUptime)
         liveFlag.pointee = 0
+        lastBufferUptime.pointee = 0
     }
 
     // MARK: PCM input
@@ -585,6 +597,8 @@ private final class SpectrumStore: @unchecked Sendable {
             pendingBass = 0
             pendingMelody = 0
         }
+        lastBufferUptime.pointee =
+            ProcessInfo.processInfo.systemUptime
         if sawSignal { liveFlag.pointee = 1 }
     }
 }

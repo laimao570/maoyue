@@ -52,10 +52,10 @@ struct PlayerAppearanceSettingsView: View {
             }
 
             Section {
-                Toggle(String(localized: "第一层 · 官方动态封面"),
+                Toggle(String(localized: "官方动态封面"),
                        isOn: $settings.motionCoverEnabled)
                 #if os(iOS)
-                // 锁屏大海报紧跟两层封面放（洋洋 2026-12-27：藏在
+                // 锁屏大海报紧跟动态封面放（洋洋 2026-12-27：藏在
                 // 「车载、耳机与锁屏」里找不到）：它管锁屏封面的呈现（官方动态、装裱封面），和动态
                 // 封面同组一眼能看到。
                 Toggle(String(localized: "锁屏大海报 · 锁屏自动全屏"),
@@ -73,12 +73,10 @@ struct PlayerAppearanceSettingsView: View {
                 DisclosureGroup("封面说明", isExpanded: $showsCoverNotes) {
                     Text(coverNotes).font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle(String(localized: "第二层 · MV 完整播放（官方优先）"),
-                       isOn: $settings.mvCoverEnabled)
             } header: {
                 Label("动态封面", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("第一层官方动态封面：锁屏和播放页用同一张封面，播放页大海报，锁屏小封面、不自动全屏。第二层 MV（官方优先，没有官方时其他渠道视频也用）只在播放页完整播放，锁屏受 iOS 限制不挂 MV，还是显示封面。「锁屏大海报」默认关闭；只有主动打开才锁屏自动全屏。没有官方动态时锁屏显示静态小封面，当前歌词走系统卡歌手行。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
+                Text("官方动态封面：锁屏和播放页用同一张封面，播放页大海报，锁屏小封面、不自动全屏。只显示封面。「锁屏大海报」默认关闭；只有主动打开才锁屏自动全屏。没有官方动态时锁屏显示静态小封面，当前歌词走系统卡歌手行。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
             }
 
             #if os(iOS)
@@ -172,7 +170,7 @@ struct PlayerAppearanceSettingsView: View {
     }
 
     private var coverNotes: String {
-        String(localized: "海报规则：第一层官方动态封面，锁屏和播放页一致用同一张封面；播放页大海报，锁屏小封面、不自动全屏大封面。第二层 MV（官方优先，没有官方时其他渠道视频也用）只在播放页海报位置完整播放（点 MV 或全屏按钮进全屏），锁屏受 iOS 限制不挂 MV，还是封面。没有官方动态时锁屏静态小封面，当前歌词显示在系统卡歌手行。「锁屏大海报」默认关闭，只有主动打开才锁屏自动全屏。方形低清官方动态（码率低于约 700kbps 或边长低于 600px）直接不用，显示静态封面。")
+        String(localized: "海报规则：官方动态封面，锁屏和播放页一致用同一张封面；播放页大海报，锁屏小封面、不自动全屏大封面。只显示封面。没有官方动态时锁屏静态小封面，当前歌词显示在系统卡歌手行。「锁屏大海报」默认关闭，只有主动打开才锁屏自动全屏。方形低清官方动态（码率低于约 700kbps 或边长低于 600px）直接不用，显示静态封面。")
     }
 
     private func backgroundStyleCard(_ style: PlayerBackgroundStyle) -> some View {

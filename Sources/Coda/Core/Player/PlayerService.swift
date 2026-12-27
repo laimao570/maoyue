@@ -107,12 +107,17 @@ final class PlayerService: ObservableObject {
     @Published private(set) var currentIndex = -1
     @Published private(set) var currentTrack: Track? {
         didSet {
-            guard currentTrack?.id != oldValue?.id else { return }
+            // Identity is platform + id + title + artist, not id
+            // alone: the same numeric id can recur for a
+            // different song on another platform.
+            let key = currentTrack?.playbackIdentityKey
+            let oldKey = oldValue?.playbackIdentityKey
+            guard key != oldKey else { return }
             // Until the lyric source resolves, only a legacy
             // per-song value applies; the source default and the
             // per-source cached delta land with the lyrics.
             lyricsTimingSteps = currentTrack.map {
-                LyricsTimingStore.steps(trackID: $0.id, source: nil)
+                LyricsTimingStore.steps(track: $0, source: nil)
             } ?? 0
         }
     }
@@ -133,7 +138,7 @@ final class PlayerService: ObservableObject {
         guard let track = currentTrack else { return }
         lyricsTimingSteps = steps
         scheduleLyricsResync()
-        LyricsTimingStore.save(steps: steps, trackID: track.id,
+        LyricsTimingStore.save(steps: steps, track: track,
                                source: resolvedLyricsSource)
     }
     /// Back to the resolved source's default offset (网易 +1.0s,
@@ -141,7 +146,7 @@ final class PlayerService: ObservableObject {
     func resetLyricsTiming() {
         guard let track = currentTrack else { return }
         lyricsTimingSteps = LyricsTimingStore.reset(
-            trackID: track.id, source: resolvedLyricsSource)
+            track: track, source: resolvedLyricsSource)
         scheduleLyricsResync()
     }
 
@@ -149,7 +154,7 @@ final class PlayerService: ObservableObject {
     /// any cached per-song/per-source adjustment.
     func applyLyricsTiming(for source: LyricsSource) {
         guard let track = currentTrack else { return }
-        let steps = LyricsTimingStore.steps(trackID: track.id, source: source)
+        let steps = LyricsTimingStore.steps(track: track, source: source)
         if steps != lyricsTimingSteps { lyricsTimingSteps = steps }
     }
     private var playbackAccountID: Int?
@@ -3141,7 +3146,7 @@ final class PlayerService: ObservableObject {
 
     func selectLyricsSource(_ source: LyricsSource) async {
         guard let track = currentTrack else { return }
-        source.save(for: track.id)
+        source.save(for: track)
         await loadLyrics(for: track, generation: resolveGeneration, userInitiated: true)
         scheduleLyricsResync()
     }
@@ -3156,7 +3161,7 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
         let requestID = UUID()
         lyricsRequestID = requestID
-        let source = LyricsSource.saved(for: track.id)
+        let source = LyricsSource.saved(for: track)
         if lyrics == nil { lyricsSource = source }
         lyricsSourceLoading = true
         defer { if lyricsRequestID == requestID { lyricsSourceLoading = false } }
@@ -3183,7 +3188,7 @@ final class PlayerService: ObservableObject {
         } catch {
             guard lyricsRequestID == requestID, generation == resolveGeneration,
                   currentTrack?.id == track.id else { return }
-            if lyrics != nil { lyricsSource.save(for: track.id) }
+            if lyrics != nil { lyricsSource.save(for: track) }
             else { lyrics = ParsedLyrics() }
             if let message = source.failureToast(for: error, userInitiated: userInitiated, keptLyrics: !(lyrics?.isEmpty ?? true)) {
                 ToastCenter.shared.show(message)

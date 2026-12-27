@@ -17,8 +17,10 @@ enum PlayerAppearanceKeys {
 }
 
 /// A switchable accent palette for the player page. The theme tints
-/// the player's controls (progress fill, active rows, control tint)
-/// and washes a soft gradient over the artwork backdrop; it never
+/// the player's controls (transport, liked star, quality badge,
+/// volume bar, bottom entries; the eleven progress styles keep
+/// their own material colours) and washes a soft gradient over
+/// the artwork backdrop; it never
 /// replaces the artwork-driven background itself, so the flowing
 /// light / blurred artwork styles keep working underneath.
 enum PlayerColorTheme: String, CaseIterable, Identifiable {
@@ -70,6 +72,14 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Accent as used on light settings surfaces. 曜石白's accent
+    /// is near-white for the dark player page and would vanish as
+    /// settings text/borders, so settings use a graphite instead.
+    var settingsAccent: Color {
+        self == .monochrome
+            ? Color(red: 0.32, green: 0.32, blue: 0.36) : accent
+    }
+
     var gradient: LinearGradient {
         LinearGradient(
             colors: [accent, secondary],
@@ -95,7 +105,7 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
 
 /// Layout variant for the artwork on the player page. Skins only
 /// re-frame the existing artwork view (still image, dynamic cover,
-/// official MV or lyric cover, whichever is active); they never swap
+/// official motion or lyric cover, whichever is active); they never swap
 /// the cover source, so the cover priority chain is untouched.
 enum PlayerSkin: String, CaseIterable, Identifiable {
     /// The original large rounded-square cover, unchanged.

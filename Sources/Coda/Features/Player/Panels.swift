@@ -80,7 +80,7 @@ struct LyricsPanel: View {
                 .onAppear {
                     adoptCursor(proxy: proxy)
                 }
-                .onChange(of: player.currentTrack?.id) { _ in
+                .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in
                     activeIndex = nil
                     proxy.scrollTo(0, anchor: .top)
                 }

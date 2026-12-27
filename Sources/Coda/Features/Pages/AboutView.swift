@@ -54,6 +54,7 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             }
             .textSelection(.enabled)
             AboutUpdateRows()
+            if let whatsNewEntry = WhatsNew.current {
             Button {
                 showsWhatsNew = true
             } label: {
@@ -61,7 +62,10 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                     AboutIconBadge(systemImage: "megaphone.fill", tint: .pink)
                     Text("本版更新内容")
                     Spacer(minLength: 8)
-                    Text(info.version)
+                    // The entry's own version: when this build is newer
+                    // than the newest bundled entry, the notes shown are
+                    // that entry's, not this build's.
+                    Text(whatsNewEntry.version)
                         .foregroundStyle(.secondary)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -76,6 +80,7 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                 if let entry = WhatsNew.current {
                     WhatsNewView(entry: entry)
                 }
+            }
             }
             if let url = info.websiteURL {
                 AboutLinkRow(title: "官网", systemImage: "globe", tint: Theme.accent,
