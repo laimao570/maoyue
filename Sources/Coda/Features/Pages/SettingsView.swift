@@ -614,6 +614,7 @@ struct SettingsQuickPanelView: View {
     @State private var ownershipDiagnostic = ""
     @State private var coverDiagnostic = ""
     @State private var cutDiagnostic = ""
+    @State private var rhythmDiagnostic = ""
 
     var body: some View {
         NavigationStack {
@@ -752,6 +753,7 @@ struct SettingsQuickPanelView: View {
                     diagnosticLink(.ownership, preview: ownershipDiagnostic)
                     diagnosticLink(.cover, preview: coverDiagnostic)
                     diagnosticLink(.cut, preview: cutDiagnostic)
+                    diagnosticLink(.rhythm, preview: rhythmDiagnostic)
                 }
             }
             .formStyle(.grouped)
@@ -803,6 +805,7 @@ struct SettingsQuickPanelView: View {
         ownershipDiagnostic = DiagnosticKind.ownership.currentText
         coverDiagnostic = DiagnosticKind.cover.currentText
         cutDiagnostic = DiagnosticKind.cut.currentText
+        rhythmDiagnostic = DiagnosticKind.rhythm.currentText
     }
 
     private func diagnosticLink(_ kind: DiagnosticKind, preview: String) -> some View {
@@ -827,7 +830,7 @@ struct SettingsQuickPanelView: View {
 
     /// 维护与诊断三项：各自一个二级菜单页。
     private enum DiagnosticKind: String, Identifiable {
-        case ownership, cover, cut
+        case ownership, cover, cut, rhythm
 
         var id: String { rawValue }
 
@@ -836,6 +839,7 @@ struct SettingsQuickPanelView: View {
             case .ownership: return "灵动岛归属诊断"
             case .cover: return "动态封面最近查找结果"
             case .cut: return "切歌计时"
+            case .rhythm: return "律动电平诊断"
             }
         }
 
@@ -844,6 +848,7 @@ struct SettingsQuickPanelView: View {
             case .ownership: return "capsule"
             case .cover: return "magnifyingglass"
             case .cut: return "timer"
+            case .rhythm: return "waveform"
             }
         }
 
@@ -868,6 +873,17 @@ struct SettingsQuickPanelView: View {
                     .joined(separator: "\n")
             case .cut:
                 return CutTiming.lastReport
+            case .rhythm:
+                let spectrum = AudioSpectrum.shared
+                let bands = (0..<AudioSpectrum.backgroundBandCount)
+                    .map { String(format: "%.2f",
+                                  spectrum.backgroundLevel(at: $0)) }
+                    .joined(separator: " / ")
+                return "采样：\(spectrum.tapState == .tapped ? "已接入" : "未接入")，"
+                    + "有声音：\(spectrum.isLive ? "是" : "否")\n"
+                    + "六段电平：\(bands)\n"
+                    + "放歌时点开看：数值随声音跳动即律动正常；"
+                    + "一直 0.00 说明没采到声音。"
             }
         }
 

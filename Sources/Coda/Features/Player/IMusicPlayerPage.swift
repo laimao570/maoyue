@@ -1778,7 +1778,17 @@ struct DancingWaveformBars: View {
             .map { Double(spectrum.backgroundLevel(at: $0)) }
             .max() ?? 0
         let raw = min(max(bass * 0.75 + rest * 0.45, 0), 1)
-        return raw < 0.03 ? 0 : raw
+        // The spectrum windows track each band's own extremes, so
+        // the published levels hover mid-scale and barely move —
+        // fed straight into the styles, the rhythm was a couple
+        // of points in a 24pt track and read as no motion at all
+        // on device. Expand the contrast around that mid-scale
+        // hover so quiet passages sit near 0 and loud beats reach
+        // near 1, still purely from the real level: silence
+        // decays to 0 and stays exactly 0.
+        let shaped = min(max((raw - 0.30) / 0.55, 0), 1)
+        let energy = pow(shaped, 1.25)
+        return energy < 0.02 ? 0 : energy
     }
 
     /// Advance the shared motion phase by the playback time that
@@ -1794,7 +1804,7 @@ struct DancingWaveformBars: View {
         guard delta > 0, delta < 0.25 else { return }
         let energy = bounceEnergy(position: newPosition)
         guard energy > 0 else { return }
-        motionPhase += delta * (0.35 + 0.65 * energy)
+        motionPhase += delta * (0.15 + 1.35 * energy)
     }
 
     // MARK: - Progress styles （十一版可切换，设置 › 外观、歌词与交互）
@@ -1851,7 +1861,7 @@ struct DancingWaveformBars: View {
             let base = placeholder + (measured - placeholder) * blend
             let ripple = 0.5 + 0.5 * sin(
                 motionPhase * 2 * .pi * 2.1 - Double(index) * 0.55)
-            return base * (1 + energy * 0.38 * ripple)
+            return base * (1 + energy * 0.85 * ripple)
         }
     }
 
