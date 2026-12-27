@@ -91,7 +91,14 @@ final class PlayerService: ObservableObject {
     @Published private(set) var currentIndex = -1
     @Published private(set) var currentTrack: Track? {
         didSet {
-            guard currentTrack?.id != oldValue?.id else { return }
+            // Identity is id + title + artist, not id alone: the
+            // same numeric id can recur for a different song
+            // (another platform or version), and an id-only guard
+            // then never published the change to the widget (or
+            // reloaded the timing steps / audio profile).
+            let key = currentTrack.map { "\($0.id)|\($0.name)|\($0.artistNames)" }
+            let oldKey = oldValue.map { "\($0.id)|\($0.name)|\($0.artistNames)" }
+            guard key != oldKey else { return }
             // Until the lyric source resolves, only a legacy
             // per-song value applies; the source default and the
             // per-source cached delta land with the lyrics.
@@ -3768,7 +3775,10 @@ final class PlayerService: ObservableObject {
         offlineScanID = UUID()
         offlineIssue = nil
         scheduleUpdatePrefetch()
-        guard offlinePlaybackLease != nil else { return }
+        // A lease belonging to the incoming account (a song just played
+        // from its playlist while switching) keeps playing.
+        guard let lease = offlinePlaybackLease,
+              lease.descriptor.identity.accountScope != scope else { return }
         resolveGeneration += 1
         clearEngine()
         releaseCurrentPlaybackResources()

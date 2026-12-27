@@ -3699,7 +3699,10 @@ final class PlayerService: ObservableObject {
         offlineScan = nil
         offlineScanID = UUID()
         offlineIssue = nil
-        guard offlinePlaybackLease != nil else { return }
+        // A lease belonging to the incoming account (a song just played
+        // from its playlist while switching) keeps playing.
+        guard let lease = offlinePlaybackLease,
+              lease.descriptor.identity.accountScope != scope else { return }
         resolveGeneration += 1
         stopForOffline()
         releaseOfflineLease()
