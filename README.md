@@ -103,7 +103,7 @@ Meowlody 在静态封面之上加了真动态封面：按歌曲、歌手与专�
 
 ## 站在开源的肩膀上
 
-Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开发，保留其全部功能，并新增官方动态封面（Apple Music / 网易云 / QQ音乐）、锁屏动态封面、官方 MV 完整播放与动态歌词封面；图标改为蓝色（#1A6EE0 底、白音符），图案不变。
+Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开发，保留其部分功能，并新增官方动态封面（Apple Music / 网易云 / QQ音乐）、锁屏动态封面、官方 MV 完整播放与动态歌词封面。
 
 以下开源项目为借鉴对象，仅作为接口协议或视觉借鉴，未复制源码：
 
