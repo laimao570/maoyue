@@ -4,9 +4,13 @@ struct SleepTimerMenu: View {
     @ObservedObject private var player: PlayerService
     @ObservedObject private var sleepTimer: SleepTimer
 
-    init(player: PlayerService) {
+    /// 设置页行首已有统一图标块时只露标题，让标题与各行标题同列对齐。
+    var titleOnly = false
+
+    init(player: PlayerService, titleOnly: Bool = false) {
         _player = ObservedObject(wrappedValue: player)
         _sleepTimer = ObservedObject(wrappedValue: player.sleepTimer)
+        self.titleOnly = titleOnly
     }
 
     var body: some View {
@@ -38,7 +42,13 @@ struct SleepTimerMenu: View {
                 }
             }
         } label: {
-            Label(menuTitle, systemImage: sleepTimer.state.isActive ? "timer.circle.fill" : "timer")
+            if titleOnly {
+                Text(menuTitle)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+            } else {
+                Label(menuTitle, systemImage: sleepTimer.state.isActive ? "timer.circle.fill" : "timer")
+            }
         }
         .disabled(!player.hasCurrentTrack && !sleepTimer.state.isActive)
     }

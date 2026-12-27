@@ -9,7 +9,9 @@ struct SongCacheControls: View {
 
     var body: some View {
         #if os(macOS)
-        LabeledContent {
+        HStack(spacing: 12) {
+            SettingsRowLabel(icon: "tray.full.fill", title: "歌曲缓存上限", subtitle: nil)
+            Spacer(minLength: 8)
             Picker("歌曲缓存上限", selection: $settings.audioCacheLimit) {
                 Text("512 MB").tag(Int64(512) << 20)
                 Text("2 GB").tag(Int64(2) << 30)
@@ -17,26 +19,29 @@ struct SongCacheControls: View {
                 Text("不限").tag(Int64(0))
             }
             .labelsHidden()
-            .fixedSize()
-        } label: {
-            Label("歌曲缓存上限", systemImage: "slider.horizontal.3")
+            .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
         }
         #else
-        Toggle(isOn: $settings.enableAudioCache) {
-            Label("歌曲缓存", systemImage: "slider.horizontal.3")
-        }
+        SettingsToggleRow(icon: "tray.and.arrow.down.fill", title: "歌曲缓存",
+                          subtitle: nil,
+                          isOn: $settings.enableAudioCache)
         if settings.enableAudioCache {
-            Picker(selection: cacheLimitSelection) {
-                if let automaticLimitMB {
-                    Text("自动（\(formatStorageBytes(Int64(automaticLimitMB) * 1_000_000))）").tag(0)
-                } else {
-                    Text("自动").tag(0)
+            HStack(spacing: 12) {
+                SettingsRowLabel(icon: "tray.full.fill", title: "上限", subtitle: nil)
+                Spacer(minLength: 8)
+                Picker("上限", selection: cacheLimitSelection) {
+                    if let automaticLimitMB {
+                        Text("自动（\(formatStorageBytes(Int64(automaticLimitMB) * 1_000_000))）").tag(0)
+                    } else {
+                        Text("自动").tag(0)
+                    }
+                    ForEach(manualCacheLimitsMB, id: \.self) { megabytes in
+                        Text(formatStorageBytes(Int64(megabytes) * 1_000_000)).tag(megabytes)
+                    }
                 }
-                ForEach(manualCacheLimitsMB, id: \.self) { megabytes in
-                    Text(formatStorageBytes(Int64(megabytes) * 1_000_000)).tag(megabytes)
-                }
-            } label: {
-                Label("上限", systemImage: "arrow.up.to.line")
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
             }
         }
         #endif

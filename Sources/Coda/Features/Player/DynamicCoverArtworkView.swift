@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVKit
 import SwiftUI
 
 /// Dynamic-cover priority (2026-12-23):
@@ -131,3 +132,82 @@ struct DynamicCoverArtworkView: View {
     }
 }
 #endif
+
+/// Always-visible MV entry on the player cover. The cover slot
+/// itself prioritises official motion artwork, so on songs that
+/// have one the full MV never appeared and there was no way in.
+/// This button is independent of that priority: tap fetches the
+/// complete official MV (cached after first download) and plays
+/// it fullscreen with sound; no matched MV says so plainly.
+struct OfficialMVEntryButton: View {
+    let track: Track?
+    @State private var phase: Phase = .idle
+    @State private var presentedURL: URL?
+    @State private var pausedSong = false
+
+    private enum Phase { case idle, loading, notFound }
+
+    var body: some View {
+        Button { open() } label: {
+            HStack(spacing: 4) {
+                if phase == .loading {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: "play.tv.fill").font(.caption.weight(.bold))
+                }
+                Text(phase == .notFound ? "暂无 MV" : "MV")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.black.opacity(0.45), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(phase == .loading || track == nil)
+        .accessibilityLabel("官方 MV 完整播放")
+        .fullScreenCover(isPresented: Binding(
+            get: { presentedURL != nil },
+            set: { if !$0 { presentedURL = nil } })) {
+            if let presentedURL {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    VideoPlayer(player: AVPlayer(url: presentedURL))
+                        .ignoresSafeArea()
+                    Button { self.presentedURL = nil } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline.weight(.bold)).foregroundStyle(.white)
+                            .padding(10)
+                            .background(.black.opacity(0.45), in: Circle())
+                    }
+                    .padding(16)
+                    .accessibilityLabel("关闭 MV")
+                }
+                .onAppear {
+                    if PlayerService.shared.isPlaying {
+                        pausedSong = true; PlayerService.shared.pause()
+                    }
+                }
+                .onDisappear {
+                    if pausedSong { pausedSong = false; PlayerService.shared.togglePlayPause() }
+                }
+            }
+        }
+        .onChange(of: track?.id) { _ in phase = .idle }
+    }
+
+    private func open() {
+        guard let track, phase != .loading else { return }
+        if let cached = FullMVStore.shared.cachedFull(for: track) {
+            presentedURL = cached; return
+        }
+        phase = .loading
+        let token = CoverWorkGate.noteTrack(key: DynamicCoverModel.coverKey(track))
+        Task { @MainActor in
+            let url = await FullMVStore.shared.fullVideo(
+                for: track, token: token, ensureHighlight: false)
+            if let url { phase = .idle; presentedURL = url }
+            else { phase = .notFound }
+        }
+    }
+}

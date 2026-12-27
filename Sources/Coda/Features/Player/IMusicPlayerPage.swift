@@ -1360,6 +1360,15 @@ struct IMusicPlayerPage: View {
                         )
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                // Visible MV entry: the dynamic-cover priority puts
+                // official motion artwork first, so without this the
+                // full MV is unreachable on songs that have motion.
+                if size > 120, settings.mvCoverEnabled {
+                    OfficialMVEntryButton(track: player.currentTrack)
+                        .padding(10)
+                }
+            }
             .overlay {
                 if size > 120 {
                     DynamicCoverArtworkView(
@@ -2423,84 +2432,20 @@ struct DancingWaveformBars: View {
         return min(smooth + (next - smooth) * f, 1.4)
     }
 
-    /// Backdrop stage. Only 虹彩琉璃 (`tube: true`) gets the
-    /// dark jewel-glass capsule with rim and glass highlight;
-    /// the other ten styles are freeform — a feathered aura
-    /// only, each material floating in its own silhouette.
-    /// Same full width × 24pt geometry everywhere.
+    /// No backdrop stage: the progress material floats
+    /// directly on the player background. The dark aura /
+    /// capsule mask behind the track was removed so every
+    /// style blends into the page instead of looking like
+    /// a pasted strip; only the material's own glow remains.
     private func drawBackdrop(_ context: GraphicsContext,
                               top: Color, bottom: Color,
                               glow: Color, energy: Double,
                               tube: Bool = false)
         -> GraphicsContext {
+        _ = (top, bottom, glow, energy, tube)
         var ctx = context
-        // Only 虹彩琉璃 is a glass tube. Every other style is
-        // freeform: no capsule, no rim, no glass highlight —
-        // just a feathered aura so the material floats in its
-        // own silhouette over the player background.
         ctx.clip(to: Path(CGRect(x: 0, y: 0, width: width,
                                  height: 24)))
-        if tube {
-            let capsule = Path(roundedRect: CGRect(
-                                   x: 0, y: 0, width: width,
-                                   height: 24),
-                               cornerRadius: 12)
-            ctx.clip(to: capsule)
-            ctx.fill(Path(CGRect(x: 0, y: 0, width: width,
-                                 height: 24)),
-                     with: .linearGradient(
-                        Gradient(colors: [top, bottom]),
-                        startPoint: .zero,
-                        endPoint: CGPoint(x: 0, y: 24)))
-        } else {
-            // 特效拉满：双层辉光打底——宽晕铺开融入背景，
-            // 窄晕贴着轨道提亮，真实光感不是贴图硬边。
-            var wideAura = ctx
-            wideAura.addFilter(.blur(radius: 9))
-            wideAura.fill(Path(roundedRect: CGRect(
-                          x: 2, y: 1, width: max(width - 4, 0),
-                          height: 22), cornerRadius: 11),
-                      with: .linearGradient(
-                        Gradient(colors: [
-                            glow.opacity(0.34 + energy * 0.20),
-                            top.opacity(0.30)]),
-                        startPoint: .zero,
-                        endPoint: CGPoint(x: width, y: 24)))
-            var aura = ctx
-            aura.addFilter(.blur(radius: 3.2))
-            aura.fill(Path(roundedRect: CGRect(
-                          x: 6, y: 4, width: max(width - 12, 0),
-                          height: 16), cornerRadius: 8),
-                      with: .linearGradient(
-                        Gradient(colors: [
-                            top.opacity(0.62),
-                            bottom.opacity(0.48)]),
-                        startPoint: .zero,
-                        endPoint: CGPoint(x: 0, y: 24)))
-        }
-        // Floor glow pooling under the played length.
-        if headX > 4 {
-            var floor = ctx
-            floor.addFilter(.blur(radius: 5 + energy * 3))
-            floor.fill(Path(ellipseIn: CGRect(
-                          x: -10, y: 14, width: headX + 20,
-                          height: 16)),
-                       with: .color(glow.opacity(
-                           0.30 + energy * 0.22)))
-        }
-        // Glass highlight streak along the top (tube only).
-        if tube {
-            var glass = ctx
-        glass.addFilter(.blur(radius: 1.1))
-        glass.fill(Path(roundedRect: CGRect(
-                      x: 8, y: 1.4, width: max(width - 16, 0),
-                      height: 3.2), cornerRadius: 1.6),
-                   with: .linearGradient(
-                    Gradient(colors: [.white.opacity(0.34),
-                                      .white.opacity(0.05)]),
-                    startPoint: .zero,
-                    endPoint: CGPoint(x: width, y: 0)))
-        }
         return ctx
     }
 

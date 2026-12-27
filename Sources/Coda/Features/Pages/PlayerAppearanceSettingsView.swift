@@ -16,14 +16,17 @@ struct PlayerAppearanceSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker(
-                    String(localized: "背景样式"),
-                    selection: $settings.playerBackgroundStyle
-                ) {
+                // Two tappable preview cards instead of a plain picker:
+                // both styles derive from the cover, so names alone
+                // read as "no effect" — the cards show the difference
+                // (moving light blobs vs the cover itself, blurred)
+                // and the player page behind this sheet switches live.
+                HStack(spacing: 12) {
                     ForEach(PlayerBackgroundStyle.allCases) { style in
-                        Text(style.title).tag(style)
+                        backgroundStyleCard(style)
                     }
                 }
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 valueSlider(
                     title: String(localized: "背景色彩"),
                     value: $settings.playerBackgroundSaturation,
@@ -167,12 +170,63 @@ struct PlayerAppearanceSettingsView: View {
         String(localized: "锁屏优先级：官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就显示完整封面加虚化背景（不裁切不放大），官方查找期间也先这样显示，当前歌词显示在系统卡歌手行。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸；方形低清官方动态（码率低于约 700kbps 或边长低于 600px）直接不用，改显示完整封面。")
     }
 
+    private func backgroundStyleCard(_ style: PlayerBackgroundStyle) -> some View {
+        let selected = settings.playerBackgroundStyle == style
+        return Button {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                settings.playerBackgroundStyle = style
+            }
+        } label: {
+            VStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [.indigo, .blue, .cyan],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    if style == .flowingLight {
+                        Circle().fill(.white.opacity(0.55)).frame(width: 44, height: 44)
+                            .blur(radius: 12).offset(x: -22, y: -10)
+                        Circle().fill(.pink.opacity(0.65)).frame(width: 36, height: 36)
+                            .blur(radius: 10).offset(x: 24, y: 14)
+                        Circle().fill(.yellow.opacity(0.5)).frame(width: 26, height: 26)
+                            .blur(radius: 8).offset(x: 6, y: -20)
+                    } else {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 34, weight: .light))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .blur(radius: 2.5)
+                    }
+                }
+                .frame(height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                HStack(spacing: 4) {
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255))
+                    }
+                    Text(style.title).font(.subheadline.weight(selected ? .semibold : .regular))
+                }
+                Text(style == .flowingLight ? "封面颜色流动，随音乐起伏" : "封面放大虚化铺满背景")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .background(selected ? Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255).opacity(0.12) : Color.secondary.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(selected ? Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255) : .clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("背景样式：\(style.title)")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
     private var backgroundFooter: String {
         switch settings.playerBackgroundStyle {
         case .flowingLight:
-            String(localized: "流动光影是封面驱动的流体背景，随音乐节拍起伏；色彩滑杆实时生效。效果遵循系统的“减少动态效果”设置。")
+            String(localized: "播放页背景：流动光影是封面颜色化成的光团在背景里流动、随音乐起伏；点上面卡片立刻切换，返回播放页就能看到。色彩滑杆实时生效。")
         case .blurredArtwork:
-            String(localized: "模糊封面保留原有背景效果。背景选项会实时生效。")
+            String(localized: "播放页背景：模糊封面是把当前封面放大虚化铺满整个播放页背景；点上面卡片立刻切换，返回播放页就能看到。模糊程度可调。")
         }
     }
 

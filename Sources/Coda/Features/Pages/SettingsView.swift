@@ -1,8 +1,12 @@
+import Combine
 import SwiftUI
 
 /// 设置页形态（洋洋视频对照）：分组大卡片（账号管理 / 外观、歌词与交互 /
 /// 播放、音效与歌单 / 车载、耳机与锁屏 / 音源、存储与系统）、猫乐蓝
-/// #1A6EE0 图标、右侧状态值 + 箭头、开关行带说明、左上快捷插件面板入口、
+/// #1A6EE0 图标、右侧状态值 + 箭头、每行只留标题（解释点标题才浮现）、
+/// 大标题默认全部折叠、没有箭头、点大标题才展开下方标题（最上面有说明）；三级文字各自对齐
+/// （大标题一列、行标题一列、解释与行标题同列、右侧值一列）；
+/// 左上快捷插件面板入口、
 /// 顶部「完成」由呈现方（Home/Library/Search 的 sheet）提供。
 /// 只重排呈现：原有设置项一项不丢，视频里猫乐没有的功能不放假入口。
 struct SettingsView: View {
@@ -75,6 +79,14 @@ struct SettingsView: View {
     private var settingsForm: some View {
         Form {
             Group {
+                // 最上面说明（洋洋定版）：大标题没有箭头，点标题即可展开/收起，
+                // 说明放在最上面、外观、歌词与交互等大标题之前，先说清怎么点。
+                Section {
+                    Text("点大标题展开，再点收起；点行标题看解释。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 // 账号管理（卡片 + 添加/导出/导入，原样保留）
                 MusicAccountsSection(presentation: accountsPresentation)
                 #if DEBUG
@@ -82,34 +94,45 @@ struct SettingsView: View {
                 #endif
 
                 // 外观、歌词与交互
-                Section {
-                    Picker(selection: $settings.appearance) {
-                        ForEach(AppAppearance.allCases) { mode in
-                            Label(mode.title, systemImage: mode.systemImage)
-                                .tag(mode)
-                        }
-                    } label: {
+                SettingsCollapsibleSection("外观、歌词与交互") {
+                    HStack(spacing: 12) {
                         SettingsRowLabel(icon: "paintbrush", title: "主题模式",
                                          subtitle: "跟随系统会根据设备外观自动切换浅色和深色主题。")
+                        Spacer(minLength: 8)
+                        Picker("主题模式", selection: $settings.appearance) {
+                            ForEach(AppAppearance.allCases) { mode in
+                                Label(mode.title, systemImage: mode.systemImage)
+                                    .tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                     }
                     SettingsToggleRow(icon: "sparkles", title: "主界面环境背景",
                                       subtitle: "主界面背景随封面颜色变化。",
                                       isOn: $settings.showMainWindowAmbientBackground)
-                    Picker(selection: $settings.progressBarStyle) {
-                        ForEach(ProgressBarStyle.allCases) { style in
-                            Text(style.title).tag(style)
-                        }
-                    } label: {
+                    HStack(spacing: 12) {
                         SettingsRowLabel(icon: "waveform", title: "进度条样式",
                                          subtitle: "十一版可选：镜影流光、繁星点阵、流光织锦、极光轻纱、鎏金一线、漫天星尘、霓虹双轨、墨金千山、冰晶菱光、虹彩琉璃、日月星辰。律动、高潮点与拖动进度不变。")
+                        Spacer(minLength: 8)
+                        Picker("进度条样式", selection: $settings.progressBarStyle) {
+                            ForEach(ProgressBarStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                     }
                     #if os(macOS)
                     SettingsToggleRow(icon: "text.bubble", title: "桌面歌词",
                                       subtitle: "在屏幕上悬浮显示当前歌词，可拖动调整位置",
                                       isOn: $settings.showDesktopLyrics)
                     if settings.showDesktopLyrics {
-                        Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
-                            .tint(Theme.accent)
+                        SettingsToggleRow(icon: "align.horizontal.center.fill", title: "桌面歌词水平居中",
+                                          subtitle: nil,
+                                          isOn: $settings.desktopLyricsCentered)
                     }
                     #endif
                     #if os(iOS)
@@ -137,12 +160,10 @@ struct SettingsView: View {
                     #endif
                     navRow(.coverFlow, icon: "rectangle.stack",
                            title: "Cover Flow", value: nil)
-                } header: {
-                    SettingsGroupHeader("外观、歌词与交互")
                 }
 
                 // 播放、音效与歌单
-                Section {
+                SettingsCollapsibleSection("播放、音效与歌单") {
                     #if os(iOS)
                     navRow(.playbackAudio, icon: "speaker.wave.2",
                            title: "播放与音频", value: settings.audioQuality.displayName)
@@ -151,15 +172,13 @@ struct SettingsView: View {
                            title: "听歌报告", value: nil)
                     navRow(.localSources, icon: "externaldrive",
                            title: "本地与服务器", value: nil)
-                } header: {
-                    SettingsGroupHeader("播放、音效与歌单")
                 }
                 #if os(macOS)
                 AutoMixSettingsSection()
                 #endif
 
                 // 车载、耳机与锁屏
-                Section {
+                SettingsCollapsibleSection("车载、耳机与锁屏") {
                     #if os(iOS)
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
                                       subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。",
@@ -167,6 +186,8 @@ struct SettingsView: View {
                     LabeledContent {
                         Text(WidgetPublisher.isAvailable ? "可用 · 今日刷新 \(WidgetPublisher.reloadCountToday) 次" : "当前签名下不可用")
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                     } label: {
                         SettingsRowLabel(icon: "rectangle.on.rectangle", title: "桌面与锁屏小组件",
                                          subtitle: "长按桌面或锁屏添加「猫乐正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
@@ -176,29 +197,34 @@ struct SettingsView: View {
                     Text("一键更新：设置 › 关于 › 检查更新。装有巨魔时自动安装新版；否则下载 IPA 后导入签名工具。")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
+                        .padding(.leading, SettingsLayout.titleLeading)
                     Text("iCloud 播放接力：在下方 iCloud 区开启同步并在各设备选同一个 iCloud Drive 文件夹，即可在设备间接续播放（需登录网易云）。")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
+                        .padding(.leading, SettingsLayout.titleLeading)
                     #else
                     SettingsInfoRow(icon: "car", title: "车载与锁屏",
                                     subtitle: "iPhone 上 CarPlay 需签名证书开通车载权限；锁屏与灵动岛显示在 iPhone 设置里调整。")
                     #endif
-                } header: {
-                    SettingsGroupHeader("车载、耳机与锁屏")
                 }
 
                 // 音源、存储与系统
-                Section {
+                SettingsCollapsibleSection("音源、存储与系统") {
                     SettingsToggleRow(icon: "antenna.radiowaves.left.and.right", title: "官方源",
                                       subtitle: "关闭：使用自定义音源\n开启：使用当前选中帐号的官方源。部分歌曲需官方会员。",
                                       isOn: $settings.enableOfficialSource)
-                    Picker(selection: $settings.sourceChainOrder) {
-                        ForEach(AudioSourceChainOrder.allCases) { order in
-                            Text(order.title).tag(order)
-                        }
-                    } label: {
+                    HStack(spacing: 12) {
                         SettingsRowLabel(icon: "arrow.triangle.swap", title: "音源链顺序",
                                          subtitle: "官方、自定义与跨平台三档的尝试顺序；官方源关闭时只用自定义音源。")
+                        Spacer(minLength: 8)
+                        Picker("音源链顺序", selection: $settings.sourceChainOrder) {
+                            ForEach(AudioSourceChainOrder.allCases) { order in
+                                Text(order.title).tag(order)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                     }
                     navRow(.customSources, icon: "music.note.list",
                            title: "自定义音源", value: "\(customSources.sources.count) 个")
@@ -213,19 +239,15 @@ struct SettingsView: View {
                     }
                     .pageFormNavigationRow()
                     #endif
-                } header: {
-                    SettingsGroupHeader("音源、存储与系统")
                 }
 
                 if account.provider == .netease { SyncSettingsSection() }
 
                 // 关于收进二级页（洋洋定版）：主页只留一行入口，
                 // 版本/更新/链接/致谢/许可证/免责声明都在二级页。
-                Section {
+                SettingsCollapsibleSection("关于") {
                     navRow(.about, icon: "info.circle", title: "关于猫乐",
                            value: AppAboutInfo().version)
-                } header: {
-                    SettingsGroupHeader("关于")
                 }
             }
             .pageFormRows()
@@ -297,6 +319,7 @@ struct SettingsView: View {
                     Text(value)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                 }
             }
         }
@@ -304,7 +327,93 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - 视频形态行组件（猫乐蓝图标、标题+说明、右侧状态值）
+// MARK: - 视频形态行组件（猫乐蓝图标、只留标题、点标题浮现解释、右侧状态值）
+
+/// 设置页三级对齐的统一尺寸：大标题一列、行标题一列（图标 34 + 间距 13）、
+/// 解释与行标题同列、右侧值（跟随系统 / 镜影流光这类）固定宽右对齐一列。
+enum SettingsLayout {
+    static let iconSize: CGFloat = 34
+    static let iconSpacing: CGFloat = 13
+    static var titleLeading: CGFloat { iconSize + iconSpacing }
+    static let valueWidth: CGFloat = 136
+}
+
+/// 大标题可折叠分组：默认全部折叠，只露大标题一行；没有箭头，
+/// 点大标题才展开下方各类标题，再点收起。展开/收起带弹簧动效：
+/// 内容从标题下方淡入下滑、收起时淡出上收，标题按压时轻微缩放回弹。
+/// 大标题左列全页一致对齐。
+struct SettingsCollapsibleSection<Content: View>: View {
+    let title: String
+    @State private var isExpanded = false
+    @ViewBuilder var content: () -> Content
+
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        Section {
+            if isExpanded {
+                content()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        } header: {
+            Button {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(Theme.accentGradient)
+                        .frame(width: 4, height: isExpanded ? 24 : 20)
+                    Text(title)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SettingsTitlePressStyle())
+            .textCase(nil)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+            .accessibilityLabel(title)
+            .accessibilityHint(isExpanded ? "点按折叠" : "点按展开")
+            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+        }
+    }
+}
+
+/// 标题按压动效：按下轻微缩小变淡、松手弹簧回弹，点标题有明确反馈。
+struct SettingsTitlePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .opacity(configuration.isPressed ? 0.65 : 1)
+            .animation(.spring(response: 0.28, dampingFraction: 0.7),
+                       value: configuration.isPressed)
+    }
+}
+
+/// 行首猫乐蓝图标块：所有行标题（主题模式、歌曲缓存、上限、同步等同一类）
+/// 前面的图标一律用这一块——同尺寸、同蓝底、同白字重，行标题因此同列对齐。
+struct SettingsRowIcon: View {
+    let icon: String
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 16, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(.white)
+            .frame(width: SettingsLayout.iconSize, height: SettingsLayout.iconSize)
+            .background(Theme.accentGradient,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .shadow(color: Theme.accent.opacity(0.35), radius: 4, y: 2)
+            .accessibilityHidden(true)
+    }
+}
 
 struct SettingsGroupHeader: View {
     let title: String
@@ -324,36 +433,143 @@ struct SettingsGroupHeader: View {
     }
 }
 
+/// 解释聚焦中心：同一时间只浮起一行解释。点开新的一行，上一行自动收起，
+/// 其余行变淡，眼睛只看浮起的这一行，整页不乱。
+@MainActor
+final class SettingsExplanationFocus: ObservableObject {
+    static let shared = SettingsExplanationFocus()
+    @Published var activeID: String?
+    private init() {}
+}
+
+/// 解释逐字点亮：像歌词逐字亮起一样，字一个一个从淡变亮；
+/// 减弱动态效果时整段直接显示，不逐字。
+struct SettingsExplanationText: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var litCount = 0
+
+    var body: some View {
+        let characters = Array(text)
+        return characters.indices.reduce(Text("")) { partial, index in
+            partial + Text(String(characters[index]))
+                .foregroundColor(index < litCount
+                                 ? Theme.accentDeep
+                                 : Color.secondary.opacity(0.4))
+        }
+        .font(.footnote)
+        .lineSpacing(2)
+        .fixedSize(horizontal: false, vertical: true)
+        .animation(.easeOut(duration: 0.12), value: litCount)
+        .accessibilityLabel(text)
+        .task {
+            if reduceMotion {
+                litCount = characters.count
+                return
+            }
+            // 整段约 1.2 秒点亮完，长解释自动加快，不拖沓。
+            let interval = min(0.035, 1.2 / Double(max(characters.count, 1)))
+            for index in 1...max(characters.count, 1) {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                if Task.isCancelled { return }
+                litCount = index
+            }
+        }
+    }
+}
+
+/// 设置行只显示标题；有解释的行标题旁带 ⓘ，点标题解释才在标题下浮现，
+/// 再点收起。浮现特效是磁吸浮起加逐字点亮：这一行轻轻浮起成一张卡
+/// （淡蓝底、描边、阴影、微微放大），其他行变淡，解释逐字点亮；
+/// 同一时间只浮起一行。解释默认不占版面，设置页只剩一列标题，清爽好找；
+/// 开关、选择器、箭头在行右侧照常操作，点标题不会误触它们。
 struct SettingsRowLabel: View {
     let icon: String
     let title: String
     let subtitle: String?
+    @State private var showsExplanation = false
+    @ObservedObject private var focus = SettingsExplanationFocus.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var focusID: String { title + "|" + (subtitle ?? "") }
+    private var isDimmed: Bool {
+        guard let activeID = focus.activeID else { return false }
+        return activeID != focusID && !showsExplanation
+    }
+
     var body: some View {
-        HStack(spacing: 13) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(Theme.accentGradient,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .shadow(color: Theme.accent.opacity(0.35), radius: 4, y: 2)
-                .accessibilityHidden(true)
+        HStack(spacing: SettingsLayout.iconSpacing) {
+            SettingsRowIcon(icon: icon)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        withAnimation(reduceMotion ? nil
+                                      : .spring(response: 0.42, dampingFraction: 0.82)) {
+                            showsExplanation.toggle()
+                            focus.activeID = showsExplanation ? focusID : nil
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Image(systemName: showsExplanation ? "info.circle.fill" : "info.circle")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SettingsTitlePressStyle())
+                    .accessibilityLabel(title)
+                    .accessibilityHint(showsExplanation ? "点按收起解释" : "点按查看解释")
+                    if showsExplanation {
+                        SettingsExplanationText(text: subtitle)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                } else {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
                 }
             }
         }
         .padding(.vertical, 3)
+        // 磁吸浮起：浮起成卡只用背景与缩放，不改布局尺寸，行列对齐不串。
+        .background {
+            if showsExplanation {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.accent.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Theme.accent.opacity(0.28), lineWidth: 1)
+                    )
+                    .shadow(color: Theme.accent.opacity(0.22), radius: 10, y: 4)
+                    .padding(.horizontal, -10)
+                    .padding(.vertical, -7)
+                    .transition(.opacity)
+            }
+        }
+        .scaleEffect(showsExplanation && !reduceMotion ? 1.015 : 1, anchor: .leading)
+        .opacity(isDimmed ? 0.45 : 1)
+        .zIndex(showsExplanation ? 1 : 0)
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82),
+                   value: showsExplanation)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isDimmed)
+        .onChange(of: focus.activeID) { activeID in
+            // 别的行浮起时，这一行自动收起，同一时间只开一行。
+            if showsExplanation, activeID != focusID {
+                withAnimation(reduceMotion ? nil
+                              : .spring(response: 0.42, dampingFraction: 0.82)) {
+                    showsExplanation = false
+                }
+            }
+        }
+        .onDisappear {
+            if focus.activeID == focusID { focus.activeID = nil }
+        }
     }
 }
+
 
 struct SettingsToggleRow: View {
     let icon: String
@@ -361,10 +577,13 @@ struct SettingsToggleRow: View {
     let subtitle: String?
     @Binding var isOn: Bool
     var body: some View {
-        Toggle(isOn: $isOn) {
+        HStack(spacing: 12) {
             SettingsRowLabel(icon: icon, title: title, subtitle: subtitle)
+            Spacer(minLength: 8)
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .tint(Theme.accent)
         }
-        .tint(Theme.accent)
     }
 }
 
@@ -389,6 +608,9 @@ struct SettingsQuickPanelView: View {
     @ObservedObject private var equalizer = SettingsManager.shared.equalizer
     @ObservedObject private var autoMix = SettingsManager.shared.autoMix
     @ObservedObject private var customSources = CustomSourceStore.shared
+    @State private var toolboxDestination: ToolboxDestination?
+    @State private var showsSkylineLyrics = false
+    @State private var selectedDiagnostic: DiagnosticKind?
     @State private var ownershipDiagnostic = ""
     @State private var coverDiagnostic = ""
     @State private var cutDiagnostic = ""
@@ -396,13 +618,23 @@ struct SettingsQuickPanelView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    NavigationLink {
-                        SkylineLyricsSettingsView()
-                    } label: {
+                SettingsCollapsibleSection("常用快捷入口") {
+                    HStack(spacing: 12) {
                         SettingsRowLabel(icon: "rectangle.landscape.rotate",
                                          title: "全屏天际歌词",
                                          subtitle: "横屏全屏歌词舞台，字号、常亮与背景在这里调。")
+                        Spacer(minLength: 8)
+                        Button {
+                            showsSkylineLyrics = true
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开全屏天际歌词设置")
                     }
                     NavigationLink {
                         PlayerAppearanceSettingsView()
@@ -412,6 +644,7 @@ struct SettingsQuickPanelView: View {
                             Spacer(minLength: 8)
                             Text(settings.playerBackgroundStyle.title)
                                 .foregroundStyle(.secondary)
+                                .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                         }
                     }
                     if account.provider == .netease {
@@ -423,20 +656,18 @@ struct SettingsQuickPanelView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    HStack(spacing: 12) {
-                        Image(systemName: "moon.zzz")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 28, alignment: .center)
-                        SleepTimerMenu(player: PlayerService.shared)
+                    HStack(spacing: SettingsLayout.iconSpacing) {
+                        SettingsRowIcon(icon: "moon.zzz")
+                        SleepTimerMenu(player: PlayerService.shared, titleOnly: true)
+                        Spacer(minLength: 8)
                     }
-                } header: {
-                    SettingsGroupHeader("常用快捷入口")
-                } footer: {
                     Text("完整外观、播放、音源与锁屏设置均已统一归口至「设置」，这里仅保留高频随手开关与工具。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, SettingsLayout.titleLeading)
                 }
 
-                Section {
+                SettingsCollapsibleSection("锁屏、灵动岛与车机") {
                     SettingsToggleRow(icon: "text.bubble", title: "锁屏与灵动岛文字歌词",
                                       subtitle: "系统卡歌手行逐句显示当前歌词，歌名行不变；关闭则恢复显示歌手。",
                                       isOn: $settings.lockScreenLyricArtistEnabled)
@@ -451,58 +682,52 @@ struct SettingsQuickPanelView: View {
                         refreshDiagnostics()
                         ToastCenter.shared.show("已重新声明锁屏 / 灵动岛归属")
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 20, weight: .medium))
-                                .foregroundStyle(Theme.accent)
-                                .frame(width: 28, alignment: .center)
-                            Text("立即恢复锁屏 / 灵动岛播放显示")
-                                .foregroundStyle(Theme.accent)
-                                .fontWeight(.medium)
-                        }
-                        .contentShape(Rectangle())
+                        SettingsRowLabel(icon: "arrow.triangle.2.circlepath",
+                                         title: "立即恢复锁屏 / 灵动岛播放显示", subtitle: nil)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                } header: {
-                    SettingsGroupHeader("锁屏、灵动岛与车机")
                 }
 
-                Section {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
-                                        GridItem(.flexible(), spacing: 12)],
-                              spacing: 12) {
-                        toolboxCard(icon: "slider.horizontal.3", title: "专业音效",
-                                    subtitle: equalizer.summary, tint: .purple) {
-                            EqualizerSettingsView()
+                SettingsCollapsibleSection("快捷工具箱") {
+                    // 定高双列行（不用 LazyVGrid）：六张卡挤在 Form 同一行里时，
+                    // 每张卡的 NavigationLink 会被列表加箭头挤掉标题宽度（字截断成
+                    // 「专业…」），且同行多个 NavigationLink 点按互相串、跳转乱跳。
+                    // 改为普通 Button + 单一 navigationDestination(item:)：
+                    // 点哪张进哪张、无箭头挤字、行高固定不跳。
+                    VStack(spacing: 12) {
+                        HStack(spacing: 12) {
+                            toolboxCard(icon: "slider.horizontal.3", title: "专业音效",
+                                        subtitle: equalizer.summary, tint: .purple,
+                                        destination: .equalizer)
+                            toolboxCard(icon: "arrow.triangle.swap", title: "自动混音",
+                                        subtitle: autoMix.summary, tint: .orange,
+                                        destination: .autoMix)
                         }
-                        toolboxCard(icon: "arrow.triangle.swap", title: "自动混音",
-                                    subtitle: autoMix.summary, tint: .orange) {
-                            AutoMixSettingsView()
+                        HStack(spacing: 12) {
+                            toolboxCard(icon: "music.note.list", title: "自定义音源",
+                                        subtitle: "\(customSources.sources.count) 个 · 测速排序", tint: .teal,
+                                        destination: .customSources)
+                            toolboxCard(icon: "speaker.wave.2", title: "播放与音频",
+                                        subtitle: settings.audioQuality.displayName, tint: Theme.accent,
+                                        destination: .playbackAudio)
                         }
-                        toolboxCard(icon: "music.note.list", title: "自定义音源",
-                                    subtitle: "\(customSources.sources.count) 个 · 测速排序", tint: .teal) {
-                            CustomSourcesView()
-                        }
-                        toolboxCard(icon: "speaker.wave.2", title: "播放与音频",
-                                    subtitle: settings.audioQuality.displayName, tint: Theme.accent) {
-                            PlaybackAudioSettingsView()
-                        }
-                        toolboxCard(icon: "chart.bar.xaxis", title: "听歌报告",
-                                    subtitle: "时长统计", tint: .indigo) {
-                            ListeningReportView()
-                        }
-                        toolboxCard(icon: "externaldrive", title: "本地与服务器",
-                                    subtitle: "本地歌曲与服务器", tint: .green) {
-                            LocalSourcesView()
+                        HStack(spacing: 12) {
+                            toolboxCard(icon: "chart.bar.xaxis", title: "听歌报告",
+                                        subtitle: "时长统计", tint: .indigo,
+                                        destination: .listeningReport)
+                            toolboxCard(icon: "externaldrive", title: "本地与服务器",
+                                        subtitle: "本地歌曲与服务器", tint: .green,
+                                        destination: .localSources)
                         }
                     }
                     .padding(.vertical, 4)
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                } header: {
-                    SettingsGroupHeader("快捷工具箱")
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
 
-                Section {
+                SettingsCollapsibleSection("维护与诊断") {
                     Button {
                         IOSUpdater.shared.check(interactive: true)
                     } label: {
@@ -518,22 +743,15 @@ struct SettingsQuickPanelView: View {
                             Spacer(minLength: 8)
                             Text("\(customSources.sources.count) 个")
                                 .foregroundStyle(.secondary)
+                                .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                         }
                     }
-                    if !ownershipDiagnostic.isEmpty {
-                        SettingsInfoRow(icon: "capsule", title: "灵动岛归属诊断",
-                                        subtitle: ownershipDiagnostic)
-                    }
-                    if !coverDiagnostic.isEmpty {
-                        SettingsInfoRow(icon: "magnifyingglass", title: "动态封面最近查找结果",
-                                        subtitle: coverDiagnostic)
-                    }
-                    if !cutDiagnostic.isEmpty {
-                        SettingsInfoRow(icon: "timer", title: "切歌计时",
-                                        subtitle: cutDiagnostic)
-                    }
-                } header: {
-                    SettingsGroupHeader("维护与诊断")
+                    // 三项诊断各开二级菜单：维护区只留一行入口（标题加首行摘要），
+                    // 完整多行诊断文本点开进二级页看，不再把长文本摊在维护区里；
+                    // 没记录时入口也常驻，点开显示「暂无记录」。
+                    diagnosticLink(.ownership, preview: ownershipDiagnostic)
+                    diagnosticLink(.cover, preview: coverDiagnostic)
+                    diagnosticLink(.cut, preview: cutDiagnostic)
                 }
             }
             .formStyle(.grouped)
@@ -548,33 +766,140 @@ struct SettingsQuickPanelView: View {
                 }
             }
             .onAppear { refreshDiagnostics() }
+            .navigationDestination(item: $toolboxDestination) { destination in
+                switch destination {
+                case .equalizer: EqualizerSettingsView()
+                case .autoMix: AutoMixSettingsView()
+                case .customSources: CustomSourcesView()
+                case .playbackAudio: PlaybackAudioSettingsView()
+                case .listeningReport: ListeningReportView()
+                case .localSources: LocalSourcesView()
+                }
+            }
+            .navigationDestination(isPresented: $showsSkylineLyrics) {
+                SkylineLyricsSettingsView()
+            }
+            .navigationDestination(item: $selectedDiagnostic) { kind in
+                DiagnosticDetailView(kind: kind)
+            }
         }
         .preferredColorScheme(settings.appearance.preferredColorScheme)
     }
 
     private func refreshDiagnostics() {
-        let ownership = NowPlayingManager.lastOwnershipDiagnostic
-        let snapshot = NowPlayingManager.ownershipSnapshot()
-        ownershipDiagnostic = [ownership, snapshot.isEmpty ? "" : "当前：\(snapshot)"]
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-        cutDiagnostic = CutTiming.lastReport
-        coverDiagnostic = [MotionCoverStore.shared.lastDiagnostic,
-                           OfficialDynamicCoverStore.shared.lastDiagnostic,
-                           NowPlayingManager.lastLockDiagnostic,
-                           NowPlayingManager.lockArtworkSnapshot()]
-            .filter { !$0.isEmpty && $0 != "暂无记录" }
-            .joined(separator: "\n")
+        ownershipDiagnostic = DiagnosticKind.ownership.currentText
+        coverDiagnostic = DiagnosticKind.cover.currentText
+        cutDiagnostic = DiagnosticKind.cut.currentText
     }
 
-    private func toolboxCard<Destination: View>(
+    private func diagnosticLink(_ kind: DiagnosticKind, preview: String) -> some View {
+        // 点标题浮现首行摘要，点右侧箭头进二级页看完整诊断，互不误触。
+        HStack(spacing: 12) {
+            SettingsRowLabel(icon: kind.icon, title: kind.title,
+                             subtitle: kind.previewText(preview))
+            Spacer(minLength: 8)
+            Button {
+                selectedDiagnostic = kind
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开\(kind.title)")
+        }
+    }
+
+    /// 维护与诊断三项：各自一个二级菜单页。
+    private enum DiagnosticKind: String, Identifiable {
+        case ownership, cover, cut
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .ownership: return "灵动岛归属诊断"
+            case .cover: return "动态封面最近查找结果"
+            case .cut: return "切歌计时"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .ownership: return "capsule"
+            case .cover: return "magnifyingglass"
+            case .cut: return "timer"
+            }
+        }
+
+        /// 二级页打开时现取最新诊断，不用维护区打开时的旧快照。
+        var currentText: String {
+            switch self {
+            case .ownership:
+                let snapshot = NowPlayingManager.ownershipSnapshot()
+                return [NowPlayingManager.lastOwnershipDiagnostic,
+                        snapshot.isEmpty ? "" : "当前：\(snapshot)"]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: "\n")
+            case .cover:
+                return [MotionCoverStore.shared.lastDiagnostic,
+                        OfficialDynamicCoverStore.shared.lastDiagnostic,
+                        NowPlayingManager.lastLockDiagnostic,
+                        NowPlayingManager.lockArtworkSnapshot()]
+                    .filter { !$0.isEmpty && $0 != "暂无记录" }
+                    .joined(separator: "\n")
+            case .cut:
+                return CutTiming.lastReport
+            }
+        }
+
+        /// 维护区入口只露首行摘要，太长截断，行高不被长文本撑开。
+        func previewText(_ text: String) -> String {
+            let firstLine = text.split(separator: "\n").first.map(String.init) ?? ""
+            if firstLine.isEmpty { return "暂无记录，点开查看" }
+            return firstLine.count > 26 ? String(firstLine.prefix(26)) + "…" : firstLine
+        }
+    }
+
+    /// 诊断二级页：完整多行文本，可长按选中复制；没记录显示「暂无记录」。
+    private struct DiagnosticDetailView: View {
+        let kind: DiagnosticKind
+        @State private var text = ""
+
+        var body: some View {
+            Form {
+                Section {
+                    Text(text.isEmpty ? "暂无记录" : text)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(text.isEmpty ? Color.secondary : Color.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    SettingsGroupHeader(kind.title)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(kind.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { text = kind.currentText }
+        }
+    }
+
+    private enum ToolboxDestination: String, Hashable, Identifiable {
+        case equalizer, autoMix, customSources, playbackAudio, listeningReport, localSources
+        var id: String { rawValue }
+    }
+
+    private func toolboxCard(
         icon: String, title: String, subtitle: String, tint: Color,
-        @ViewBuilder destination: @escaping () -> Destination
+        destination: ToolboxDestination
     ) -> some View {
-        NavigationLink {
-            destination()
+        Button {
+            toolboxDestination = destination
         } label: {
-            HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(tint)
@@ -585,21 +910,26 @@ struct SettingsQuickPanelView: View {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
             .background(Color(uiColor: .secondarySystemGroupedBackground),
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 #endif

@@ -101,7 +101,7 @@ struct NowPlayingBackground: View {
                         height: size.height
                     )
                     .clipped()
-                    .scaleEffect(1.0)
+                    .scaleEffect(1.35)
                     .blur(
                         radius:
                             CGFloat(
@@ -112,6 +112,7 @@ struct NowPlayingBackground: View {
                     .saturation(
                         effectiveSaturation
                     )
+                    .overlay(Color.black.opacity(0.22))
             }
         }
     }

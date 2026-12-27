@@ -71,7 +71,24 @@ struct MaoyueWidgetProvider: TimelineProvider {
                 posterStyle: base.posterStyle))
         }
         let hasFuture = entries.contains { $0.date > now }
-        if base.snapshot.isPlaying, hasFuture {
+        // Content-pending self-heal: the track-change snapshot is
+        // written before lyrics/artwork land, and the app now
+        // spends only ONE budgeted reload per song (the change
+        // itself) instead of reloading again for lyrics/artwork.
+        // While the snapshot says content is still pending, ask
+        // the system to re-read it shortly; each re-read that
+        // still sees pending schedules the next, bounded by
+        // snapshot age so a song whose lyrics never load does not
+        // re-read forever. This also picks up the corrected
+        // play state written moments after the track-change
+        // snapshot (isPlaying/duration are still the old song's
+        // at that instant).
+        let snapshotAge = now.timeIntervalSince(base.snapshot.updatedAt)
+        if base.snapshot.hasTrack, base.snapshot.contentPending == true,
+           snapshotAge < 120 {
+            completion(Timeline(entries: entries,
+                                policy: .after(now.addingTimeInterval(8))))
+        } else if base.snapshot.isPlaying, hasFuture {
             completion(Timeline(entries: entries, policy: .atEnd))
         } else if base.snapshot.isPlaying,
                   let end = base.snapshot.trackEndDate, end > now {

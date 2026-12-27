@@ -1105,7 +1105,7 @@ final class PlayerService: ObservableObject {
         // now — livePlaybackTime still reports the pre-seek
         // position until the engine lands.
         WidgetPublisher.publish(player: self, positionOverride: target,
-                                forceCritical: true)
+                                forceCritical: true, seekPending: true)
         persistState()
     }
 

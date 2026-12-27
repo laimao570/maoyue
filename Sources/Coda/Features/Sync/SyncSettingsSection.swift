@@ -9,35 +9,46 @@ struct SyncSettingsSection: View {
     private var errorMessage: String? { connectionError ?? sync.errorMessage }
 
     var body: some View {
-        Section("iCloud") {
-            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-                Toggle("同步", isOn: Binding(
-                    get: { sync.enabled },
-                    set: { enabled in
-                        Task {
-                            connectionError = nil
-                            if enabled {
-                                do { showDirectoryPicker = try await !sync.enable() }
-                                catch is CancellationError { return }
-                                catch { connectionError = error.localizedDescription }
-                            } else { await sync.disable() }
-                        }
-                    }
-                ))
-                Text("在设备间接续播放，同步设置与登录账号。开启后请选择 iCloud Drive 中的文件夹，各设备选同一个")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(.secondary)
-            }
+        SettingsCollapsibleSection("iCloud") {
+            SettingsToggleRow(icon: "arrow.triangle.2.circlepath.icloud.fill", title: "同步",
+                              subtitle: "在设备间接续播放，同步设置与登录账号。开启后请选择 iCloud Drive 中的文件夹，各设备选同一个",
+                              isOn: Binding(
+                                get: { sync.enabled },
+                                set: { enabled in
+                                    Task {
+                                        connectionError = nil
+                                        if enabled {
+                                            do { showDirectoryPicker = try await !sync.enable() }
+                                            catch is CancellationError { return }
+                                            catch { connectionError = error.localizedDescription }
+                                        } else { await sync.disable() }
+                                    }
+                                }
+                              ))
             if !sync.connected, sync.enabled || errorMessage != nil {
-                Button("重新连接") {
+                Button {
                     showDirectoryPicker = true
+                } label: {
+                    // 与同步行同一类标题：前面同样带猫乐蓝图标块，不裸奔。
+                    HStack(spacing: SettingsLayout.iconSpacing) {
+                        SettingsRowIcon(icon: "arrow.clockwise.circle.fill")
+                        Text("重新连接")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 #if os(macOS)
                 .controlSize(.small)
                 #endif
             }
             if let error = errorMessage {
-                Text(error).font(Theme.Typography.caption).foregroundStyle(.red)
+                Text(error)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.red)
+                    .padding(.leading, SettingsLayout.titleLeading)
             }
         }
         .fileImporter(isPresented: $showDirectoryPicker, allowedContentTypes: [.folder]) { result in

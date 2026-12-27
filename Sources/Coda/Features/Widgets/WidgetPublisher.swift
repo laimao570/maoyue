@@ -14,27 +14,47 @@ import WidgetKit
 @MainActor
 enum WidgetPublisher {
     private static var lastTrackID: Int?
+    /// Identity by id + title + artist, not id alone: the same
+    /// numeric id can recur for a different song (another platform
+    /// or version), and id-only detection then never published the
+    /// change at all.
+    private static var lastTrackKey: String?
     private static var artworkTask: Task<Void, Never>?
     private static var lastPublishedSignature: String?
     private static var lastPublishedProgress: (progress: TimeInterval, isPlaying: Bool, updatedAt: Date)?
     private static var lastIsPlaying: Bool?
-    /// Trailing coalesced reload for non-critical publishes (lyrics /
-    /// artwork arrival). WidgetKit reloads are budgeted by the system;
-    /// reloading on every publish (track change + lyrics-nil + lyrics
-    /// arrival + scrobble + artwork = 5+ per song) burns the budget and
-    /// the system then drops the one reload that matters — the track
-    /// change — leaving the widget stuck on the previous song.
-    private static var pendingReloadTask: Task<Void, Never>?
-    /// A merged track-change reload is pending: publishes that land
-    /// inside the window (lyrics, artwork, buffering end, play
-    /// state) only write the snapshot; the one reload reads the
-    /// latest. Per song this costs ONE budgeted reload instead of
-    /// 4-5, which is what exhausted the WidgetKit budget and made
-    /// the system drop the track-change reload itself （真机：切歌
-    /// 小组件还停在上一首，必须点一下才刷新）.
-    private static var mergedReloadPending = false
-    private static var mergedWindowStart: Date?
+    /// ONE budgeted reload per song: the track change itself.
+    /// Lyrics/artwork/buffering/scrobble publishes only write the
+    /// snapshot; the timeline provider re-reads it on a short
+    /// policy while `contentPending` is set, and the pre-scheduled
+    /// lyric/next-track entries walk the rest. The previous design
+    /// reloaded immediately on track change AND again 1.2-3.5s
+    /// later (merged), plus trailing reloads for late artwork /
+    /// lyrics / continuation — 2-4 budgeted reloads per song. The
+    /// WidgetKit budget ran out and the system dropped the
+    /// track-change reload, so the widget stayed on the previous
+    /// song until tapped （真机反复复现）.
+    /// The only trailing reload left is a rapid-skip burst: changes
+    /// inside 1.5s of the last track reload coalesce into one
+    /// reload for the final song of the burst.
+    private static var pendingTrackReloadTask: Task<Void, Never>?
     private static var lastTrackReloadAt: Date?
+    /// Seek / lyric-offset reload coalescing: one scrub used to
+    /// reload at seek start AND again at seek finish (whenever
+    /// the landing was not deduped), and repeated scrubbing
+    /// burned the WidgetKit budget until the system dropped a
+    /// reload and the widget stayed on the pre-scrub lyric
+    /// timeline （真机：拉动歌词进度条后小组件跟不上）. Now the
+    /// first forced publish reloads immediately, further forced
+    /// publishes inside 4s only write the snapshot, and one
+    /// trailing reload fires 1.5s after the last of them — the
+    /// final position wins, at most ~2 reloads per burst. The
+    /// seek-start snapshot also carries `contentPending`, so
+    /// the provider re-reads the landed snapshot on its own
+    /// short policy even if a reload is dropped.
+    private static var pendingForceReloadTask: Task<Void, Never>?
+    private static var lastForceReloadAt: Date?
+    private static var lastContentPending = false
     private static var artworkPendingTrackID: Int?
     /// Reloads actually requested today, for Settings diagnostics.
     private(set) static var reloadCountToday: Int {
@@ -87,19 +107,24 @@ enum WidgetPublisher {
     /// resume, where the timeline must be rebuilt now.
     static func publish(player: PlayerService, isTrackChange: Bool = false,
                         positionOverride: TimeInterval? = nil,
-                        forceCritical: Bool = false) {
+                        forceCritical: Bool = false,
+                        seekPending: Bool = false) {
         guard let track = player.currentTrack else {
             lastPublishedSignature = nil
             lastPublishedProgress = nil
             lastIsPlaying = nil
-            pendingReloadTask?.cancel()
-            pendingReloadTask = nil
+            pendingTrackReloadTask?.cancel()
+            pendingTrackReloadTask = nil
+            pendingForceReloadTask?.cancel()
+            pendingForceReloadTask = nil
+            lastContentPending = false
             continuationTask?.cancel()
             continuationTask = nil
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 requestReload()
             }
             lastTrackID = nil
+            lastTrackKey = nil
             return
         }
         let now = Date()
@@ -131,14 +156,17 @@ enum WidgetPublisher {
                 ))
             }
         }
-        let trackChanged = isTrackChange || lastTrackID != track.id
+        let trackKey = "\(track.id)|\(track.name)|\(track.artistNames)"
+        let trackChanged = isTrackChange || lastTrackKey != trackKey
         lastTrackID = track.id
-        // Critical publishes reload immediately; everything else
-        // (lyrics arrival, artwork arrival, duplicate state reports)
-        // only writes the snapshot and coalesces into one trailing
-        // reload, so a song costs ~2 budgeted reloads instead of 5+.
-        // Lyric-line advance within a song never publishes at all —
-        // the pre-scheduled timeline entries walk the lines.
+        lastTrackKey = trackKey
+        let playStateChanged = lastIsPlaying != player.isPlaying
+        // Only track change, play/pause and forced publishes
+        // (seek, lyric offset) reload; everything else (lyrics
+        // arrival, artwork arrival, buffering end, scrobble,
+        // continuation) only writes the snapshot. The provider
+        // re-reads it while content is pending, and pre-scheduled
+        // entries walk lyric lines / flip to the next song.
         var seekDeviation = false
         if let last = lastPublishedProgress, !trackChanged {
             var expected = last.progress
@@ -149,7 +177,7 @@ enum WidgetPublisher {
         }
         let critical = forceCritical
             || trackChanged
-            || lastIsPlaying != player.isPlaying
+            || playStateChanged
             || seekDeviation
         // Duplicate publish (play-state didSet + scrobble start):
         // same track/state/lyric/upcoming lines and progress where
@@ -157,9 +185,21 @@ enum WidgetPublisher {
         // the WidgetKit timeline reload. The first upcoming date is
         // rounded to whole seconds: the raw Double differs on every
         // publish, which made this dedupe almost never hit.
+        // Seek start: the engine has not landed yet and the
+        // timeline below assumes playback advances from the
+        // target immediately. Marking content pending makes the
+        // provider re-read the snapshot shortly after, so the
+        // landed position (written at seek finish) corrects the
+        // widget without a second budgeted reload.
+        let contentPending = seekPending
+            || isTrackChange
+            || player.isBuffering
+            || (player.lyrics == nil && !player.lyricsLoadFailed)
+            || artworkPendingTrackID == track.id
         let signature = "\(track.id)|\(player.isPlaying)|\(currentLine ?? "")|"
             + "\(upcoming.count)|\(Int(upcoming.first?.date.timeIntervalSince1970 ?? 0))"
         if !critical, signature == lastPublishedSignature,
+           contentPending == lastContentPending,
            let last = lastPublishedProgress {
             var expected = last.progress
             if last.isPlaying {
@@ -169,17 +209,33 @@ enum WidgetPublisher {
                 return
             }
         }
+        // A forced publish that lands where the last timeline
+        // already extrapolates (seek finish right after seek
+        // start) needs no reload — but it must still write when
+        // it clears the seek-start `contentPending` flag,
+        // otherwise the provider keeps re-reading for nothing.
+        let settledForce = forceCritical
+            && signature == lastPublishedSignature
+            && lastPublishedProgress.map { abs(position - $0.progress) <= 1 } == true
+            && lastPublishAt.map { now.timeIntervalSince($0) < 2 } == true
         if critical, signature == lastPublishedSignature,
            let last = lastPublishedProgress, let lastAt = lastPublishAt,
            abs(position - last.progress) <= 1,
-           now.timeIntervalSince(lastAt) < 2 {
+           now.timeIntervalSince(lastAt) < 2,
+           contentPending == lastContentPending {
             return
         }
         lastIsPlaying = player.isPlaying
         lastPublishedSignature = signature
         lastPublishAt = now
         lastPublishedProgress = (position, player.isPlaying, now)
-        let duration = player.duration > 0 ? player.duration : track.duration
+        // At the track-change didSet, `player.duration` still holds
+        // the PREVIOUS song's duration (startPlaying sets it after
+        // currentTrack); using it scheduled the next-track flip at
+        // the wrong end time.
+        let duration = isTrackChange
+            ? track.duration
+            : (player.duration > 0 ? player.duration : track.duration)
         let rawPosition = isTrackChange ? 0
             : (positionOverride ?? player.livePlaybackTime)
         let next = nextTrack(player: player, current: track)
@@ -195,34 +251,70 @@ enum WidgetPublisher {
             updatedAt: now, hasArtwork: !trackChanged, upcomingLyrics: upcoming,
             nextTrackID: next?.id, nextTitle: next?.name,
             nextArtist: next?.artistNames, nextAlbum: next?.album.name,
-            nextDuration: next?.duration, trackEndDate: endDate
+            nextDuration: next?.duration, trackEndDate: endDate,
+            contentPending: contentPending
         )
         guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
+        lastContentPending = contentPending
         if trackChanged {
-            // Reload NOW with the new title/artist. The previous
-            // design waited 1.2-3.5s to merge lyrics/artwork into
-            // a single reload, but that delayed Task is exactly
-            // what iOS suspends when the user skips a song and
-            // immediately goes Home / locks the phone: the reload
-            // never fired and the widget stayed on the old song
-            // until tapped. Rapid skipping still coalesces: only
-            // the first change in a 2s burst reloads immediately,
-            // later ones ride the trailing merged reload.
-            if let last = lastTrackReloadAt, now.timeIntervalSince(last) < 2 {
-                scheduleMergedReload()
+            pendingForceReloadTask?.cancel()
+            pendingForceReloadTask = nil
+            // The song's ONE budgeted reload, immediately, with the
+            // new title/artist. Lyrics/artwork landing later only
+            // rewrite the snapshot; the provider re-reads it while
+            // `contentPending` is set. Rapid skipping coalesces:
+            // changes inside 1.5s of the last track reload ride one
+            // trailing reload for the final song of the burst.
+            if let last = lastTrackReloadAt, now.timeIntervalSince(last) < 1.5 {
+                scheduleBurstReload()
             } else {
+                pendingTrackReloadTask?.cancel()
+                pendingTrackReloadTask = nil
                 lastTrackReloadAt = now
                 requestReload()
-                scheduleMergedReload()
             }
-        } else if critical && (forceCritical || !mergedReloadPending || !player.isPlaying) {
-            // Pause / seek / user action: immediate. A play-state
-            // or buffering critical inside the merged window only
-            // writes; the pending reload picks it up.
-            reloadTimelines(critical: true)
-        } else {
-            reloadTimelines(critical: false)
+        } else if forceCritical {
+            // Seek / lyric offset: user action, reload now — but
+            // coalesced (see `pendingForceReloadTask`): a scrub
+            // burst costs the first reload plus one trailing
+            // reload for the final position, not two per scrub.
+            pendingTrackReloadTask?.cancel()
+            pendingTrackReloadTask = nil
+            if settledForce {
+                // Landed where the seek-start timeline already
+                // points; the snapshot write above (clearing
+                // contentPending) is all that was needed.
+                pendingForceReloadTask?.cancel()
+                pendingForceReloadTask = nil
+            } else if let last = lastForceReloadAt,
+                      now.timeIntervalSince(last) < 4 {
+                scheduleForceReload()
+            } else {
+                pendingForceReloadTask?.cancel()
+                pendingForceReloadTask = nil
+                lastForceReloadAt = now
+                requestReload()
+            }
+        } else if (playStateChanged && (!player.isPlaying
+                || lastTrackReloadAt == nil
+                || now.timeIntervalSince(lastTrackReloadAt!) >= 3))
+            || (seekDeviation && lastTrackReloadAt != nil
+                && now.timeIntervalSince(lastTrackReloadAt!) > 30) {
+            // Pause: user action, reload now. Resume right after
+            // a track change is write-only (the provider's
+            // pending re-read picks the corrected play state up)
+            // so starting a song from paused does not burn a
+            // second reload. A large position deviation long
+            // after the track reload means buffering/seek landed
+            // late and the timeline must be rebuilt once.
+            // This also covers any pending burst reload.
+            pendingTrackReloadTask?.cancel()
+            pendingTrackReloadTask = nil
+            pendingForceReloadTask?.cancel()
+            pendingForceReloadTask = nil
+            requestReload()
         }
+        // Everything else is write-only by design (see above).
         scheduleContinuation(upcoming: upcoming, totalLines: lines.count,
                              scheduledThrough: min(lines.count, (active ?? -1) + 1 + upcoming.count),
                              isPlaying: player.isPlaying && !player.isBuffering)
@@ -257,56 +349,29 @@ enum WidgetPublisher {
         return nil
     }
 
-    /// One reload for the whole track-change burst: wait 1.2s for
-    /// lyrics/artwork/buffering to land in the snapshot, extend
-    /// while they are still in flight up to 3.5s from the first
-    /// change in the burst (rapid skipping coalesces into the
-    /// same single reload, latest snapshot wins).
-    private static func scheduleMergedReload() {
-        if mergedReloadPending { return }
-        mergedReloadPending = true
-        mergedWindowStart = Date()
-        pendingReloadTask?.cancel()
-        pendingReloadTask = Task {
-            try? await Task.sleep(for: .seconds(1.2))
-            while !Task.isCancelled,
-                  let start = mergedWindowStart,
-                  Date().timeIntervalSince(start) < 3.5 {
-                let player = PlayerService.shared
-                let lyricsInFlight = player.lyrics == nil && !player.lyricsLoadFailed
-                let artworkInFlight = artworkPendingTrackID != nil
-                    && artworkPendingTrackID == player.currentTrack?.id
-                if !lyricsInFlight && !artworkInFlight { break }
-                try? await Task.sleep(for: .seconds(0.4))
-            }
+    /// Rapid-skip burst: one trailing reload for the final song.
+    /// Each new change resets the timer, so a burst of skips costs
+    /// the first immediate reload plus this one, not one per song.
+    private static func scheduleBurstReload() {
+        pendingTrackReloadTask?.cancel()
+        pendingTrackReloadTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            mergedReloadPending = false
-            mergedWindowStart = nil
-            pendingReloadTask = nil
+            pendingTrackReloadTask = nil
+            lastTrackReloadAt = Date()
             requestReload()
         }
     }
 
-    private static func reloadTimelines(critical: Bool) {
-        if critical {
-            pendingReloadTask?.cancel()
-            pendingReloadTask = nil
-            mergedReloadPending = false
-            mergedWindowStart = nil
-            requestReload()
-            return
-        }
-        // Inside the merged track-change window the pending reload
-        // already covers this write; scheduling another would burn
-        // a second budgeted reload for the same song.
-        if mergedReloadPending { return }
-        // Coalesce bursts (lyrics + artwork landing seconds apart)
-        // into a single trailing reload.
-        pendingReloadTask?.cancel()
-        pendingReloadTask = Task {
-            try? await Task.sleep(for: .seconds(2))
+    /// Trailing reload for a scrub burst: debounced, so the
+    /// final scrub position is the one that reloads.
+    private static func scheduleForceReload() {
+        pendingForceReloadTask?.cancel()
+        pendingForceReloadTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            pendingReloadTask = nil
+            pendingForceReloadTask = nil
+            lastForceReloadAt = Date()
             requestReload()
         }
     }
@@ -336,7 +401,8 @@ enum WidgetPublisher {
         }
         artworkTask = Task {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  !Task.isCancelled, lastTrackID == track.id,
+                  !Task.isCancelled,
+                  lastTrackKey == "\(track.id)|\(track.name)|\(track.artistNames)",
                   // Bounded decode: some platform covers ignore the
                   // requested 512px and arrive at original size;
                   // UIImage(data:) would decode all of it just to

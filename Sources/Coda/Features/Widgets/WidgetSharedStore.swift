@@ -58,6 +58,15 @@ struct WidgetNowPlayingSnapshot: Codable, Hashable {
     var nextAlbum: String? = nil
     var nextDuration: TimeInterval? = nil
     var trackEndDate: Date? = nil
+    /// Lyrics and/or artwork for this track had not landed when the
+    /// snapshot was written. The timeline provider re-reads the
+    /// snapshot on a short policy while this is set (bounded by
+    /// snapshot age), so the app does not need a second budgeted
+    /// reload per song for lyrics/artwork arrival — those extra
+    /// reloads exhausted the WidgetKit budget and the system then
+    /// dropped the track-change reload itself, leaving the widget
+    /// on the previous song. Optional for decode compatibility.
+    var contentPending: Bool? = nil
 
     static var placeholder: WidgetNowPlayingSnapshot {
         WidgetNowPlayingSnapshot(

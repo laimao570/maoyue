@@ -123,7 +123,7 @@ struct MusicAccountsSection: View {
     }
 
     var body: some View {
-        Section("账号管理") {
+        SettingsCollapsibleSection("账号管理") {
             // Aligned stack (洋洋定版，不要错开、不要扇形): all cards
             // share one frame, front card only. Swipe / indicator pills
             // browse without switching (song keeps playing); tap the
@@ -154,7 +154,7 @@ struct MusicAccountsSection: View {
                     }
                 }
             } label: {
-                actionLabel("添加账号", systemImage: "person.badge.plus")
+                actionLabel("添加账号", systemImage: "person.fill.badge.plus")
             }
             .modifier(AccountActionStyle(isMenu: true))
             .disabled(manager.isSwitching)
@@ -164,7 +164,7 @@ struct MusicAccountsSection: View {
                     ToastCenter.shared.show("登录数据已复制到剪贴板")
                 } catch { presentation.errorMessage = error.localizedDescription }
             } label: {
-                actionLabel("导出登录数据到剪贴板", systemImage: "square.and.arrow.up")
+                actionLabel("导出登录数据到剪贴板", systemImage: "square.and.arrow.up.fill")
             }
             .modifier(AccountActionStyle())
             .disabled(manager.isSwitching)
@@ -174,7 +174,7 @@ struct MusicAccountsSection: View {
                     ToastCenter.shared.show(count > 0 ? "已导入 \(count) 个账号，可在列表中切换" : "当前账号已登录，无需重复导入")
                 } catch { presentation.errorMessage = error.localizedDescription }
             } label: {
-                actionLabel("从剪贴板导入登录数据", systemImage: "square.and.arrow.down")
+                actionLabel("从剪贴板导入登录数据", systemImage: "square.and.arrow.down.fill")
             }
             .modifier(AccountActionStyle())
             .disabled(manager.isSwitching)
@@ -485,9 +485,17 @@ struct MusicAccountsSection: View {
 
     /// The label spans the row so the whole row, not just its text, is tappable.
     private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+        // 与主题模式等行标题同一类：前面一律猫乐蓝图标块，标题同列对齐，
+        // 不再是光秃秃的蓝色符号。
+        HStack(spacing: SettingsLayout.iconSpacing) {
+            SettingsRowIcon(icon: systemImage)
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func perform(_ action: () async throws -> Void) async {
