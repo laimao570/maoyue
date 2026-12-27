@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Meowlody小组件：主屏（封面 + 歌名 + 当前歌词）与锁屏小组件（歌词 / 封面）。
+// 小组件不放 MV（形态不变），只跟切歌与歌词：切歌即时发布、歌词预排进
+// 时间线逐行推进，不烧刷新额度。
 // 数据来自 App Group 共享快照；未签名 IPA 重签后 App Group 可能被
 // 替换或剥离（见 WidgetSharedStore），此时显示占位而不是旧数据。
 
@@ -10,6 +12,7 @@ import WidgetKit
 struct MaoyueWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetNowPlayingSnapshot
+    /// Cover artwork for this entry's song.
     let artworkData: Data?
     var posterStyle: Bool = false
 }
@@ -39,7 +42,8 @@ struct MaoyueWidgetProvider: TimelineProvider {
                 snapshot.updatedAt = upcoming.date
                 entries.append(MaoyueWidgetEntry(
                     date: upcoming.date, snapshot: snapshot,
-                    artworkData: base.artworkData, posterStyle: base.posterStyle))
+                    artworkData: base.artworkData,
+                    posterStyle: base.posterStyle))
             }
         }
         // Pre-scheduled next track: natural advance flips with
@@ -86,8 +90,13 @@ struct MaoyueWidgetProvider: TimelineProvider {
         let snapshotAge = now.timeIntervalSince(base.snapshot.updatedAt)
         if base.snapshot.hasTrack, base.snapshot.contentPending == true,
            snapshotAge < 120 {
+            // Re-read sooner right after a track change (lyrics
+            // and cover usually land within seconds), then back
+            // off; these are provider re-reads of the snapshot,
+            // not app-requested budgeted reloads.
+            let delay: TimeInterval = snapshotAge < 30 ? 4 : 8
             completion(Timeline(entries: entries,
-                                policy: .after(now.addingTimeInterval(8))))
+                                policy: .after(now.addingTimeInterval(delay))))
         } else if base.snapshot.isPlaying, hasFuture {
             completion(Timeline(entries: entries, policy: .atEnd))
         } else if base.snapshot.isPlaying,
@@ -140,13 +149,17 @@ struct MaoyueWidgetProvider: TimelineProvider {
             snapshot.nextLyricLine = due.nextText
             snapshot.nextLyricDate = snapshot.upcomingLyrics
                 .first { $0.date > due.date }?.date
-            snapshot.progress += due.date.timeIntervalSince(snapshot.updatedAt)
-            snapshot.updatedAt = due.date
+            // Advance progress to now, not just to the due
+            // line's date, so the progress ring and the lyric
+            // line describe the same instant.
+            snapshot.progress += date.timeIntervalSince(snapshot.updatedAt)
+            snapshot.updatedAt = date
             snapshot.upcomingLyrics.removeAll { $0.date <= date }
         }
-        return MaoyueWidgetEntry(date: date, snapshot: snapshot,
-                                 artworkData: read.artworkData,
-                                 posterStyle: WidgetSharedStore.posterStyle)
+        return MaoyueWidgetEntry(
+            date: date, snapshot: snapshot,
+            artworkData: read.artworkData,
+            posterStyle: WidgetSharedStore.posterStyle)
     }
 }
 
