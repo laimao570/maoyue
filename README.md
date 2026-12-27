@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/meowlody.png" width="360" alt="Meowlody">
+  <img src="docs/assets/meowlody-full-1024.png" width="280" alt="Meowlody">
 </p>
 
 <h1 align="center">Meowlody</h1>
@@ -73,14 +73,14 @@
 
 Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开发，保留其部分功能，并新增官方动态封面与锁屏动态封面等功能。
 
-以下开源项目为借鉴对象：
+以下项目均为借鉴：
 
-| 仓库 | 在 Meowlody 中的作用 | 方式 |
-| --- | --- | --- |
-| [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) | Heartbeat 的上游基底；动态封面匹配思路 | 借鉴 |
-| [missuo/kumone](https://github.com/missuo/kumone) | 上游项目 | 借鉴 |
-| [youshen2/MeloX](https://github.com/youshen2/MeloX) | 逐字歌词解析、同步与滚动动效思路 | 借鉴 |
-| [dimitris-c/AudioStreaming](https://github.com/dimitris-c/AudioStreaming) | iOS 流式播放 | 借鉴 |
-| [XIaodou0416/Beans-Music](https://github.com/XIaodou0416/Beans-Music) | QQ 音乐、酷狗音乐接口与登录 | 借鉴 |
+| 项目 | 借鉴 |
+|---|---|
+| [Coda](https://github.com/Wow-CaiCai/Coda) | 基底·动态封面 |
+| [kumone](https://github.com/missuo/kumone) | 上游 |
+| [MeloX](https://github.com/youshen2/MeloX) | 逐字歌词 |
+| [AudioStreaming](https://github.com/dimitris-c/AudioStreaming) | 流式播放 |
+| [Beans-Music](https://github.com/XIaodou0416/Beans-Music) | QQ·酷狗接口 |
 
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
