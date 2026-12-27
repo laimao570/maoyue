@@ -116,6 +116,6 @@ jobs:
             gh release delete "v$VERSION" --yes
           fi
           gh release create "v$VERSION" --target "$GITHUB_SHA" \
-            --title "maoyue $VERSION" \
+            --title "Meowlody $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "${ASSETS[@]}"
