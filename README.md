@@ -6,7 +6,7 @@
 
 <h3 align="center">好的音乐，没有“围墙”</h3>
 
-<p align="center">Meowlody = Meow（喵）+ Melody（旋律），喵的旋律。一个好用的听歌 App。</p>
+<p align="center">Meowlody，喵的旋律。Meow 是小猫的叫声，Melody 是旋律——把两个词拼在一起，就是一只爱听歌的猫，把喜欢的歌都收进爪心里，陪你一首一首慢慢听。</p>
 
 <p align="center">面向 Mac、iPhone 与 iPad 的原生 SwiftUI 音乐客户端，基于 Heartbeat 二次开发，封面会动、锁屏也会动。
 
