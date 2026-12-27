@@ -202,12 +202,12 @@ struct LibrarySectionView: View {
                 } else if section == .myPlaylists || section == .createdPlaylists || section == .subscribedPlaylists {
                     // All accounts' playlists, grouped by account; the
                     // two-column large-card layout itself is unchanged.
-                    if section == .myPlaylists, !stableTotalEntries.isEmpty {
+                    if section == .myPlaylists, !allEntries.isEmpty {
                         CardGrid {
-                            Button { openDestination(.allPlaylistsTotal(stableTotalEntries)) } label: {
-                                CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(1024),
+                            Button { openDestination(.allPlaylistsTotal(allEntries)) } label: {
+                                CoverCardBody(coverURL: allEntries.first?.playlist.coverURL?.resizedImageURL(1024),
                                               title: "全部歌单总和",
-                                              subtitle: "\(stableTotalEntries.count) 个歌单合并去重",
+                                              subtitle: "\(allEntries.count) 个歌单合并去重",
                                               reservesTitleSpace: true)
                             }.buttonStyle(.interactiveCard)
                         }
@@ -293,28 +293,12 @@ struct LibrarySectionView: View {
     }
 
     private func groupedPlaylists(for item: MusicAccount) -> [PlaylistSummary] {
-        if item.id == accountManager.currentID {
-            // Switching accounts: live list is briefly empty while
-            // loading; fall back to this account's cache so the
-            // total (and this group) does not collapse/refresh.
-            if playlists.isEmpty, let cached = cachedPlaylists[item.id], !cached.isEmpty {
-                if section == .myPlaylists { return cached }
-                return section == .subscribedPlaylists
-                    ? cached.filter(\.subscribed)
-                    : cached.filter { !$0.subscribed }
-            }
-            return playlists
-        }
+        if item.id == accountManager.currentID { return playlists }
         let cached = cachedPlaylists[item.id] ?? []
         if section == .myPlaylists { return cached }
         return section == .subscribedPlaylists
             ? cached.filter(\.subscribed)
             : cached.filter { !$0.subscribed }
-    }
-
-    /// Stable total snapshot, independent of the selected account.
-    private var stableTotalEntries: [AllPlaylistEntry] {
-        AllPlaylistsTotalCache.stable(allEntries)
     }
 
     private var allEntries: [AllPlaylistEntry] {

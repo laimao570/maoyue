@@ -1940,27 +1940,8 @@ struct DancingWaveformBars: View {
                         .opacity(0.42), radius: 9)
                     .scaleEffect(0.82)
                     .offset(x: x - 7.0, y: 5.0)
-                case .fluidCapsule:
-                    // 液滴融进胶囊：同色渐变圆泡+高光，不再竖线。
-                    Circle().fill(LinearGradient(colors:[Color(red:1,green:0.72,blue:0.51),Color(red:1,green:0.37,blue:0.61)],startPoint:.topLeading,endPoint:.bottomTrailing))
-                        .overlay(Circle().fill(.white.opacity(0.55)).frame(width:4,height:4).offset(x:-2,y:-2))
-                        .frame(width:13,height:13).shadow(color:Color(red:1,green:0.45,blue:0.63).opacity(0.55),radius:5).offset(x:x-6.5,y:5.5)
-                case .acousticWaveform:
-                    // 声波里一根更亮的圆头峰柱，和其他柱同形。
-                    Capsule().fill(LinearGradient(colors:[.white,Color(red:0.29,green:0.92,blue:1)],startPoint:.top,endPoint:.bottom))
-                        .frame(width:5,height:20).shadow(color:.cyan.opacity(0.65),radius:4).offset(x:x-2.5,y:2)
-                case .harmonicWave:
-                    // 波浪上的紫色水珠，坐在波形里。
-                    Circle().fill(LinearGradient(colors:[.white,Color(red:0.78,green:0.67,blue:1)],startPoint:.topLeading,endPoint:.bottomTrailing))
-                        .frame(width:11,height:11).shadow(color:Color(red:0.68,green:0.52,blue:1).opacity(0.7),radius:5).offset(x:x-5.5,y:6.5)
-                case .chorusSegments:
-                    // 分段交界的金色星点，和副歌标签同色。
-                    Image(systemName:"star.fill").font(.system(size:11,weight:.bold)).foregroundStyle(Color(red:1,green:0.78,blue:0.37))
-                        .shadow(color:Color(red:1,green:0.70,blue:0.28).opacity(0.6),radius:4).offset(x:x-5.5,y:6)
-                case .auroraGlow:
-                    // 极光条里的青绿光晕珠，融进光带。
-                    Circle().fill(LinearGradient(colors:[.white,Color(red:0.40,green:0.97,blue:0.75)],startPoint:.topLeading,endPoint:.bottomTrailing))
-                        .frame(width:12,height:12).shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.85),radius:6).offset(x:x-6,y:6)
+                case .fluidCapsule, .acousticWaveform, .harmonicWave, .chorusSegments, .auroraGlow:
+                    Capsule().fill(.white.opacity(0.9)).frame(width:2,height:16).offset(x:x-1,y:4)
                 case .sunMoonStars:
                     // 日月同辉：金环与银月相叠，小而克制。
                     ZStack {
@@ -2931,7 +2912,7 @@ struct DancingWaveformBars: View {
                 Capsule().fill(played(i,values.count) ? (near ? .white:Color(red:0.43*(1-u)+0.29*u,green:0.69*(1-u)+0.92*u,blue:1)) : .white.opacity(0.24))
                     .frame(height:max(4,min(24,values[i]*20*(1+e*0.2)))).frame(maxWidth:.infinity)
             }}.frame(width:width,height:24)
-            Circle().fill(.white).frame(width:11,height:11).shadow(color:.cyan.opacity(0.65),radius:4).offset(x:min(max(headX-5.5,0),width-11),y:6.5)
+            Capsule().fill(.white).frame(width:2.5,height:24).shadow(color:.cyan.opacity(0.6),radius:4).offset(x:min(max(headX-1.25,0),width-2.5))
             chorusMarker(values:values)
         }.frame(width:width,height:24,alignment:.leading)
     }
@@ -2944,8 +2925,8 @@ struct DancingWaveformBars: View {
                     if x==0{p.move(to:CGPoint(x:x,y:y))}else{p.addLine(to:CGPoint(x:x,y:y))}; x+=2.5}}
                 .stroke(Color(red:0.78,green:0.67,blue:1),style:StrokeStyle(lineWidth:4,lineCap:.round))
                 .shadow(color:Color(red:0.68,green:0.52,blue:1).opacity(0.55),radius:5)
-            Circle().fill(.white).frame(width:isDragging ? 16:12,height:isDragging ? 16:12)
-                .shadow(color:Color(red:0.72,green:0.58,blue:1).opacity(0.8),radius:6).offset(x:min(max(headX-6,0),width-12),y:6)
+            Capsule().fill(.white).frame(width:isDragging ? 14:9,height:isDragging ? 22:18)
+                .shadow(color:Color(red:0.72,green:0.58,blue:1).opacity(0.8),radius:6).offset(x:min(max(headX-4.5,0),width-9),y:3)
             chorusMarker(values:values)
         }.frame(width:width,height:24,alignment:.leading)
     }
@@ -2977,8 +2958,8 @@ struct DancingWaveformBars: View {
             Capsule().fill(.white.opacity(0.2)).frame(width:width,height:h).offset(y:10)
             Capsule().fill(LinearGradient(colors:[Color(red:0.32,green:0.69,blue:1),Color(red:0.40,green:0.97,blue:0.75)],startPoint:.leading,endPoint:.trailing))
                 .frame(width:max(h,headX),height:h).shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.45+e*0.3),radius:6+e*4).offset(y:10)
-            Circle().fill(.white).frame(width:isDragging ? 16:12,height:isDragging ? 16:12)
-                .shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.85),radius:5).offset(x:min(max(headX-6,0),width-12),y:6)
+            Capsule().fill(.white).frame(width:isDragging ? 14:6,height:isDragging ? 22:14)
+                .shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.85),radius:5).offset(x:min(max(headX-3,0),width-6),y:5)
             chorusMarker(values:values)
         }.frame(width:width,height:24,alignment:.leading)
     }

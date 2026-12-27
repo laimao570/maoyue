@@ -282,14 +282,14 @@ struct TrackRow: View {
     @ViewBuilder
     private var artworkImage: some View {
         if isCompact {
-            TrackArtworkImage(track: track, size: 160)
+            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(160), animated: false)
                 .frame(width: compactArtworkSize, height: compactArtworkSize)
                 #if os(iOS)
                 .compositingGroup()
                 #endif
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         } else {
-            TrackArtworkImage(track: track, size: 160)
+            CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(160), animated: false)
                 .frame(width: style == .likedMusic ? 48 : 42, height: style == .likedMusic ? 48 : 42)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                 .overlay(
@@ -1008,29 +1008,5 @@ struct AddToPlaylistSheet: View {
             #else
             .frame(width: 440, height: 540)
             #endif
-    }
-}
-
-
-/// Row artwork with cover completion: many platform songs arrive with an
-/// empty album picUrl (cover only in platformSong, or nowhere); the player
-/// already completed those, but list rows read picUrl directly and showed
-/// the music-note placeholder. Own cover first, then the same strict
-/// cross-platform completion, cached per song.
-struct TrackArtworkImage: View {
-    let track: Track
-    var size: Int = 160
-    @State private var completed: String?
-
-    var body: some View {
-        CachedAsyncImage(
-            url: (CoverFallbackResolver.ownCoverURLString(track) ?? completed)?
-                .resizedImageURL(size),
-            animated: false)
-        .task(id: track.playbackIdentityKey) {
-            completed = nil
-            guard CoverFallbackResolver.ownCoverURLString(track) == nil else { return }
-            completed = await CoverFallbackResolver.resolvedCoverURLString(for: track)
-        }
     }
 }

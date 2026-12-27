@@ -55,9 +55,6 @@ enum WidgetPublisher {
     private static var pendingForceReloadTask: Task<Void, Never>?
     private static var lastForceReloadAt: Date?
     private static var lastContentPending = false
-    /// Track whose complete lyric timeline already spent its one
-    /// lyrics-ready reload (see publish). Reset per track.
-    private static var timelineReadyKey: String?
     private static var artworkPendingTrackID: Int?
     /// Track key whose artwork file actually landed in the
     /// shared container. `hasArtwork` used to be `!trackChanged`,
@@ -116,8 +113,7 @@ enum WidgetPublisher {
     static func publish(player: PlayerService, isTrackChange: Bool = false,
                         positionOverride: TimeInterval? = nil,
                         forceCritical: Bool = false,
-                        seekPending: Bool = false,
-                        continuationReload: Bool = false) {
+                        seekPending: Bool = false) {
         guard let track = player.currentTrack else {
             lastPublishedSignature = nil
             lastPublishedProgress = nil
@@ -127,7 +123,6 @@ enum WidgetPublisher {
             pendingForceReloadTask?.cancel()
             pendingForceReloadTask = nil
             lastContentPending = false
-            timelineReadyKey = nil
             continuationTask?.cancel()
             continuationTask = nil
             artworkTask?.cancel()
@@ -176,7 +171,6 @@ enum WidgetPublisher {
         }
         let trackKey = track.playbackIdentityKey
         let trackChanged = isTrackChange || lastTrackKey != trackKey
-        if trackChanged { timelineReadyKey = nil }
         lastTrackID = track.id
         lastTrackKey = trackKey
         let playStateChanged = lastIsPlaying != player.isPlaying
@@ -299,9 +293,6 @@ enum WidgetPublisher {
                 requestReload()
             }
         } else if forceCritical {
-            if !lines.isEmpty, player.isPlaying, !player.isBuffering {
-                timelineReadyKey = trackKey
-            }
             // Seek / lyric offset: user action, reload now — but
             // coalesced (see `pendingForceReloadTask`): a scrub
             // burst costs the first reload plus one trailing
@@ -340,33 +331,6 @@ enum WidgetPublisher {
             pendingTrackReloadTask = nil
             pendingForceReloadTask?.cancel()
             pendingForceReloadTask = nil
-            if !lines.isEmpty, player.isPlaying, !player.isBuffering {
-                timelineReadyKey = trackKey
-            }
-            requestReload()
-        } else if continuationReload {
-            // Next 60 lines are written; reload once so the new
-            // timeline is installed before the old entries run
-            // out instead of relying solely on `.atEnd` re-reads,
-            // which the system may defer past the seam.
-            requestReload()
-        } else if !trackChanged, timelineReadyKey != trackKey,
-                  player.isPlaying, !player.isBuffering,
-                  !lines.isEmpty,
-                  currentLine != nil || !upcoming.isEmpty {
-            // Lyrics-ready reload, once per song. The track-change
-            // snapshot has no lyrics (they had not landed yet) and
-            // the old design relied on the provider's short
-            // `.after` policy to re-read the completed snapshot.
-            // WidgetKit treats those policy refreshes as budgeted
-            // and may defer them for minutes, so the widget sat
-            // on the lyric-less snapshot / stale line until tapped
-            // （真机反复复现）. Spending one reload at the moment
-            // the timeline first becomes complete (playing, not
-            // buffering, lines scheduled) installs the walking
-            // lyric timeline deterministically; every later
-            // publish stays write-only.
-            timelineReadyKey = trackKey
             requestReload()
         }
         // Everything else is write-only by design (see above).
@@ -392,7 +356,7 @@ enum WidgetPublisher {
         continuationTask = Task {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            publish(player: PlayerService.shared, continuationReload: true)
+            publish(player: PlayerService.shared)
         }
     }
 
@@ -451,13 +415,8 @@ enum WidgetPublisher {
         artworkTask?.cancel()
         artworkReadyKey = nil
         artworkPendingTrackID = track.id
-        guard let url = CoverFallbackResolver.ownCoverURLString(track)?.resizedImageURL(384) else {
+        guard let url = track.album.picUrl?.resizedImageURL(512) else {
             artworkPendingTrackID = nil
-            // Clear contentPending in the snapshot; leaving it set
-            // made the provider re-read on a short policy for up
-            // to two minutes, burning refresh budget for a cover
-            // that will never arrive.
-            publish(player: PlayerService.shared)
             return
         }
         artworkTask = Task {
@@ -468,15 +427,10 @@ enum WidgetPublisher {
                   // requested 512px and arrive at original size;
                   // UIImage(data:) would decode all of it just to
                   // re-encode a widget thumbnail.
-                  let image = Self.thumbnail(data, maxSide: 384),
+                  let image = Self.thumbnail(data, maxSide: 512),
                   let jpeg = image.jpegData(compressionQuality: 0.85)
             else {
-                if artworkPendingTrackID == track.id {
-                    artworkPendingTrackID = nil
-                    if lastTrackKey == track.playbackIdentityKey {
-                        publish(player: PlayerService.shared)
-                    }
-                }
+                if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }
                 return
             }
             if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }

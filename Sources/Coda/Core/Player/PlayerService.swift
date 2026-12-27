@@ -158,8 +158,6 @@ final class PlayerService: ObservableObject {
         if steps != lyricsTimingSteps { lyricsTimingSteps = steps }
     }
     private var playbackAccountID: Int?
-    private var universalOwnerByIdentity: [String: String] = [:]
-    private var universalSwitchGeneration = 0
     @Published private(set) var source: PlaySource = .none
     private let qishuiContinuation = QishuiQueueContinuation()
     private var qishuiFeedDrained = false
@@ -549,7 +547,6 @@ final class PlayerService: ObservableObject {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
-        universalOwnerByIdentity = [:]
         tracks.forEach { PlatformMusicAPI.shared.restore($0) }
         if let context { recordRecent(context) }
         isFMMode = false
@@ -567,28 +564,6 @@ final class PlayerService: ObservableObject {
         case .autoMix:
             reorderForAutoMix(keeping: startTrack)
             currentIndex = 0
-        }
-        startPlaying(activeQueue[currentIndex])
-        qishuiContinuation.reset()
-    }
-
-    func playUniversal(_ entries: [(track: Track, ownerID: String)], startAt start: Track) {
-        guard !entries.isEmpty else { return }
-        universalOwnerByIdentity = Dictionary(entries.map { ($0.track.playbackIdentityKey, $0.ownerID) },
-                                              uniquingKeysWith: { first, _ in first })
-        entries.forEach { PlatformMusicAPI.shared.restore($0.track) }
-        isFMMode = false
-        queue = entries.map(\.track)
-        source = .none
-        playNextList.removeAll()
-        queueOrderSelector?.reset()
-        switch queueOrder {
-        case .listed:
-            currentIndex = queue.firstIndex(where: { $0.playbackIdentityKey == start.playbackIdentityKey }) ?? 0
-        case .shuffled:
-            reshuffle(keeping: start); currentIndex = 0
-        case .autoMix:
-            reorderForAutoMix(keeping: start); currentIndex = 0
         }
         startPlaying(activeQueue[currentIndex])
         qishuiContinuation.reset()
@@ -1431,28 +1406,6 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
-        if !track.isLocalSourceTrack,
-           (track.platformSong?.source.rawValue ?? "netease") != MusicProviderContext.shared.current.rawValue,
-           let ownerID = universalOwnerByIdentity[track.playbackIdentityKey] {
-            guard let owner = MusicAccountManager.shared.accounts.first(where: { $0.id == ownerID }) else {
-                ToastCenter.shared.show(String(localized: "账号已不存在，请重新登录")); return
-            }
-            universalSwitchGeneration += 1
-            let generation = universalSwitchGeneration
-            currentTrack = track; duration = track.duration; progress = resumeAt
-            isPlaying = true; isBuffering = true
-            Task {
-                do { try await MusicAccountManager.shared.select(owner, preservePlayback: true) }
-                catch {
-                    if generation == universalSwitchGeneration { isBuffering = false; ToastCenter.shared.show(error.localizedDescription) }
-                    return
-                }
-                guard generation == universalSwitchGeneration,
-                      currentTrack?.playbackIdentityKey == track.playbackIdentityKey else { return }
-                startPlaying(track, localLease: localLease, resumeAt: resumeAt)
-            }
-            return
-        }
         guard (track.platformSong?.source.rawValue ?? "netease") == MusicProviderContext.shared.current.rawValue else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return

@@ -250,13 +250,13 @@ struct LibraryView: View {
                     emptyNote("暂无歌单，切换到该账号后自动同步").padding(.horizontal, 16)
                 } else {
                     ProfileDetailCoverShelf(itemCount: allPlaylistEntries.count + 1,
-                                            resetKey: stableTotalEntries.first?.playlist.id) { visibleCount in
+                                            resetKey: allPlaylistEntries.first?.playlist.id) { visibleCount in
                         Button {
-                            openDestination(.allPlaylistsTotal(stableTotalEntries))
+                            openDestination(.allPlaylistsTotal(allPlaylistEntries))
                         } label: {
-                            CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(1024),
+                            CoverCardBody(coverURL: allPlaylistEntries.first?.playlist.coverURL?.resizedImageURL(1024),
                                           title: "全部歌单总和",
-                                          subtitle: "\(stableTotalEntries.count) 个歌单合并去重",
+                                          subtitle: "\(allPlaylistEntries.count) 个歌单合并去重",
                                           reservesTitleSpace: true)
                         }
                         .buttonStyle(.interactiveCard)
@@ -346,14 +346,6 @@ struct LibraryView: View {
         }
     }
 
-    /// 全部歌单总和 snapshot: stable order/cover/count regardless of
-    /// which account is selected, so switching accounts does not
-    /// refresh the total card. Preview cards after it may follow
-    /// the current account.
-    private var stableTotalEntries: [AllPlaylistEntry] {
-        AllPlaylistsTotalCache.stable(allPlaylistEntries)
-    }
-
     /// Every logged-in account's playlists in one list, current first.
     private var allPlaylistEntries: [AllPlaylistEntry] {
         orderedHomeAccounts.flatMap { item in
@@ -387,16 +379,8 @@ struct LibraryView: View {
     private func homePlaylists(for item: MusicAccount) -> [PlaylistSummary] {
         if item.id == accountManager.currentID {
             var seen = Set<Int>()
-            let live = (phoneCreatedPlaylists + account.subscribedPlaylists)
+            return (phoneCreatedPlaylists + account.subscribedPlaylists)
                 .filter { seen.insert($0.id).inserted }
-            // Right after switching, the new account's library is
-            // still loading and live is empty; keep showing its
-            // cached playlists instead of the total collapsing
-            // and refreshing a moment later.
-            if live.isEmpty, let cached = cachedPlaylists[item.id], !cached.isEmpty {
-                return cached
-            }
-            return live
         }
         return cachedPlaylists[item.id] ?? []
     }
