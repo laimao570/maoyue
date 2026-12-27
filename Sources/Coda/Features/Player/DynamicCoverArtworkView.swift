@@ -133,29 +133,53 @@ struct DynamicCoverArtworkView: View {
 }
 #endif
 
-/// Always-visible MV entry on the player cover. The cover slot
-/// itself prioritises official motion artwork, so on songs that
-/// have one the full MV never appeared and there was no way in.
-/// This button is independent of that priority: tap fetches the
-/// complete official MV (cached after first download) and plays
-/// it fullscreen with sound; no matched MV says so plainly.
+/// MV playing inline in the cover slot (2026-12-27): tap the
+/// MV badge and the complete official MV replaces the poster
+/// in place — same size, same corner radius, inside the skin
+/// card. The MV is picture-only (muted, synced to the song
+/// position); the song keeps playing and stays the only sound,
+/// so there is never double audio. Tap the badge again (now
+/// "关闭 MV") to return to the cover; switching tracks clears
+/// it automatically (the page owns the state and resets it).
+struct InlineMVCoverView: View {
+    let url: URL
+    let isPlaying: Bool
+    var body: some View {
+        FullMVPlayerView(url: url, isPlaying: isPlaying,
+                         position: { PlayerService.shared.livePlaybackTime },
+                         showsFullscreenHint: false,
+                         tapToFullscreen: false)
+    }
+}
+
+/// MV badge on the player cover (2026-12-27): when the song
+/// has an official MV it auto-plays inline over the poster —
+/// no tap needed — picture-only and synced to the song/lyric
+/// position. Tap "关闭 MV" to return to the cover; that song
+/// then stays on the cover, and the next song with an MV
+/// auto-plays again. No matched MV says so plainly on the
+/// badge. Only mounted while the MV setting is on.
 struct OfficialMVEntryButton: View {
     let track: Track?
+    @Binding var inlineURL: URL?
     @State private var phase: Phase = .idle
-    @State private var presentedURL: URL?
-    @State private var pausedSong = false
+    /// Track the user closed the MV on: no auto-reopen for it.
+    @State private var dismissedTrackID: Int?
 
     private enum Phase { case idle, loading, notFound }
 
+    private var showing: Bool { inlineURL != nil }
+
     var body: some View {
-        Button { open() } label: {
+        Button { toggle() } label: {
             HStack(spacing: 4) {
                 if phase == .loading {
                     ProgressView().controlSize(.small).tint(.white)
                 } else {
-                    Image(systemName: "play.tv.fill").font(.caption.weight(.bold))
+                    Image(systemName: showing ? "xmark" : "play.tv.fill")
+                        .font(.caption.weight(.bold))
                 }
-                Text(phase == .notFound ? "暂无 MV" : "MV")
+                Text(showing ? "关闭 MV" : (phase == .notFound ? "暂无 MV" : "MV"))
                     .font(.caption.weight(.bold))
             }
             .foregroundStyle(.white)
@@ -165,48 +189,47 @@ struct OfficialMVEntryButton: View {
         }
         .buttonStyle(.plain)
         .disabled(phase == .loading || track == nil)
-        .accessibilityLabel("官方 MV 完整播放")
-        .fullScreenCover(isPresented: Binding(
-            get: { presentedURL != nil },
-            set: { if !$0 { presentedURL = nil } })) {
-            if let presentedURL {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.ignoresSafeArea()
-                    VideoPlayer(player: AVPlayer(url: presentedURL))
-                        .ignoresSafeArea()
-                    Button { self.presentedURL = nil } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline.weight(.bold)).foregroundStyle(.white)
-                            .padding(10)
-                            .background(.black.opacity(0.45), in: Circle())
-                    }
-                    .padding(16)
-                    .accessibilityLabel("关闭 MV")
-                }
-                .onAppear {
-                    if PlayerService.shared.isPlaying {
-                        pausedSong = true; PlayerService.shared.pause()
-                    }
-                }
-                .onDisappear {
-                    if pausedSong { pausedSong = false; PlayerService.shared.togglePlayPause() }
-                }
-            }
+        .accessibilityLabel(showing ? "关闭 MV，回到封面" : "在封面位置播放官方 MV")
+        .onAppear { autoStart() }
+        .onChange(of: track?.id) { _ in
+            phase = .idle
+            if dismissedTrackID != track?.id { dismissedTrackID = nil }
+            autoStart()
         }
-        .onChange(of: track?.id) { _ in phase = .idle }
     }
 
-    private func open() {
+    /// Auto-play: fetch (cached after first download) and show
+    /// inline as soon as the song has an official MV, unless
+    /// the user closed it on this track.
+    private func autoStart() {
+        guard let track, !showing, phase != .loading,
+              dismissedTrackID != track.id else { return }
+        fetch(track)
+    }
+
+    private func toggle() {
+        if showing {
+            dismissedTrackID = track?.id
+            inlineURL = nil
+            return
+        }
+        dismissedTrackID = nil
         guard let track, phase != .loading else { return }
+        fetch(track)
+    }
+
+    private func fetch(_ track: Track) {
         if let cached = FullMVStore.shared.cachedFull(for: track) {
-            presentedURL = cached; return
+            inlineURL = cached; return
         }
         phase = .loading
         let token = CoverWorkGate.noteTrack(key: DynamicCoverModel.coverKey(track))
         Task { @MainActor in
             let url = await FullMVStore.shared.fullVideo(
                 for: track, token: token, ensureHighlight: false)
-            if let url { phase = .idle; presentedURL = url }
+            guard self.track?.id == track.id,
+                  dismissedTrackID != track.id else { return }
+            if let url { phase = .idle; inlineURL = url }
             else { phase = .notFound }
         }
     }

@@ -330,6 +330,9 @@ struct IMusicPlayerPage: View {
     var onShowComments: (() -> Void)? = nil
 
     @State private var artworkImage: PlatformImage?
+    /// MV shown inline over the poster; cleared on track change.
+    @State private var inlineMVURL: URL?
+    @State private var inlineMVTrackID: Int?
     @State private var artworkSourceKey: String?
     @State private var activeIndex: Int?
     @State private var lyricLineFrames = IMusicLyricLineFrameStore()
@@ -1369,15 +1372,6 @@ struct IMusicPlayerPage: View {
                         )
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                // Visible MV entry: the dynamic-cover priority puts
-                // official motion artwork first, so without this the
-                // full MV is unreachable on songs that have motion.
-                if size > 120, settings.mvCoverEnabled {
-                    OfficialMVEntryButton(track: player.currentTrack)
-                        .padding(10)
-                }
-            }
             .overlay {
                 if size > 120 {
                     DynamicCoverArtworkView(
@@ -1388,6 +1382,31 @@ struct IMusicPlayerPage: View {
                         mvEnabled: settings.mvCoverEnabled,
                         lyricEnabled: settings.lyricCoverEnabled
                     )
+                }
+            }
+            .overlay {
+                // Inline MV replaces the poster in place (same
+                // size/corner radius, inside the skin card),
+                // picture-only; the song stays the only sound.
+                if size > 120, let inlineMVURL,
+                   inlineMVTrackID == player.currentTrack?.id {
+                    InlineMVCoverView(url: inlineMVURL,
+                                      isPlaying: player.isPlaying)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                // Visible MV entry: tap plays the MV inline over
+                // the poster, tap again returns to the cover.
+                if size > 120, settings.mvCoverEnabled {
+                    OfficialMVEntryButton(
+                        track: player.currentTrack,
+                        inlineURL: Binding(
+                            get: { inlineMVTrackID == player.currentTrack?.id
+                                   ? inlineMVURL : nil },
+                            set: { inlineMVURL = $0
+                                   inlineMVTrackID = $0 == nil ? nil
+                                       : player.currentTrack?.id }))
+                        .padding(10)
                 }
             }
             .clipped()

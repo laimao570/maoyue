@@ -10,6 +10,11 @@ struct LibraryView: View {
     @Binding var showLogin: Bool
     @Environment(\.openDestination) private var openDestination
     @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var accountManager = MusicAccountManager.shared
+    /// Playlists cached per saved account (real data captured while that
+    /// account was active) so every logged-in platform's playlists can
+    /// show on the home page at once, not just the current platform's.
+    @State private var cachedPlaylists: [String: [PlaylistSummary]] = LibraryView.loadCachedPlaylists()
     @State private var showSettings = false
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
@@ -191,7 +196,9 @@ struct LibraryView: View {
     private var phonePage: some View {
         ProfileDetailPage() {
             if account.provider.supports(.accountSync) { SyncedLoginButtons() }
-            if let profile = account.profile {
+            if !accountManager.accounts.isEmpty {
+                homeAccountHeader
+            } else if let profile = account.profile {
                 PlaylistDetailHero(
                     artworkURL: profile.avatarUrl,
                     title: profile.nickname,
@@ -218,31 +225,31 @@ struct LibraryView: View {
                     }
                 }
             }
-            if account.hasAuthCookie {
-                HStack {
-                    SectionHeader(title: LocalizedStringKey(account.provider.playlistSectionTitle), action: {
-                        openDestination(.librarySection(.createdPlaylists))
-                    })
-                    Spacer()
-                    Button { showNewPlaylist = true } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 44, height: 44)
+            if account.hasAuthCookie || !accountManager.accounts.isEmpty {
+                // Every logged-in platform's playlists, selected first.
+                ForEach(orderedHomeAccounts) { item in
+                    let playlists = homePlaylists(for: item)
+                    HStack(spacing: 8) {
+                        platformBadge(item.provider, size: 22)
+                        Text("\(item.provider.name) · \(playlists.count)")
+                            .font(.headline)
+                        Spacer()
+                        if item.id == accountManager.currentID {
+                            Button { showNewPlaylist = true } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("新建歌单")
+                            .disabled(!account.provider.supports(.playlistCreation))
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("新建歌单")
-                    .disabled(!account.provider.supports(.playlistCreation))
-                }
-                .padding(.horizontal, 16)
-                playlistShelf(phoneCreatedPlaylists)
-                if account.provider.supports(.playlistSubscriptions) || !account.subscribedPlaylists.isEmpty {
-                    SectionHeader(title: "收藏的歌单", action: {
-                        openDestination(.librarySection(.subscribedPlaylists))
-                    }).padding(.horizontal, 16)
-                    if account.subscribedPlaylists.isEmpty {
-                        emptyNote("暂无收藏歌单").padding(.horizontal, 16)
+                    .padding(.horizontal, 16)
+                    if playlists.isEmpty {
+                        emptyNote("暂无歌单，切换到该账号后自动同步").padding(.horizontal, 16)
                     } else {
-                        playlistShelf(account.subscribedPlaylists)
+                        homePlaylistShelf(playlists, owner: item)
                     }
                 }
                 if account.provider.supports(.collectionAlbums) || !account.likedAlbums.isEmpty {
@@ -286,6 +293,195 @@ struct LibraryView: View {
         }
     }
 
+
+
+    // MARK: - Home account header (avatar row + all-platform playlists)
+
+    private var orderedHomeAccounts: [MusicAccount] {
+        let current = accountManager.currentID
+        return accountManager.accounts.sorted {
+            ($0.id == current ? 0 : 1) < ($1.id == current ? 0 : 1)
+        }
+    }
+
+    /// Avatar-row order: selected in the middle, the rest
+    /// alternating left/right (inner pair first, then outer),
+    /// so five accounts read as two — main — two.
+    private var centeredHomeAccounts: [MusicAccount] {
+        let all = accountManager.accounts
+        guard let main = all.first(where: { $0.id == accountManager.currentID })
+                ?? all.first else { return all }
+        let others = all.filter { $0.id != main.id }
+        var left: [MusicAccount] = []
+        var right: [MusicAccount] = []
+        for (index, item) in others.enumerated() {
+            if index % 2 == 0 { left.append(item) } else { right.append(item) }
+        }
+        return left.reversed() + [main] + right
+    }
+
+    private var selectedHomeAccount: MusicAccount? {
+        accountManager.accounts.first { $0.id == accountManager.currentID }
+            ?? accountManager.accounts.first
+    }
+
+    private func homePlaylists(for item: MusicAccount) -> [PlaylistSummary] {
+        if item.id == accountManager.currentID {
+            var seen = Set<Int>()
+            return (phoneCreatedPlaylists + account.subscribedPlaylists)
+                .filter { seen.insert($0.id).inserted }
+        }
+        return cachedPlaylists[item.id] ?? []
+    }
+
+    private static let playlistCacheKey = "library.homePlaylists.v1"
+
+    private static func loadCachedPlaylists() -> [String: [PlaylistSummary]] {
+        guard let data = UserDefaults.standard.data(forKey: playlistCacheKey),
+              let decoded = try? JSONDecoder().decode([String: [PlaylistSummary]].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    /// Capture the active account's real playlists so its section stays
+    /// visible after switching to another platform.
+    private func cacheCurrentPlaylists() {
+        guard let id = accountManager.currentID, !account.userPlaylists.isEmpty else { return }
+        var seen = Set<Int>()
+        let playlists = (phoneCreatedPlaylists + account.subscribedPlaylists)
+            .filter { seen.insert($0.id).inserted }
+        guard cachedPlaylists[id] != playlists else { return }
+        cachedPlaylists[id] = playlists
+        if let data = try? JSONEncoder().encode(cachedPlaylists) {
+            UserDefaults.standard.set(data, forKey: Self.playlistCacheKey)
+        }
+    }
+
+    private func platformBadge(_ provider: MusicProvider, size: CGFloat) -> some View {
+        let (text, color): (String, Color) = switch provider {
+        case .netease: ("云", Color(red: 0.85, green: 0.10, blue: 0.10))
+        case .qq: ("Q", Color(red: 0.10, green: 0.75, blue: 0.35))
+        case .kugou: ("K", Color(red: 0.10, green: 0.45, blue: 0.95))
+        case .qishui: ("汽", Color(red: 0.95, green: 0.45, blue: 0.10))
+        case .bodian: ("波", Color(red: 0.55, green: 0.30, blue: 0.90))
+        }
+        return Text(text)
+            .font(.system(size: size * 0.52, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(color, in: Circle())
+            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+    }
+
+    private var homeAccountHeader: some View {
+        VStack(spacing: 10) {
+            // All logged-in accounts: the main (selected) account
+            // sits in the centre, the others two to its left and
+            // two to its right (more scroll horizontally). Tap
+            // any avatar and it glides to the centre, bigger with
+            // a red ring, while the old main account steps aside.
+            GeometryReader { geo in
+            ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 20) {
+                ForEach(centeredHomeAccounts) { item in
+                    let selected = item.id == accountManager.currentID
+                    Button {
+                        guard !selected else { return }
+                        Task {
+                            do { try await accountManager.select(item) }
+                            catch { ToastCenter.shared.show(error.localizedDescription) }
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            ZStack(alignment: .bottomTrailing) {
+                                CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
+                                    Image(systemName: "person.crop.circle.fill")
+                                        .resizable()
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(width: selected ? 76 : 56, height: selected ? 76 : 56)
+                                .clipShape(Circle())
+                                .overlay(
+                                    Circle().stroke(selected ? Color.red : Color.clear, lineWidth: 3)
+                                )
+                                platformBadge(item.provider, size: selected ? 24 : 20)
+                                    .offset(x: 2, y: 2)
+                            }
+                            Text(item.provider.name)
+                                .font(selected ? .subheadline.weight(.bold) : .subheadline)
+                                .foregroundStyle(selected ? .primary : .secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .id(item.id)
+                    .accessibilityLabel("\(item.provider.name) \(item.nickname)\(selected ? "，当前账号" : "，点按切换")")
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(minWidth: geo.size.width)
+            }
+            .onAppear {
+                if let id = accountManager.currentID {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+            .onChange(of: accountManager.currentID) { id in
+                if let id {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
+            }
+            }
+            .frame(height: 118)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                       value: accountManager.currentID)
+
+            if let selected = selectedHomeAccount {
+                Text(selected.nickname)
+                    .font(.title2.weight(.bold))
+                    .lineLimit(1)
+                Text(profileMetadata)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            profileActions
+                .padding(.horizontal, 16)
+        }
+        .padding(.top, 8)
+        .onAppear { cacheCurrentPlaylists() }
+        .onChange(of: account.libraryRevision) { _ in cacheCurrentPlaylists() }
+        .onChange(of: accountManager.currentID) { _ in cacheCurrentPlaylists() }
+    }
+
+    private func homePlaylistShelf(_ playlists: [PlaylistSummary], owner: MusicAccount) -> some View {
+        ProfileDetailCoverShelf(itemCount: playlists.count, resetKey: playlists.first?.id) { visibleCount in
+            ForEach(playlists.prefix(visibleCount)) { playlist in
+                Button {
+                    if owner.id == accountManager.currentID {
+                        openDestination(.playlist(playlist.id))
+                    } else {
+                        Task {
+                            do {
+                                try await accountManager.select(owner)
+                                openDestination(.playlist(playlist.id))
+                            } catch {
+                                ToastCenter.shared.show(error.localizedDescription)
+                            }
+                        }
+                    }
+                } label: {
+                    PlaylistCoverCard(playlist: playlist, subtitle: "\(playlist.trackCount) 首")
+                }
+                .buttonStyle(.interactiveCard)
+            }
+        }
+        .padding(.vertical, 8)
+    }
 
     /// 猫乐功能入口：听歌报告 / 本地与服务器 / Cover Flow。
     private var maoyueFeatures: some View {

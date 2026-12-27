@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 
@@ -36,9 +37,11 @@ struct MVCoverQQCredentials: Sendable {
     }
 }
 
-/// Finds and downloads a song's MV: NetEase first when the track carries an
-/// MV id, otherwise a strictly matched QQ Music MV. The download is a
-/// temporary file the caller deletes after rendering; nil on any failure.
+/// Finds and downloads a song's MV across platforms: NetEase (attached MV
+/// id, else MV search), then strictly matched QQ Music, then Kugou. Qishui
+/// and Bodian expose no official-MV endpoint in their APIs, so they are not
+/// searched. The download is a temporary file the caller deletes after
+/// rendering; nil on any failure.
 struct MVCoverSource: Sendable {
     private static let log = Logger(subsystem: "com.maoyue.app", category: "mv-cover")
 
@@ -72,7 +75,15 @@ struct MVCoverSource: Sendable {
            let file = await download(candidate) {
             return file
         }
+        if let candidate = await neteaseSearchCandidate(for: query),
+           let file = await download(candidate) {
+            return file
+        }
         if let candidate = await qqCandidate(for: query, qq: qq),
+           let file = await download(candidate) {
+            return file
+        }
+        if let candidate = await kugouCandidate(for: query),
            let file = await download(candidate) {
             return file
         }
@@ -98,6 +109,113 @@ struct MVCoverSource: Sendable {
             return Candidate(url: url, referer: "https://music.163.com/", cookie: "")
         }
         return nil
+    }
+
+    /// NetEase MV search (cloudsearch type 1004) for tracks that carry no
+    /// MV id — e.g. the song came from another platform's account.
+    private func neteaseSearchCandidate(for query: MVCoverQuery) async -> Candidate? {
+        guard let artist = query.artists.first,
+              let data = try? await NeteaseClient.shared.eapi(
+                "/cloudsearch/pc",
+                ["s": "\(query.title) \(artist)", "type": 1004,
+                 "limit": 20, "offset": 0, "total": true]),
+              let json = Self.jsonObject(data),
+              let mvs = Self.array(Self.dictionary(json["result"])?["mvs"])
+        else { return nil }
+        for mv in mvs.prefix(8) {
+            guard let id = Self.int(mv["id"]), id > 0,
+                  let name = Self.string(mv["name"]),
+                  !Self.isRejectedVariant(name, query: query) else { continue }
+            let singers = (mv["artists"] as? [[String: Any]])?
+                .compactMap { Self.string($0["name"]) } ?? []
+            guard Self.matches(title: name, singers: singers, query: query),
+                  let candidate = await neteaseCandidate(mvID: id)
+            else { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    // MARK: - Kugou
+
+    /// Kugou MV search (`mvsearch.kugou.com/mv_search`), then the tracker
+    /// endpoint resolves the MvHash to per-quality MP4 URLs. Only official,
+    /// non-UGC hits with exact title+singer match are accepted; the remark
+    /// field carries variant tags (伴奏版/TV版/现场…) and is rejected the
+    /// same way as title variants.
+    private func kugouCandidate(for query: MVCoverQuery) async -> Candidate? {
+        guard let artist = query.artists.first else { return nil }
+        var components = URLComponents(string: "https://mvsearch.kugou.com/mv_search")!
+        components.queryItems = [
+            URLQueryItem(name: "keyword", value: "\(query.title) \(artist)"),
+            URLQueryItem(name: "page", value: "1"),
+            URLQueryItem(name: "pagesize", value: "30"),
+        ]
+        guard let url = components.url,
+              let json = await getJSON(url),
+              let lists = Self.array(Self.dictionary(json["data"])?["lists"])
+        else { return nil }
+        // Official first, then the rest; UGC uploads are never the MV.
+        let ordered = lists.sorted {
+            (Self.int($0["IsOfficial"]) ?? 0) > (Self.int($1["IsOfficial"]) ?? 0)
+        }
+        for hit in ordered.prefix(12) {
+            guard (Self.int(hit["IsUgc"]) ?? 0) == 0,
+                  let name = Self.string(hit["MvName"]),
+                  let hash = Self.string(hit["MvHash"]),
+                  !Self.isRejectedVariant(name, query: query),
+                  !Self.isRejectedVariant(Self.string(hit["Remark"]) ?? "", query: query)
+            else { continue }
+            let singers = (hit["Singers"] as? [[String: Any]])?
+                .compactMap { Self.string($0["name"]) }
+                ?? [Self.string(hit["SingerName"])].compactMap { $0 }
+            guard Self.matches(title: name, singers: singers, query: query),
+                  let candidate = await kugouStreamURL(mvHash: hash)
+            else { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    private func kugouStreamURL(mvHash: String) async -> Candidate? {
+        let hash = mvHash.uppercased()
+        let key = Insecure.MD5.hash(data: Data((hash + "kugoumvcloud").utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        var components = URLComponents(
+            string: "https://trackermv.kugou.com/interface/index/cmd=100")!
+        components.queryItems = [
+            URLQueryItem(name: "hash", value: hash),
+            URLQueryItem(name: "key", value: key),
+            URLQueryItem(name: "ext", value: "mp4"),
+        ]
+        guard let url = components.url,
+              let json = await getJSON(url),
+              Self.int(json["status"]) == 1,
+              let mvdata = Self.dictionary(json["mvdata"]) else { return nil }
+        // hd ≈ 720p tier; sd below it, sq above. Stay at hd or lower and
+        // under the download cap.
+        for tier in ["hd", "sd", "rq"] {
+            guard let entry = Self.dictionary(mvdata[tier]),
+                  let address = Self.string(entry["downurl"]),
+                  let stream = Self.webURL(address) else { continue }
+            let size = Int64(Self.int(entry["filesize"]) ?? 0)
+            if size == 0 || size <= Self.maximumDownloadBytes {
+                return Candidate(url: stream, referer: "https://www.kugou.com/", cookie: "")
+            }
+        }
+        return nil
+    }
+
+    private func getJSON(_ url: URL) async -> [String: Any]? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                + "(KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return Self.jsonObject(data)
     }
 
     // MARK: - QQ Music

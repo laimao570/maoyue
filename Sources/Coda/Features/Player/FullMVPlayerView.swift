@@ -8,7 +8,7 @@ import SwiftUI
 ///
 /// Sync contract: `position` must return the song's smooth
 /// playback position in seconds (not whole-second progress). The
-/// MV seeks whenever it drifts more than ~0.8s from that position
+/// MV seeks whenever it drifts more than ~0.35s from that position
 /// and pauses/resumes with `isPlaying`, including scrubbing while
 /// paused. Playback rate is not synced; at non-1x song speed the
 /// drift seeks simply happen more often.
@@ -45,6 +45,7 @@ struct FullMVPlayerView: View {
     let position: () -> TimeInterval
     var loops: Bool = true
     var showsFullscreenHint: Bool = true
+    var tapToFullscreen: Bool = true
     /// First frame can show; fired once per `url`.
     var onReady: () -> Void = {}
     /// The file cannot play; fired once per `url`. The integrator
@@ -66,6 +67,7 @@ struct FullMVPlayerView: View {
          position: @escaping () -> TimeInterval,
          loops: Bool = true,
          showsFullscreenHint: Bool = true,
+        tapToFullscreen: Bool = true,
          onReady: @escaping () -> Void = {},
          onFailed: @escaping () -> Void = {},
          onFullscreenAudioChange: @escaping (Bool) -> Void = { _ in },
@@ -75,6 +77,7 @@ struct FullMVPlayerView: View {
         self.position = position
         self.loops = loops
         self.showsFullscreenHint = showsFullscreenHint
+        self.tapToFullscreen = tapToFullscreen
         self.onReady = onReady
         self.onFailed = onFailed
         self.onFullscreenAudioChange = onFullscreenAudioChange
@@ -99,7 +102,7 @@ struct FullMVPlayerView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { isFullscreen = true }
+        .onTapGesture { if tapToFullscreen { isFullscreen = true } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("官方 MV")
         .accessibilityHint("点按全屏播放")
@@ -176,7 +179,7 @@ private final class FullMVPlayerModel: ObservableObject {
     /// one-shot report before the first `apply`.
     private var callbacksInstalled = false
 
-    private static let driftThreshold: TimeInterval = 0.8
+    private static let driftThreshold: TimeInterval = 0.35
 
     init(url: URL) {
         player.isMuted = true
@@ -250,7 +253,7 @@ private final class FullMVPlayerModel: ObservableObject {
         while !Task.isCancelled {
             syncTick()
             do {
-                try await Task.sleep(for: .milliseconds(500))
+                try await Task.sleep(for: .milliseconds(250))
             } catch {
                 return
             }

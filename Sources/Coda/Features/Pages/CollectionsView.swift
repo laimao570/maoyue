@@ -1,5 +1,27 @@
 import SwiftUI
 
+/// Lightweight per-account caches for liked albums/artists, captured while
+/// an account is active so every logged-in account can show grouped.
+private struct CachedAlbum: Codable, Identifiable {
+    let id: Int; let name: String; let picUrl: String?; let artistName: String
+}
+private struct CachedArtist: Codable, Identifiable {
+    let id: Int; let name: String; let picUrl: String?
+}
+private enum AccountCollectionCache {
+    static func load<T: Decodable>(_ key: String) -> [String: [T]] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: [T]].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+    static func save<T: Encodable>(_ value: [String: [T]], key: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
 /// 我的收藏 — liked albums and followed artists.
 struct CollectionsView: View {
     private enum Tab: String, CaseIterable, Identifiable {
@@ -119,8 +141,23 @@ enum LibrarySection: Hashable {
 
 struct LibrarySectionView: View {
     let section: LibrarySection
+    @Environment(\.openDestination) private var openDestination
     @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var accountManager = MusicAccountManager.shared
     @State private var isLoading = true
+    /// Same per-account playlist cache the home page writes, so this page
+    /// can show every logged-in account's playlists grouped by account
+    /// while keeping the existing two-column card layout untouched.
+    @State private var cachedAlbums: [String: [CachedAlbum]] =
+        AccountCollectionCache.load("library.homeAlbums.v1")
+    @State private var cachedArtists: [String: [CachedArtist]] =
+        AccountCollectionCache.load("library.homeArtists.v1")
+    @State private var cachedPlaylists: [String: [PlaylistSummary]] = {
+        guard let data = UserDefaults.standard.data(forKey: "library.homePlaylists.v1"),
+              let decoded = try? JSONDecoder().decode([String: [PlaylistSummary]].self, from: data)
+        else { return [:] }
+        return decoded
+    }()
 
     private var playlists: [PlaylistSummary] {
         if section == .subscribedPlaylists { return account.subscribedPlaylists }
@@ -130,9 +167,9 @@ struct LibrarySectionView: View {
 
     private var isEmpty: Bool {
         switch section {
-        case .createdPlaylists, .subscribedPlaylists: return playlists.isEmpty
-        case .albums: return account.likedAlbums.isEmpty
-        case .artists: return account.likedArtists.isEmpty
+        case .createdPlaylists, .subscribedPlaylists: return playlists.isEmpty && cachedPlaylists.values.allSatisfy(\.isEmpty)
+        case .albums: return account.likedAlbums.isEmpty && cachedAlbums.values.allSatisfy(\.isEmpty)
+        case .artists: return account.likedArtists.isEmpty && cachedArtists.values.allSatisfy(\.isEmpty)
         }
     }
 
@@ -147,31 +184,67 @@ struct LibrarySectionView: View {
                 } else if isEmpty {
                     EmptyStateView(icon: "square.stack", title: "暂无内容")
                         .frame(maxWidth: .infinity, minHeight: 300)
+                } else if section == .createdPlaylists || section == .subscribedPlaylists {
+                    // All accounts' playlists, grouped by account; the
+                    // two-column large-card layout itself is unchanged.
+                    ForEach(orderedAccounts) { item in
+                        let items = groupedPlaylists(for: item)
+                        if !items.isEmpty {
+                            HStack(spacing: 8) {
+                                Text(item.provider.name)
+                                    .font(.headline)
+                                Text(item.nickname)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(items.count) 个")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                            CardGrid {
+                                ForEach(items) { playlist in
+                                    Button { openPlaylist(playlist, owner: item) } label: {
+                                        PlaylistCoverCard(playlist: playlist, subtitle: "\(playlist.trackCount) 首")
+                                    }.buttonStyle(.interactiveCard)
+                                }
+                            }
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                        }
+                    }
                 } else {
-                    CardGrid {
-                        switch section {
-                        case .createdPlaylists, .subscribedPlaylists:
-                            ForEach(playlists) { playlist in
-                                NavigationLink(value: Destination.playlist(playlist.id)) {
-                                    PlaylistCoverCard(playlist: playlist, subtitle: "\(playlist.trackCount) 首")
-                                }.buttonStyle(.interactiveCard)
+                    // Albums/artists: all accounts grouped, layout unchanged.
+                    ForEach(orderedAccounts) { item in
+                        if section == .albums {
+                            let items = groupedAlbums(for: item)
+                            if !items.isEmpty {
+                                accountSectionHeader(item, count: items.count)
+                                CardGrid {
+                                    ForEach(items) { album in
+                                        Button { openAlbum(album, owner: item) } label: {
+                                            CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
+                                                          title: album.name, subtitle: album.artistName)
+                                        }.buttonStyle(.interactiveCard)
+                                    }
+                                }
+                                .padding(.horizontal, Theme.Layout.contentInset)
                             }
-                        case .albums:
-                            ForEach(account.likedAlbums) { album in
-                                NavigationLink(value: Destination.album(album.id)) {
-                                    CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
-                                                  title: album.name, subtitle: album.artistName)
-                                }.buttonStyle(.interactiveCard)
-                            }
-                        case .artists:
-                            ForEach(account.likedArtists) { artist in
-                                NavigationLink(value: Destination.artist(artist.id)) {
-                                    ProfileDetailArtistCardBody(artist: artist)
-                                }.buttonStyle(.interactiveCard)
+                        } else if section == .artists {
+                            let items = groupedArtists(for: item)
+                            if !items.isEmpty {
+                                accountSectionHeader(item, count: items.count)
+                                CardGrid(minWidth: 140, fixedColumnWidth: false) {
+                                    ForEach(items) { artist in
+                                        Button { openArtist(artist, owner: item) } label: {
+                                            CoverCardBody(coverURL: artist.picUrl?.resizedImageURL(1024),
+                                                          title: artist.name, subtitle: "")
+                                        }.buttonStyle(.interactiveCard)
+                                    }
+                                }
+                                .padding(.horizontal, Theme.Layout.contentInset)
                             }
                         }
                     }
-                    .padding(.horizontal, Theme.Layout.contentInset)
                 }
                 PlayerClearanceSpacer()
             }.padding(.top, Theme.Spacing.component)
@@ -186,6 +259,99 @@ struct LibrarySectionView: View {
         }
     }
 
+    private var orderedAccounts: [MusicAccount] {
+        let current = accountManager.currentID
+        return accountManager.accounts.sorted {
+            ($0.id == current ? 0 : 1) < ($1.id == current ? 0 : 1)
+        }
+    }
+
+    private func groupedPlaylists(for item: MusicAccount) -> [PlaylistSummary] {
+        if item.id == accountManager.currentID { return playlists }
+        let cached = cachedPlaylists[item.id] ?? []
+        return section == .subscribedPlaylists
+            ? cached.filter(\.subscribed)
+            : cached.filter { !$0.subscribed }
+    }
+
+    private func openPlaylist(_ playlist: PlaylistSummary, owner: MusicAccount) {
+        if owner.id == accountManager.currentID {
+            openDestination(.playlist(playlist.id))
+        } else {
+            Task {
+                do {
+                    try await accountManager.select(owner)
+                    openDestination(.playlist(playlist.id))
+                } catch {
+                    ToastCenter.shared.show(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+
+    private func accountSectionHeader(_ item: MusicAccount, count: Int) -> some View {
+        HStack(spacing: 8) {
+            Text(item.provider.name).font(.headline)
+            Text(item.nickname).font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Text("\(count) 个").font(.subheadline).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+    }
+
+    private func groupedAlbums(for item: MusicAccount) -> [CachedAlbum] {
+        if item.id == accountManager.currentID {
+            return account.likedAlbums.map {
+                CachedAlbum(id: $0.id, name: $0.name, picUrl: $0.picUrl, artistName: $0.artistName)
+            }
+        }
+        return cachedAlbums[item.id] ?? []
+    }
+
+    private func groupedArtists(for item: MusicAccount) -> [CachedArtist] {
+        if item.id == accountManager.currentID {
+            return account.likedArtists.map {
+                CachedArtist(id: $0.id, name: $0.name, picUrl: $0.picUrl)
+            }
+        }
+        return cachedArtists[item.id] ?? []
+    }
+
+    private func openAlbum(_ album: CachedAlbum, owner: MusicAccount) {
+        openGrouped(owner) { openDestination(.album(album.id)) }
+    }
+
+    private func openArtist(_ artist: CachedArtist, owner: MusicAccount) {
+        openGrouped(owner) { openDestination(.artist(artist.id)) }
+    }
+
+    private func openGrouped(_ owner: MusicAccount, action: @escaping () -> Void) {
+        if owner.id == accountManager.currentID {
+            action()
+        } else {
+            Task {
+                do { try await accountManager.select(owner); action() }
+                catch { ToastCenter.shared.show(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// Capture the active account's albums/artists for grouped display.
+    private func cacheCurrentCollections() {
+        guard let id = accountManager.currentID else { return }
+        if !account.likedAlbums.isEmpty {
+            cachedAlbums[id] = groupedAlbums(for: MusicAccount(
+                id: id, provider: account.provider, userID: "", nickname: "", credentials: [:]))
+            AccountCollectionCache.save(cachedAlbums, key: "library.homeAlbums.v1")
+        }
+        if !account.likedArtists.isEmpty {
+            cachedArtists[id] = groupedArtists(for: MusicAccount(
+                id: id, provider: account.provider, userID: "", nickname: "", credentials: [:]))
+            AccountCollectionCache.save(cachedArtists, key: "library.homeArtists.v1")
+        }
+    }
+
     private func refresh(force: Bool) async {
         isLoading = true
         defer { isLoading = false }
@@ -193,5 +359,6 @@ struct LibrarySectionView: View {
         case .createdPlaylists, .subscribedPlaylists: await account.refreshLibrary(force: force)
         case .albums, .artists: await account.refreshSublists(force: force)
         }
+        cacheCurrentCollections()
     }
 }
