@@ -17,8 +17,8 @@ env:
   # iOS only: no Mac app is built or published. Release asset filenames
   # use the ASCII ASSET_PREFIX; the .app inside the IPA keeps its
   # internal target name (Heartbeat.app) with display name 猫乐.
-  APP_NAME: 猫乐
-  ASSET_PREFIX: maoyue
+  APP_NAME: Meowlody
+  ASSET_PREFIX: meowlody
 
 jobs:
   release:
