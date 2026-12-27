@@ -693,7 +693,7 @@ struct SettingsQuickPanelView: View {
                     // 定高双列行（不用 LazyVGrid）：六张卡挤在 Form 同一行里时，
                     // 每张卡的 NavigationLink 会被列表加箭头挤掉标题宽度（字截断成
                     // 「专业…」），且同行多个 NavigationLink 点按互相串、跳转乱跳。
-                    // 改为普通 Button + 单一 navigationDestination(item:)：
+                    // 改为普通 Button + 单一导航目标：
                     // 点哪张进哪张、无箭头挤字、行高固定不跳。
                     VStack(spacing: 12) {
                         HStack(spacing: 12) {
@@ -766,26 +766,39 @@ struct SettingsQuickPanelView: View {
                 }
             }
             .onAppear { refreshDiagnostics() }
-            .navigationDestination(item: $toolboxDestination) { destination in
-                switch destination {
-                case .equalizer: EqualizerSettingsView()
-                case .autoMix: AutoMixSettingsView()
-                case .customSources: CustomSourcesView()
-                case .playbackAudio: PlaybackAudioSettingsView()
-                case .listeningReport: ListeningReportView()
-                case .localSources: LocalSourcesView()
+            // iOS 16 没有 navigationDestination(item:)（iOS 17+），
+            // 用 isPresented 绑定可选目标代替，点哪张进哪张不变。
+            .navigationDestination(isPresented: Binding(
+                get: { toolboxDestination != nil },
+                set: { if !$0 { toolboxDestination = nil } }
+            )) {
+                if let destination = toolboxDestination {
+                    switch destination {
+                    case .equalizer: EqualizerSettingsView()
+                    case .autoMix: AutoMixSettingsView()
+                    case .customSources: CustomSourcesView()
+                    case .playbackAudio: PlaybackAudioSettingsView()
+                    case .listeningReport: ListeningReportView()
+                    case .localSources: LocalSourcesView()
+                    }
                 }
             }
             .navigationDestination(isPresented: $showsSkylineLyrics) {
                 SkylineLyricsSettingsView()
             }
-            .navigationDestination(item: $selectedDiagnostic) { kind in
-                DiagnosticDetailView(kind: kind)
+            .navigationDestination(isPresented: Binding(
+                get: { selectedDiagnostic != nil },
+                set: { if !$0 { selectedDiagnostic = nil } }
+            )) {
+                if let kind = selectedDiagnostic {
+                    DiagnosticDetailView(kind: kind)
+                }
             }
         }
         .preferredColorScheme(settings.appearance.preferredColorScheme)
     }
 
+    @MainActor
     private func refreshDiagnostics() {
         ownershipDiagnostic = DiagnosticKind.ownership.currentText
         coverDiagnostic = DiagnosticKind.cover.currentText
@@ -835,6 +848,9 @@ struct SettingsQuickPanelView: View {
         }
 
         /// 二级页打开时现取最新诊断，不用维护区打开时的旧快照。
+        /// 两个封面 store 的 lastDiagnostic 是主线程隔离的，
+        /// 这里标 @MainActor，调用方（维护区刷新、二级页 onAppear）都在主线程。
+        @MainActor
         var currentText: String {
             switch self {
             case .ownership:
