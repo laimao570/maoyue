@@ -143,8 +143,8 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "textformat", title: "歌词逐字跳动",
                                       subtitle: "关闭后歌词将整句提亮。",
                                       isOn: $settings.lyricsWordJumpEnabled)
-                    SettingsToggleRow(icon: "play.tv", title: "播放页官方 MV 完整播放",
-                                      subtitle: "已开启：播放页静音完整播放官方 MV，点按全屏可开声；关闭后不加载 MV，封面按动态封面设置显示。锁屏不挂 MV。",
+                    SettingsToggleRow(icon: "play.tv", title: "MV 完整播放（官方优先）",
+                                      subtitle: "已开启：播放页海报位置静音完整播放 MV（官方优先，没有官方时其他渠道视频也用），点 MV 或全屏按钮进全屏（可开声，开声时歌曲暂停不双声）；锁屏受 iOS 限制不挂 MV，还是小封面、不自动全屏。关闭后不加载 MV。",
                                       isOn: $settings.mvCoverEnabled)
                     if UIDevice.current.userInterfaceIdiom == .phone {
                     SettingsToggleRow(icon: "capsule", title: "底栏滚动自动收缩",
@@ -183,9 +183,6 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
                                       subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给Meowlody，点按岛会打开别的软件；想要岛归Meowlody请关闭此开关。",
                                       isOn: $settings.allowMixWithOtherApps)
-                    SettingsToggleRow(icon: "photo.on.rectangle.angled", title: "锁屏大海报",
-                                      subtitle: "默认关闭：没有官方动态封面的歌，锁屏只显示小封面，点封面才展开大图。开启后这类歌锁屏自动变成全屏大海报。官方动态封面不受此开关影响。",
-                                      isOn: $settings.lockPosterEnabled)
                     LabeledContent {
                         Text(WidgetPublisher.isAvailable ? "可用 · 今日刷新 \(WidgetPublisher.reloadCountToday) 次" : "当前签名下不可用")
                             .foregroundStyle(.secondary)

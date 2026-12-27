@@ -275,17 +275,12 @@ struct LibrarySectionView: View {
     }
 
     private func openPlaylist(_ playlist: PlaylistSummary, owner: MusicAccount) {
+        // Browse without switching: opening another account's playlist
+        // must not stop the current song. Playing a song switches.
         if owner.id == accountManager.currentID {
             openDestination(.playlist(playlist.id))
         } else {
-            Task {
-                do {
-                    try await accountManager.select(owner)
-                    openDestination(.playlist(playlist.id))
-                } catch {
-                    ToastCenter.shared.show(error.localizedDescription)
-                }
-            }
+            openDestination(.playlistBrowse(playlist, ownerID: owner.id))
         }
     }
 

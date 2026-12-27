@@ -54,10 +54,13 @@ struct PlayerAppearanceSettingsView: View {
             Section {
                 Toggle(String(localized: "第一层 · 官方动态封面"),
                        isOn: $settings.motionCoverEnabled)
-                Toggle(String(localized: "播放页 · 官方 MV 完整播放"),
-                       isOn: $settings.mvCoverEnabled)
-                Toggle(String(localized: "第三层 · 动态歌词封面"),
-                       isOn: $settings.lyricCoverEnabled)
+                #if os(iOS)
+                // 锁屏大海报紧跟两层封面放（洋洋 2026-12-27：藏在
+                // 「车载、耳机与锁屏」里找不到）：它管锁屏封面的呈现（官方动态、装裱封面），和动态
+                // 封面同组一眼能看到。
+                Toggle(String(localized: "锁屏大海报 · 锁屏自动全屏"),
+                       isOn: $settings.lockPosterEnabled)
+                #endif
                 Toggle(String(localized: "合唱左右分列"),
                        isOn: $settings.duetLyricsEnabled)
                 LabeledContent {
@@ -70,10 +73,12 @@ struct PlayerAppearanceSettingsView: View {
                 DisclosureGroup("封面说明", isExpanded: $showsCoverNotes) {
                     Text(coverNotes).font(.caption).foregroundStyle(.secondary)
                 }
+                Toggle(String(localized: "第二层 · MV 完整播放（官方优先）"),
+                       isOn: $settings.mvCoverEnabled)
             } header: {
                 Label("动态封面", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("锁屏保留官方动态封面；方形低清官方动态（低码率或低分辨率）不用，改完整封面加虚化背景显示，不裁切不放大；没有官方动态时同样这样显示，当前歌词走系统卡歌手行。MV 只在播放页。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
+                Text("第一层官方动态封面：锁屏和播放页用同一张封面，播放页大海报，锁屏小封面、不自动全屏。第二层 MV（官方优先，没有官方时其他渠道视频也用）只在播放页完整播放，锁屏受 iOS 限制不挂 MV，还是显示封面。「锁屏大海报」默认关闭；只有主动打开才锁屏自动全屏。没有官方动态时锁屏显示静态小封面，当前歌词走系统卡歌手行。合唱分列让双人对唱左右分开、合唱居中；判定不了的歌保持普通排版。")
             }
 
             #if os(iOS)
@@ -167,7 +172,7 @@ struct PlayerAppearanceSettingsView: View {
     }
 
     private var coverNotes: String {
-        String(localized: "锁屏优先级：官方动态封面（Apple Music → 网易云 Live Cover → QQ音乐，匹配防串图）；没有官方动态就显示完整封面加虚化背景（不裁切不放大），官方查找期间也先这样显示，当前歌词显示在系统卡歌手行。官方 MV 完整播放只在播放页（静音完整播放、点按全屏可开声），锁屏不挂 MV。锁屏动态封面点按封面展开全屏，方形官方动态会完整画面加虚化背景填充成竖版，不裁切不拉伸；方形低清官方动态（码率低于约 700kbps 或边长低于 600px）直接不用，改显示完整封面。")
+        String(localized: "海报规则：第一层官方动态封面，锁屏和播放页一致用同一张封面；播放页大海报，锁屏小封面、不自动全屏大封面。第二层 MV（官方优先，没有官方时其他渠道视频也用）只在播放页海报位置完整播放（点 MV 或全屏按钮进全屏），锁屏受 iOS 限制不挂 MV，还是封面。没有官方动态时锁屏静态小封面，当前歌词显示在系统卡歌手行。「锁屏大海报」默认关闭，只有主动打开才锁屏自动全屏。方形低清官方动态（码率低于约 700kbps 或边长低于 600px）直接不用，显示静态封面。")
     }
 
     private func backgroundStyleCard(_ style: PlayerBackgroundStyle) -> some View {

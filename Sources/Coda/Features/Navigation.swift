@@ -108,6 +108,10 @@ enum Destination: Hashable {
     case shortcuts
     #endif
     case playlist(Int)
+    /// Browsing another saved account's playlist without switching to it:
+    /// opening it must not stop the current account's playback. The
+    /// account only becomes active when a song is actually played.
+    case playlistBrowse(PlaylistSummary, ownerID: String)
     case radarPlaylist(Int)
     case album(Int)
     case artist(Int)
@@ -226,6 +230,9 @@ struct DestinationsModifier: ViewModifier {
         #endif
         case .playlist(let id):
             PlaylistDetailView(playlistID: id, isLikedList: id == account.likedSongsPlaylist?.id)
+        case .playlistBrowse(let summary, let ownerID):
+            PlaylistDetailView(playlistID: summary.id, isLikedList: summary.isLikedSongsList,
+                               browseSummary: summary, browseOwnerID: ownerID)
         case .radarPlaylist(let id):
             PlaylistDetailView(playlistID: id, recommendationContext: .radar)
         case .album(let id):

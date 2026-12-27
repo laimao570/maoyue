@@ -8,16 +8,24 @@ import SwiftUI
 ///
 /// Sync contract: `position` must return the song's smooth
 /// playback position in seconds (not whole-second progress). The
-/// MV seeks whenever it drifts more than ~0.35s from that position
-/// and pauses/resumes with `isPlaying`, including scrubbing while
-/// paused. Playback rate is not synced; at non-1x song speed the
-/// drift seeks simply happen more often.
+/// MV is calibrated per song (`MVAlignment`: MV/song duration
+/// surplus, the MV audio's measured music onset/end, first lyric
+/// time) and plays at `position + offset`, so a story/title head
+/// or silent credits do not push its burned-in subtitles away
+/// from the sung lyric; an implausible calibration falls back to
+/// offset 0. The MV seeks whenever it drifts more than ~0.35s
+/// from the mapped position and pauses/resumes with `isPlaying`,
+/// including scrubbing while paused. Playback rate is not
+/// synced; at non-1x song speed the drift seeks simply happen
+/// more often. `songDuration`/`firstLyricTime` feed the
+/// calibration and are re-read every sync tick, so lyrics that
+/// load after the MV appears still refine it.
 ///
-/// MV and song lengths differ (intro/outro), so past the MV's end
-/// `loops` decides: true (default) wraps the MV by
-/// `position mod duration` and keeps it moving; false parks on
-/// the last frame until the song position comes back inside the
-/// MV (scrub back or repeat).
+/// Before the mapped start (trimmed intro) the MV parks on its
+/// first frame; past its end `loops` decides: true wraps by
+/// `mapped mod duration`; false (default) parks on the last
+/// frame until the song position comes back inside the MV
+/// (scrub back or repeat).
 ///
 /// Fullscreen shares the same player, so it opens at the synced
 /// position, and starts muted like the cover slot. The user can
@@ -33,9 +41,13 @@ import SwiftUI
 /// to the time reported by `onFullscreenDismiss` (fired before
 /// `onFullscreenAudioChange(false)`) so nothing jumps.
 ///
-/// The inline picture is aspect-fill like `LoopingVideo` (frame
-/// the view 16:9 to see the whole picture in the cover slot);
-/// fullscreen is aspect-fit. No picture-in-picture, no AirPlay
+/// The inline picture is aspect-fit, never cropped: a 16:9 MV
+/// shows whole inside the square cover slot (burned-in lyrics
+/// included), with a blurred, dimmed aspect-fill copy of the
+/// same picture filling the bands above and below it. The
+/// fullscreen hint and the page's "关闭 MV" badge sit in that
+/// lower band, clear of the picture's own subtitles.
+/// Fullscreen is aspect-fit too. No picture-in-picture, no AirPlay
 /// video, no background video: the lock screen keeps using the
 /// highlight loop's animated artwork. The audio session is left
 /// exactly as the app configured it.
@@ -43,7 +55,11 @@ struct FullMVPlayerView: View {
     let url: URL
     let isPlaying: Bool
     let position: () -> TimeInterval
-    var loops: Bool = true
+    /// Song length for MV alignment calibration; 0 = unknown.
+    var songDuration: () -> TimeInterval = { 0 }
+    /// First sung line in song time; nil until lyrics load.
+    var firstLyricTime: () -> TimeInterval? = { nil }
+    var loops: Bool = false
     var showsFullscreenHint: Bool = true
     var tapToFullscreen: Bool = true
     /// First frame can show; fired once per `url`.
@@ -55,8 +71,10 @@ struct FullMVPlayerView: View {
     /// False: sound off again (or fullscreen dismissed with sound
     /// on), the song may resume.
     var onFullscreenAudioChange: (Bool) -> Void = { _ in }
-    /// MV position in seconds when fullscreen was dismissed,
-    /// fired before `onFullscreenAudioChange(false)`.
+    /// Song position in seconds corresponding to where the MV
+    /// stopped when fullscreen was dismissed (alignment offset
+    /// already removed), fired before
+    /// `onFullscreenAudioChange(false)`.
     var onFullscreenDismiss: (TimeInterval) -> Void = { _ in }
 
     @StateObject private var model: FullMVPlayerModel
@@ -65,7 +83,9 @@ struct FullMVPlayerView: View {
 
     init(url: URL, isPlaying: Bool,
          position: @escaping () -> TimeInterval,
-         loops: Bool = true,
+         songDuration: @escaping () -> TimeInterval = { 0 },
+         firstLyricTime: @escaping () -> TimeInterval? = { nil },
+         loops: Bool = false,
          showsFullscreenHint: Bool = true,
         tapToFullscreen: Bool = true,
          onReady: @escaping () -> Void = {},
@@ -75,6 +95,8 @@ struct FullMVPlayerView: View {
         self.url = url
         self.isPlaying = isPlaying
         self.position = position
+        self.songDuration = songDuration
+        self.firstLyricTime = firstLyricTime
         self.loops = loops
         self.showsFullscreenHint = showsFullscreenHint
         self.tapToFullscreen = tapToFullscreen
@@ -86,19 +108,27 @@ struct FullMVPlayerView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: .bottomLeading) {
             FullMVInlineView(model: model, url: url, isPlaying: isPlaying,
-                             position: position, loops: loops,
+                             position: position, songDuration: songDuration,
+                             firstLyricTime: firstLyricTime, loops: loops,
                              syncEnabled: !isFullscreen,
                              onReady: onReady, onFailed: onFailed)
             if showsFullscreenHint {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(6)
-                    .background(.black.opacity(0.35), in: Circle())
-                    .padding(8)
-                    .allowsHitTesting(false)
+                // Real button, bottom-leading: the MV badge owns
+                // bottom-trailing on the player page, and a hint
+                // under it was neither visible nor tappable.
+                Button { isFullscreen = true } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .background(.black.opacity(0.45), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+                .accessibilityLabel("MV 全屏播放")
             }
         }
         .contentShape(Rectangle())
@@ -139,7 +169,7 @@ struct FullMVPlayerView: View {
     }
 
     private func handleFullscreenDismiss() {
-        onFullscreenDismiss(model.currentTime)
+        onFullscreenDismiss(model.songTime)
         if soundOn {
             soundOn = false
             model.setSoundOn(false)
@@ -169,7 +199,15 @@ private final class FullMVPlayerModel: ObservableObject {
     // Latest parameters from the view, refreshed on every update.
     private var isPlaying = false
     private var position: () -> TimeInterval = { 0 }
-    private var loops = true
+    private var songDuration: () -> TimeInterval = { 0 }
+    private var firstLyricTime: () -> TimeInterval? = { nil }
+    private var loops = false
+    /// Measured music onset/end inside this MV file; nil until
+    /// analysis lands (or from cache, immediately).
+    private var audioBounds: MVAlignmentAnalyzer.Bounds?
+    private var analysisTask: Task<Void, Never>?
+    /// Current calibration; mvPosition = songPosition + offset.
+    private(set) var alignmentOffset: TimeInterval = 0
     private var syncEnabled = true
     private var fullscreen = false
     private var onReady: () -> Void = {}
@@ -191,10 +229,17 @@ private final class FullMVPlayerModel: ObservableObject {
     }
 
     deinit {
+        analysisTask?.cancel()
         player.pause()
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
+    }
+
+    /// Where the MV stopped, expressed in song time.
+    var songTime: TimeInterval {
+        MVAlignment.songPosition(mvPosition: currentTime,
+                                 offset: alignmentOffset)
     }
 
     var currentTime: TimeInterval {
@@ -215,6 +260,20 @@ private final class FullMVPlayerModel: ObservableObject {
         isSeeking = false
         readyReported = false
         failedReported = false
+        // New song, new calibration: never carry the previous
+        // MV's offset (or its last frame) into this one.
+        alignmentOffset = 0
+        audioBounds = MVAlignmentAnalyzer.cachedBounds(for: url)
+        analysisTask?.cancel()
+        if audioBounds == nil {
+            analysisTask = Task { [weak self] in
+                let bounds = await MVAlignmentAnalyzer.bounds(for: url)
+                guard let self, self.currentURL == url, let bounds
+                else { return }
+                self.audioBounds = bounds
+                self.syncTick()
+            }
+        }
         let item = AVPlayerItem(url: url)
         itemStatus = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard let self else { return }
@@ -234,10 +293,14 @@ private final class FullMVPlayerModel: ObservableObject {
     }
 
     func apply(isPlaying: Bool, position: @escaping () -> TimeInterval,
+               songDuration: @escaping () -> TimeInterval,
+               firstLyricTime: @escaping () -> TimeInterval?,
                loops: Bool, syncEnabled: Bool,
                onReady: @escaping () -> Void, onFailed: @escaping () -> Void) {
         self.isPlaying = isPlaying
         self.position = position
+        self.songDuration = songDuration
+        self.firstLyricTime = firstLyricTime
         self.loops = loops
         self.syncEnabled = syncEnabled
         self.onReady = onReady
@@ -262,10 +325,32 @@ private final class FullMVPlayerModel: ObservableObject {
 
     /// One sync step: seek on drift, then match play/pause.
     /// No-op in fullscreen, where the user drives the player.
+    /// Recompute the calibration from the latest facts (MV
+    /// duration once known, song duration, first lyric, measured
+    /// audio bounds). Cheap; runs every tick so late lyrics or a
+    /// finished analysis refine the offset in place.
+    private func refreshAlignment(duration: TimeInterval) {
+        alignmentOffset = MVAlignment.offset(for: MVAlignmentInput(
+            mvDuration: duration,
+            songDuration: songDuration(),
+            firstLyricTime: firstLyricTime(),
+            audioOnset: audioBounds?.onset,
+            audioEnd: audioBounds?.end))
+    }
+
     func syncTick() {
         guard syncEnabled, !fullscreen, !isSeeking, let duration else { return }
-        let song = max(0, position())
-        if song >= duration, !loops {
+        refreshAlignment(duration: duration)
+        let mapped = MVAlignment.mvPosition(
+            songPosition: max(0, position()), offset: alignmentOffset)
+        if mapped < 0 {
+            // Trimmed intro: the song is still before the MV's
+            // first frame. Park there, paused, until it enters.
+            player.pause()
+            if currentTime > 0.5 { seek(to: 0) }
+            return
+        }
+        if mapped >= duration, !loops {
             // Past the MV's end: park on the last frame.
             player.pause()
             if currentTime < duration - 0.5 {
@@ -273,9 +358,9 @@ private final class FullMVPlayerModel: ObservableObject {
             }
             return
         }
-        let target = loops && song >= duration
-            ? song.truncatingRemainder(dividingBy: duration)
-            : song
+        let target = loops && mapped >= duration
+            ? mapped.truncatingRemainder(dividingBy: duration)
+            : mapped
         var drift = currentTime - target
         if loops {
             // Wrap-aware: 0.2s before the loop point vs 0.2s after
@@ -302,15 +387,20 @@ private final class FullMVPlayerModel: ObservableObject {
         self.loops = loops
         player.preventsDisplaySleepDuringVideoPlayback = active
         if active {
-            // Open at the song's position, muted, following the
-            // song's play state; the controls take over from here.
+            // Open at the song's mapped position, muted, following
+            // the song's play state; controls take over from here.
             player.isMuted = true
             if let duration {
-                let song = max(0, position())
-                let target = song >= duration
-                    ? (loops ? song.truncatingRemainder(dividingBy: duration)
-                             : duration - 0.05)
-                    : song
+                refreshAlignment(duration: duration)
+                let mapped = MVAlignment.mvPosition(
+                    songPosition: max(0, position()),
+                    offset: alignmentOffset)
+                let target = mapped < 0 ? 0
+                    : mapped >= duration
+                        ? (loops
+                            ? mapped.truncatingRemainder(dividingBy: duration)
+                            : duration - 0.05)
+                        : mapped
                 if abs(currentTime - target) > Self.driftThreshold {
                     ended = false
                     seek(to: target)
@@ -332,7 +422,7 @@ private final class FullMVPlayerModel: ObservableObject {
     func playFullscreen() {
         if ended || (duration.map { currentTime >= $0 - 0.1 } ?? false) {
             ended = false
-            seek(to: 0)
+            seek(to: max(0, alignmentOffset))
         }
         player.play()
     }
@@ -374,7 +464,7 @@ private final class FullMVPlayerModel: ObservableObject {
             // otherwise the last frame stays up with the controls.
             if loops {
                 ended = false
-                seek(to: 0)
+                seek(to: max(0, alignmentOffset))
                 player.play()
             }
         } else {
@@ -390,6 +480,8 @@ private struct FullMVInlineView: UIViewRepresentable {
     let url: URL
     let isPlaying: Bool
     let position: () -> TimeInterval
+    let songDuration: () -> TimeInterval
+    let firstLyricTime: () -> TimeInterval?
     let loops: Bool
     let syncEnabled: Bool
     let onReady: () -> Void
@@ -402,7 +494,9 @@ private struct FullMVInlineView: UIViewRepresentable {
     func updateUIView(_ view: FullMVInlineUIView, context: Context) {
         view.attach(model.player)
         model.loadIfNeeded(url)
-        model.apply(isPlaying: isPlaying, position: position, loops: loops,
+        model.apply(isPlaying: isPlaying, position: position,
+                    songDuration: songDuration,
+                    firstLyricTime: firstLyricTime, loops: loops,
                     syncEnabled: syncEnabled, onReady: onReady, onFailed: onFailed)
     }
 
@@ -411,27 +505,63 @@ private struct FullMVInlineView: UIViewRepresentable {
     }
 }
 
+/// Inline MV picture: aspect-fit so the whole frame (and its
+/// burned-in lyrics) is always visible in the square cover
+/// slot — aspect-fill used to crop a 16:9 MV's sides away. The
+/// bands the fit leaves above/below are filled by a second
+/// player layer showing the same picture aspect-fill under a
+/// blur + dim, so the slot still reads as one poster. Both
+/// layers share the model's one player (no second decode);
+/// fullscreen keeps using that player aspect-fit as before.
 private final class FullMVInlineUIView: UIView {
-    override static var layerClass: AnyClass { AVPlayerLayer.self }
+    private let backdropView = FullMVPlayerLayerView(gravity: .resizeAspectFill)
+    private let blurView = UIVisualEffectView(
+        effect: UIBlurEffect(style: .dark))
+    private let dimView = UIView()
+    private let pictureView = FullMVPlayerLayerView(gravity: .resizeAspect)
 
     init(player: AVPlayer) {
         super.init(frame: .zero)
         backgroundColor = .black
-        let layer = layer as! AVPlayerLayer
-        layer.videoGravity = .resizeAspectFill
-        layer.player = player
+        dimView.backgroundColor = UIColor.black.withAlphaComponent(0.22)
+        for subview in [backdropView, blurView, dimView, pictureView] {
+            subview.isUserInteractionEnabled = false
+            addSubview(subview)
+        }
+        attach(player)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for subview in subviews { subview.frame = bounds }
+    }
+
     func attach(_ player: AVPlayer) {
-        let layer = layer as! AVPlayerLayer
-        if layer.player !== player { layer.player = player }
+        for view in [backdropView, pictureView]
+        where view.playerLayer.player !== player {
+            view.playerLayer.player = player
+        }
     }
 
     func detach() {
-        (layer as? AVPlayerLayer)?.player = nil
+        backdropView.playerLayer.player = nil
+        pictureView.playerLayer.player = nil
     }
+}
+
+private final class FullMVPlayerLayerView: UIView {
+    override static var layerClass: AnyClass { AVPlayerLayer.self }
+
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    init(gravity: AVLayerVideoGravity) {
+        super.init(frame: .zero)
+        playerLayer.videoGravity = gravity
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
 // MARK: - Fullscreen
