@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/meowlody.png" width="360" alt="Meowlody">
+  <img src="docs/assets/meowlody-full-1024.png" width="360" alt="Meowlody">
 </p>
 
 <h1 align="center">Meowlody</h1>
