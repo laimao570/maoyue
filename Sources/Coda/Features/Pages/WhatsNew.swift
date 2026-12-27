@@ -51,6 +51,14 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.3.6", date: "2026-12-27", sections: [
+            Section(kind: .fixed, items: [
+                "进度条跟手拖动：手指拖到哪进度到哪，手指上方显示时间，松手才跳转。",
+            ]),
+            Section(kind: .improved, items: [
+                "我的歌单收进二级菜单：按账号分类好，总和在最前，和收藏的歌单样式一致。",
+            ]),
+        ]),
         Entry(version: "1.3.5", date: "2026-12-27", sections: [
             Section(kind: .fixed, items: [
                 "灵动岛状态对不上修复：播放页正在播，岛上却显示灰色暂停。根因是拖进度、缓冲时临时速度为零被写给系统，岛以为暂停了。现在只认正在播放这个状态，暂停、恢复、切歌马上同步岛上，按钮保持可点。",

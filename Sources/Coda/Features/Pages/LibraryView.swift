@@ -226,22 +226,29 @@ struct LibraryView: View {
                 }
             }
             if account.hasAuthCookie || !accountManager.accounts.isEmpty {
-                // 全部歌单: every platform's playlists collected into one
-                // shelf on top (same cards as below), first card opens the
-                // merged de-duplicated total. Browsing never stops playback.
-                if allPlaylistEntries.count > 1 {
-                    HStack(spacing: 8) {
-                        Text("全")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(Color(red: 0.10, green: 0.43, blue: 0.88), in: Circle())
-                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                        Text("全部歌单 · \(allPlaylistEntries.count)")
-                            .font(.headline)
-                        Spacer()
+                // 我的歌单: level-1 entry styled exactly like 收藏的歌单
+                // below; tapping the header opens the secondary page with
+                // every account's playlists grouped by account. The shelf
+                // previews the total card + first playlists. Browsing
+                // never switches accounts or stops playback.
+                HStack(spacing: 8) {
+                    SectionHeader(title: "我的歌单", action: {
+                        openDestination(.librarySection(.myPlaylists))
+                    })
+                    Spacer()
+                    Button { showNewPlaylist = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 44, height: 44)
                     }
-                    .padding(.horizontal, 16)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建歌单")
+                    .disabled(!account.provider.supports(.playlistCreation))
+                }
+                .padding(.horizontal, 16)
+                if allPlaylistEntries.isEmpty {
+                    emptyNote("暂无歌单，切换到该账号后自动同步").padding(.horizontal, 16)
+                } else {
                     ProfileDetailCoverShelf(itemCount: allPlaylistEntries.count + 1,
                                             resetKey: allPlaylistEntries.first?.playlist.id) { visibleCount in
                         Button {
@@ -269,32 +276,6 @@ struct LibraryView: View {
                         }
                     }
                     .padding(.vertical, 8)
-                }
-                // Every logged-in platform's playlists, selected first.
-                ForEach(orderedHomeAccounts) { item in
-                    let playlists = homePlaylists(for: item)
-                    HStack(spacing: 8) {
-                        platformBadge(item.provider, size: 22)
-                        Text("\(item.provider.name) · \(playlists.count)")
-                            .font(.headline)
-                        Spacer()
-                        if item.id == accountManager.currentID {
-                            Button { showNewPlaylist = true } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .frame(width: 44, height: 44)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("新建歌单")
-                            .disabled(!account.provider.supports(.playlistCreation))
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    if playlists.isEmpty {
-                        emptyNote("暂无歌单，切换到该账号后自动同步").padding(.horizontal, 16)
-                    } else {
-                        homePlaylistShelf(playlists, owner: item)
-                    }
                 }
                 if account.provider.supports(.playlistSubscriptions) || !account.subscribedPlaylists.isEmpty {
                     SectionHeader(title: "收藏的歌单", action: {

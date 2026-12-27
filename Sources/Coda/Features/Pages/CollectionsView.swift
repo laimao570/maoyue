@@ -127,10 +127,11 @@ struct CollectionsView: View {
 
 
 enum LibrarySection: Hashable {
-    case createdPlaylists, subscribedPlaylists, albums, artists
+    case myPlaylists, createdPlaylists, subscribedPlaylists, albums, artists
 
     var title: String {
         switch self {
+        case .myPlaylists: return String(localized: "我的歌单")
         case .createdPlaylists: return String(localized: "创建的歌单")
         case .subscribedPlaylists: return String(localized: "收藏的歌单")
         case .albums: return String(localized: "收藏的专辑")
@@ -160,6 +161,14 @@ struct LibrarySectionView: View {
     }()
 
     private var playlists: [PlaylistSummary] {
+        if section == .myPlaylists {
+            var seen = Set<Int>()
+            let created: [PlaylistSummary]
+            if let liked = account.likedSongsPlaylist {
+                created = [liked] + account.createdPlaylists.filter { $0.id != liked.id }
+            } else { created = account.createdPlaylists }
+            return (created + account.subscribedPlaylists).filter { seen.insert($0.id).inserted }
+        }
         if section == .subscribedPlaylists { return account.subscribedPlaylists }
         guard let liked = account.likedSongsPlaylist else { return account.createdPlaylists }
         return [liked] + account.createdPlaylists.filter { $0.id != liked.id }
@@ -170,7 +179,7 @@ struct LibrarySectionView: View {
         // accounts used to make this page render a blank grouped list
         // instead of the empty state.
         switch section {
-        case .createdPlaylists, .subscribedPlaylists:
+        case .myPlaylists, .createdPlaylists, .subscribedPlaylists:
             return playlists.isEmpty && orderedAccounts.allSatisfy { groupedPlaylists(for: $0).isEmpty }
         case .albums:
             return account.likedAlbums.isEmpty && orderedAccounts.allSatisfy { groupedAlbums(for: $0).isEmpty }
@@ -190,9 +199,20 @@ struct LibrarySectionView: View {
                 } else if isEmpty {
                     EmptyStateView(icon: "square.stack", title: "暂无内容")
                         .frame(maxWidth: .infinity, minHeight: 300)
-                } else if section == .createdPlaylists || section == .subscribedPlaylists {
+                } else if section == .myPlaylists || section == .createdPlaylists || section == .subscribedPlaylists {
                     // All accounts' playlists, grouped by account; the
                     // two-column large-card layout itself is unchanged.
+                    if section == .myPlaylists, !allEntries.isEmpty {
+                        CardGrid {
+                            Button { openDestination(.allPlaylistsTotal(allEntries)) } label: {
+                                CoverCardBody(coverURL: allEntries.first?.playlist.coverURL?.resizedImageURL(1024),
+                                              title: "全部歌单总和",
+                                              subtitle: "\(allEntries.count) 个歌单合并去重",
+                                              reservesTitleSpace: true)
+                            }.buttonStyle(.interactiveCard)
+                        }
+                        .padding(.horizontal, Theme.Layout.contentInset)
+                    }
                     ForEach(orderedAccounts) { item in
                         let items = groupedPlaylists(for: item)
                         if !items.isEmpty {
@@ -275,9 +295,18 @@ struct LibrarySectionView: View {
     private func groupedPlaylists(for item: MusicAccount) -> [PlaylistSummary] {
         if item.id == accountManager.currentID { return playlists }
         let cached = cachedPlaylists[item.id] ?? []
+        if section == .myPlaylists { return cached }
         return section == .subscribedPlaylists
             ? cached.filter(\.subscribed)
             : cached.filter { !$0.subscribed }
+    }
+
+    private var allEntries: [AllPlaylistEntry] {
+        orderedAccounts.flatMap { item in
+            groupedPlaylists(for: item).map {
+                AllPlaylistEntry(playlist: $0, ownerID: item.id, provider: item.provider)
+            }
+        }
     }
 
     private func openPlaylist(_ playlist: PlaylistSummary, owner: MusicAccount) {
@@ -364,7 +393,7 @@ struct LibrarySectionView: View {
         isLoading = true
         defer { isLoading = false }
         switch section {
-        case .createdPlaylists, .subscribedPlaylists: await account.refreshLibrary(force: force)
+        case .myPlaylists, .createdPlaylists, .subscribedPlaylists: await account.refreshLibrary(force: force)
         case .albums, .artists: await account.refreshSublists(force: force)
         }
         cacheCurrentCollections()

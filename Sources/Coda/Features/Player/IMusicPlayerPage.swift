@@ -789,7 +789,7 @@ struct IMusicPlayerPage: View {
                             resumeTask = nil
                         }
                     )
-                    .frame(height: 64)
+                    .frame(height: 76)
 
                     Spacer(minLength: spacious ? 10 : 0)
 
@@ -3250,11 +3250,21 @@ struct IMusicScrubber: View {
                             })
                             .accessibilityLabel("跳到副歌")
                     }
+                    if isDragging {
+                        Text(Formatters.duration(dragProgress))
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Capsule().fill(.black.opacity(0.85)))
+                            .position(x: min(max(width * progress, 36), max(width - 36, 36)), y: -14)
+                            .allowsHitTesting(false)
+                    }
                 }
-                .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isDragging)
+                .animation(isDragging ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: isDragging)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .gesture(
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             guard player.duration > 0, width > 0 else { return }
@@ -3267,7 +3277,7 @@ struct IMusicScrubber: View {
                                 cancelScrubbing()
                                 return
                             }
-                            dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
+                            withTransaction(Transaction(animation: nil)) { dragProgress = min(max(value.location.x / width, 0), 1) * player.duration }
                         }
                         .onEnded { _ in
                             if isDragging, dragTrackID == player.currentTrack?.id {
@@ -3280,7 +3290,7 @@ struct IMusicScrubber: View {
                         }
                 )
             }
-            .frame(height: 24)
+            .frame(height: 44)
             .onHover { hovering in
                 withAnimation(AppAnimation.quick) { isHovering = hovering }
             }
