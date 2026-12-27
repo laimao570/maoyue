@@ -1018,6 +1018,9 @@ struct SettingsQuickPanelView: View {
                 }
 
                 SettingsCollapsibleSection("维护与诊断") {
+                    NavigationLink { DataBackupView() } label: {
+                        SettingsRowLabel(icon: "externaldrive.badge.timemachine", title: "数据导出与导入", subtitle: nil)
+                    }
                     Button {
                         IOSUpdater.shared.check(interactive: true)
                     } label: {

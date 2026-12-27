@@ -23,6 +23,14 @@ enum CoverFallbackResolver {
         return nil
     }
 
+    /// Own cover, else strict cross-platform completion, cached per song
+    /// (in-flight coalesced) so list rows can complete missing covers
+    /// without a search storm while scrolling.
+    static func resolvedCoverURLString(for track: Track) async -> String? {
+        if let own = ownCoverURLString(track) { return own }
+        return await CoverCompletionCache.shared.cover(for: track)
+    }
+
     /// Strict same-song cover from another platform, or nil.
     static func crossPlatformCoverURLString(for track: Track) async -> String? {
         let artist = track.artists.first?.name ?? ""
@@ -88,5 +96,39 @@ enum CoverFallbackResolver {
             return abs(duration - track.duration) <= 5
         }
         return true
+    }
+}
+
+
+/// Session cache for completed covers: one search per missing-cover song,
+/// shared by every row showing it; misses are remembered for the session
+/// so scrolling back does not re-search the same song.
+actor CoverCompletionCache {
+    static let shared = CoverCompletionCache()
+    private var results: [String: String?] = [:]
+    private var inflight: [String: Task<String?, Never>] = [:]
+
+    func cover(for track: Track) async -> String? {
+        let key = track.playbackIdentityKey
+        if let hit = results[key] { return hit }
+        if let task = inflight[key] { return await task.value }
+        let task = Task { await CoverFallbackResolver.crossPlatformCoverURLString(for: track) }
+        inflight[key] = task
+        let value = await task.value
+        inflight[key] = nil
+        results[key] = value
+        return value
+    }
+}
+
+extension Track {
+    /// Same track with a completed cover (identity/platform untouched).
+    func withCoverURLString(_ cover: String) -> Track {
+        Track(id: id, name: name, platformSong: platformSong, artists: artists,
+              album: AlbumRef(id: album.id, name: album.name, picUrl: cover),
+              durationMS: durationMS, alias: alias, transNames: transNames,
+              fee: fee, mvID: mvID, trackNo: trackNo, disc: disc,
+              noCopyright: noCopyright, isCloud: isCloud,
+              embeddedPrivilege: embeddedPrivilege)
     }
 }

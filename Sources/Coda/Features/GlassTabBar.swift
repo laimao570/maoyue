@@ -436,7 +436,7 @@ struct IOSMiniPlayerBar: View {
 
     private var trackSummary: some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
-            CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
+            CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
                 .frame(
                     width: artworkSize,
                     height: artworkSize
