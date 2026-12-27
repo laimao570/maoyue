@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/meowlody-full-1024.png" width="360" alt="Meowlody">
+  <img src="docs/assets/meowlody.png" width="360" alt="Meowlody">
 </p>
 
 <h1 align="center">Meowlody</h1>
@@ -105,48 +105,15 @@ Meowlody 在静态封面之上加了真动态封面：按歌曲、歌手与专�
 
 Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开发，保留其全部功能，并新增官方动态封面（Apple Music / 网易云 / QQ音乐）、锁屏动态封面、官方 MV 完整播放与动态歌词封面；图标改为蓝色（#1A6EE0 底、白音符），图案不变。
 
-以下开源仓库让 Heartbeat 与 Meowlody 成为可能；方式为「借鉴」的仓库仅作为接口协议或视觉借鉴，未复制源码：
+以下开源项目为借鉴对象，仅作为接口协议或视觉借鉴，未复制源码：
 
 
 | 仓库                                                                                                                                                                                                                                                        | 在 Meowlody 中的作用                        | 方式 |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------ |
 | [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) | Heartbeat 的上游基底；动态封面按歌曲/歌手/专辑匹配的思路 | 借鉴 |
-| [missuo/kumone](https://github.com/missuo/kumone)                                                                                                                                                                                                           | 上游项目                                | 二次开发 |
-| [youshen2/MeloX](https://github.com/youshen2/MeloX)                                                                                                                                                                                                         | 逐字歌词解析、同步与滚动动效；罗马音/假名歌词副行的思路（借鉴，未复制该部分源码） | 二次开发 |
-| [dimitris-c/AudioStreaming](https://github.com/dimitris-c/AudioStreaming)                                                                                                                                                                                   | iOS 流式播放                            | 二次开发 |
-| [XIaodou0416/Beans-Music](https://github.com/XIaodou0416/Beans-Music)                                                                                                                                                                                       | QQ 音乐、酷狗音乐接口与登录             | 二次开发 |
-| [WXRIW/Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper)                                                                                                                                                                             | 多平台歌词获取与 KRC 解码               | 二次开发 |
-| [guowenye/qishui-api](https://github.com/guowenye/qishui-api) · [sodahub-org/libresoda](https://github.com/sodahub-org/libresoda) · [sodahub-org/sodam](https://github.com/sodahub-org/sodam)                                                             | 汽水音乐接口、播放与音频解密            | 二次开发 |
-| [Mintcolour/bodian-music-api](https://github.com/Mintcolour/bodian-music-api) · [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) · [ldm0715/bowen_music](https://github.com/ldm0715/bowen_music) | 波点音乐接口、扫码登录、首页模块与逐字歌词解码 | 二次开发 |
-| [yakult-green-tea/qq-music-api](https://github.com/yakult-green-tea/qq-music-api) · [jixunmoe/qmweb-sign](https://github.com/jixunmoe/qmweb-sign)                                                                                                          | QQ 音乐收藏操作与请求签名               | 二次开发 |
-| [NeteaseCloudMusicApiEnhanced/api-enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)                                                                                                                                                   | 网易云音乐听歌记录上报                  | 二次开发 |
-| [lucide-icons/lucide](https://github.com/lucide-icons/lucide)                                                                                                                                                                                               | 一些界面图标                            | 二次开发 |
-| [sparkle-project/Sparkle](https://github.com/sparkle-project/Sparkle)                                                                                                                                                                                       | macOS 自动更新                          | 二次开发 |
-| [MakcRe/KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi) · [moli-lihuashi/Mineradio-Vision](https://github.com/moli-lihuashi/Mineradio-Vision) · [1970905901/kgka_Music_hl](https://github.com/1970905901/kgka_Music_hl)                           | 酷狗歌单、云盘、听歌历史与会员接口      | 借鉴 |
-| [jsososo/QQMusicApi](https://github.com/jsososo/QQMusicApi) · [Yyyangshenghao/simple-music](https://github.com/Yyyangshenghao/simple-music) · [GitHub-ZC/wp_MusicApi](https://github.com/GitHub-ZC/wp_MusicApi)                                           | QQ 音乐歌单、歌手、专辑、搜索与播放接口 | 借鉴 |
-| [MeoProject/lx-music-api-server](https://github.com/MeoProject/lx-music-api-server) · [chongya369/qqmusic-api-py](https://github.com/chongya369/qqmusic-api-py)                                                                                            | QQ 音乐会员身份                         | 借鉴 |
-| [XxHuberrr/Mineradio-paused](https://github.com/XxHuberrr/Mineradio-paused) · [zihe114514/qishui-reverse-report](https://github.com/zihe114514/qishui-reverse-report) · [Px-asen/Twilight-Echo-plugins](https://github.com/Px-asen/Twilight-Echo-plugins) | 汽水音乐登录与二次验证流程              | 借鉴 |
-| [guohuiyuan/music-lib](https://github.com/guohuiyuan/music-lib)                                                                                                                                                                                             | libresoda 的原始实现                    | 借鉴 |
-| [jayfunc/BetterLyrics](https://github.com/jayfunc/BetterLyrics)                                                                                                                                                                                             | 流光背景与歌词高亮的视觉参考            | 借鉴 |
-| [FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg)                                                                                                                                                                                                           | MP4 重排思路                            | 借鉴 |
-| [pdone/lx-music-source](https://github.com/pdone/lx-music-source)                                                                                                                                                                                           | 洛雪音源解析接口                        | 借鉴 |
-| [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile)                                                                                                                                                                                       | 自定义音源脚本协议                       | 借鉴 |
-| [lyswhut/lx-music-desktop](https://github.com/lyswhut/lx-music-desktop) | 自定义音源桌面协议（utils.zlib、浏览器式全局对象兼容） | 借鉴 |
-| [maotoumao/MusicFree](https://github.com/maotoumao/MusicFree) | 插件导入与运行环境差异处理（URL 等全局对象兼容，未复制源码） | 借鉴 |
-| [Yudaotor/lyrimuse](https://github.com/Yudaotor/lyrimuse) | 网易云 Live Cover 与 QQ 音乐动态封面的接口思路（Swift 重写，未复制源码） | 借鉴 |
-| [jiajia2222/Moumusic](https://github.com/jiajia2222/Moumusic) | 自定义音源导入与 JavaScriptCore 承载 | 借鉴 |
-| Heartbeat | Meowlody的基底，保留其全部功能 | 二次开发 |
-| Neiro | 听歌报告与小组件的思路 | 借鉴 |
-| Aloha | 皮肤主题与 Cover Flow 的思路 | 借鉴 |
-| [mihua17/Coda](https://github.com/mihua17/Coda) | 锁屏系统卡歌手行显示当前歌词句的思路（未复制源码） | 借鉴 |
-| [zhay1/Coda-Public](https://github.com/zhay1/Coda-Public) | 切换音质用快捷浮层的操作体验（未复制源码） | 借鉴 |
-| Musify | 睡眠定时渐弱停播的思路（未复制源码） | 借鉴 |
-| [amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) | AMLL 社区逐词歌词数据（CC0，只取 TTML，按歌曲 ID 匹配，AMLL Hub 搜索兜底） | 借鉴 |
-| [6xingyv/accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) | 歌词扫光渐变、伴唱显形、间奏呼吸点等视觉行为（Apache-2.0，未复制源码） | 借鉴 |
-| [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) | 歌词来源默认偏移与按平台缓存偏移的行为（GPL，只学行为、独立实现，未复制源码） | 借鉴 |
-| Spotube | 交叉淡化与响度均衡的思路（未复制源码） | 借鉴 |
-| MeiloX | 底栏滚动收缩的阈值参数（可滚动范围、累计位移、预收缩提示；GPL，只学参数，未复制源码） | 借鉴 |
-| Zoomable | 封面捏合偷看松手弹回、双击缩放的交互（Apache-2.0，独立实现，未复制源码） | 借鉴 |
-| Reorderable | 队列长按拖动排序、过中心线换位与边缘自动滚动的交互（Apache-2.0，独立实现，未复制源码） | 借鉴 |
+| [missuo/kumone](https://github.com/missuo/kumone)                                                                                                                                                                                                           | 上游项目                                | 借鉴 |
+| [youshen2/MeloX](https://github.com/youshen2/MeloX)                                                                                                                                                                                                         | 逐字歌词解析、同步与滚动动效；罗马音/假名歌词副行的思路（借鉴，未复制该部分源码） | 借鉴 |
+| [dimitris-c/AudioStreaming](https://github.com/dimitris-c/AudioStreaming)                                                                                                                                                                                   | iOS 流式播放                            | 借鉴 |
+| [XIaodou0416/Beans-Music](https://github.com/XIaodou0416/Beans-Music)                                                                                                                                                                                       | QQ 音乐、酷狗音乐接口与登录             | 借鉴 |
 
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
