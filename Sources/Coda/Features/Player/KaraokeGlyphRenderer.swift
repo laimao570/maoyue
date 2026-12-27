@@ -290,8 +290,16 @@ struct KaraokeGlyphRenderer {
                       !(string.string as NSString).substring(with: intersection).allSatisfy(\.isWhitespace) else { continue }
                 let first = CTLineGetOffsetForStringIndex(line, intersection.location, nil) + origin.x
                 let last = CTLineGetOffsetForStringIndex(line, NSMaxRange(intersection), nil) + origin.x
-                let left = max(0, floor(min(first, last) * scale))
-                let right = min(CGFloat(image.width), ceil(max(first, last) * scale))
+                // Pad the crop past the advance box: bold glyph
+                // ink overhangs its advance (first character
+                // especially), and cropping exactly to the
+                // advance sliced the left stroke off on device
+                // （「和光也同尘」和字被切）. Neighbouring tiles
+                // overlap in transparent margins only.
+                let pad = size * 0.10 * scale
+                let left = max(0, floor(min(first, last) * scale - pad))
+                let right = min(CGFloat(image.width),
+                                ceil(max(first, last) * scale + pad))
                 let crop = CGRect(x: left, y: floor((height - top) * scale),
                                   width: right - left, height: ceil((top - bottom) * scale))
                 guard crop.width > 0, crop.height > 0, let piece = image.cropping(to: crop) else { continue }

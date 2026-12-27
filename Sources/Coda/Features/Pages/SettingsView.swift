@@ -183,6 +183,9 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
                                       subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。",
                                       isOn: $settings.allowMixWithOtherApps)
+                    SettingsToggleRow(icon: "photo.on.rectangle.angled", title: "锁屏大海报",
+                                      subtitle: "默认关闭：没有官方动态封面的歌，锁屏只显示小封面，点封面才展开大图。开启后这类歌锁屏自动变成全屏大海报。官方动态封面不受此开关影响。",
+                                      isOn: $settings.lockPosterEnabled)
                     LabeledContent {
                         Text(WidgetPublisher.isAvailable ? "可用 · 今日刷新 \(WidgetPublisher.reloadCountToday) 次" : "当前签名下不可用")
                             .foregroundStyle(.secondary)

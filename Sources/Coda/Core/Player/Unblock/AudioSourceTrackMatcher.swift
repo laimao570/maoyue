@@ -52,7 +52,12 @@ enum AudioSourceTrackMatcher {
         guard exactTitle || (!normalized(stripped(query.title)).isEmpty
             && normalized(stripped(candidate.title)) == normalized(stripped(query.title)))
         else { return nil }
-        guard !hasVersionConflict(original: query.title, candidate: candidate.title) else { return nil }
+        // 版本标记查标题+专辑：伴奏版常同名同歌手同长，
+        // 只在专辑名里写「伴奏版」，只查标题就会把伴奏
+        // 当原唱选中（真机《伯虎说》变伴奏）。
+        guard !hasVersionConflict(original: query.title + query.album,
+                                  candidate: candidate.title + candidate.album)
+        else { return nil }
 
         let expected = query.artists.map(normalized).filter { !$0.isEmpty }
         guard let primary = expected.first else { return nil }
@@ -69,8 +74,11 @@ enum AudioSourceTrackMatcher {
         return score
     }
 
+    // normalized() 去掉空格标点，英文标记写连写形（off vocal→offvocal）。
     private static let versionMarkers = [
-        "live", "remix", "伴奏", "dj", "cover", "翻唱", "instrumental", "karaoke", "现场", "纯音乐"
+        "live", "remix", "伴奏", "dj", "cover", "翻唱", "instrumental",
+        "karaoke", "现场", "纯音乐", "消音", "无人声", "去人声",
+        "offvocal", "背景音乐", "bgm", "minusone", "纯享伴奏"
     ]
 
     private static func hasVersionConflict(original: String, candidate: String) -> Bool {

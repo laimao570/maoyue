@@ -265,6 +265,8 @@ final class SettingsManager: ObservableObject {
         static let mvCover = "settings.mvCoverEnabled"
         static let lyricCover = "settings.lyricCoverEnabled"
         static let lockScreenLyricArtist = "settings.lockScreenLyricArtistEnabled"
+        /// Lock-screen fullscreen poster for songs without official motion.
+        static let lockPoster = "settings.lockPosterEnabled"
         static let lyricAmbience = "settings.lyricAmbienceEnabled"
         static let duetLyrics = "settings.duetLyricsEnabled"
         static let loudnessNormalization = "settings.loudnessNormalizationEnabled"
@@ -336,6 +338,15 @@ final class SettingsManager: ObservableObject {
     /// paused restores the artist name. On by default.
     @Published var lockScreenLyricArtistEnabled: Bool {
         didSet { UserDefaults.standard.set(lockScreenLyricArtistEnabled, forKey: Keys.lockScreenLyricArtist) }
+    }
+
+    /// 锁屏大海报 (洋洋 2026-12-27): songs without official
+    /// motion mount the framed tall still loop so iOS presents
+    /// the lock screen as a fullscreen poster. Off by default:
+    /// small 512px static cover, tap to expand. Official motion
+    /// artwork is unaffected either way.
+    @Published var lockPosterEnabled: Bool {
+        didSet { UserDefaults.standard.set(lockPosterEnabled, forKey: Keys.lockPoster) }
     }
 
     /// Ambient glow behind the lock-screen lyric column, coloured
@@ -651,6 +662,7 @@ final class SettingsManager: ObservableObject {
         mvCoverEnabled = defaults.object(forKey: Keys.mvCover) as? Bool ?? true
         lyricCoverEnabled = defaults.object(forKey: Keys.lyricCover) as? Bool ?? true
         lockScreenLyricArtistEnabled = defaults.object(forKey: Keys.lockScreenLyricArtist) as? Bool ?? true
+        lockPosterEnabled = defaults.object(forKey: Keys.lockPoster) as? Bool ?? false
         lyricAmbienceEnabled = defaults.object(forKey: Keys.lyricAmbience) as? Bool ?? true
         duetLyricsEnabled = defaults.object(forKey: Keys.duetLyrics) as? Bool ?? true
         loudnessNormalizationEnabled = defaults.object(forKey: Keys.loudnessNormalization) as? Bool ?? false

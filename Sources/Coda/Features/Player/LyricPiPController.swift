@@ -22,8 +22,9 @@ import UIKit
 /// 后台：Info.plist 的 UIBackgroundModes 已有 audio（另有
 /// screen-capture），PiP 悬浮歌词不需要新增后台模式，故不改 plist。
 ///
-/// 失败一律静默：入队失败、PiP 启动失败都不影响现有播放，只是小窗
-/// 不出现/消失。所有方法只在主线程调用（按钮、Timer、AVKit 委托
+/// 失败不装死：启动失败自动用可见宿主重试一次，再失败把原因
+/// 写进 lastErrorMessage 由页面弹窗告知（旧版静默放弃，用户只
+/// 看到按钮没用）。播放本身不受影响。所有方法只在主线程调用（按钮、Timer、AVKit 委托
 /// 回调都在主线程），与 PlayerService 的用法一致。
 @MainActor
 final class LyricPiPController: NSObject, ObservableObject {
@@ -38,6 +39,10 @@ final class LyricPiPController: NSObject, ObservableObject {
     @Published private(set) var isActive = false
     /// 已点启动、正在等系统把小窗开出来（按钮先亮起来给反馈）。
     @Published private(set) var isStarting = false
+    /// 启动失败原因（页面弹窗显示），nil 表示无错误。
+    @Published private(set) var lastErrorMessage: String?
+    func clearError() { lastErrorMessage = nil }
+    private var startAttempt = 0
 
     private var player: PlayerService { .shared }
 
@@ -71,12 +76,35 @@ final class LyricPiPController: NSObject, ObservableObject {
     }
 
     func start() {
-        guard Self.isSupported, !isActive, !isStarting else { return }
-        guard let window = Self.keyWindow else { return }
+        guard !isActive, !isStarting else { return }
+        lastErrorMessage = nil
+        startAttempt = 0
+        beginStart()
+    }
 
-        // 宿主视图：近透明、不挡触摸，挂 keyWindow（理由见文件头）。
-        let host = UIView(frame: CGRect(origin: .zero, size: Self.hostSize))
-        host.alpha = 0.01
+    private func beginStart() {
+        guard Self.isSupported else {
+            lastErrorMessage = "这台设备不支持画中画，小窗歌词开不了。"
+            return
+        }
+        guard let window = Self.keyWindow else {
+            lastErrorMessage = "没找到可挂小窗的窗口，请回播放页再点一次。"
+            return
+        }
+        startAttempt += 1
+        // 宿主必须真可见：旧版 alpha 0.01 近透明，系统判定源层
+        // 不可见，isPictureInPicturePossible 一直 false，3 秒后
+        // 静默放弃——按钮点了没反应就是这个。改成右下角可见的
+        // 小预览（不挡触摸），小窗启动后系统接管源层；启动
+        // 失败重试时同样可见，不再用透明宿主。
+        let hostSize = CGSize(width: 180, height: 101)
+        let host = UIView(frame: CGRect(
+            x: window.bounds.width - hostSize.width - 16,
+            y: window.bounds.height - hostSize.height - 120,
+            width: hostSize.width, height: hostSize.height))
+        host.alpha = 1
+        host.layer.cornerRadius = 12
+        host.layer.masksToBounds = true
         host.isUserInteractionEnabled = false
         host.backgroundColor = .black
         window.addSubview(host)
@@ -97,7 +125,7 @@ final class LyricPiPController: NSObject, ObservableObject {
             sourceClock: CMClockGetHostTimeClock(),
             timebaseOut: &createdTimebase)
         guard status == noErr, let createdTimebase else {
-            cleanup()
+            failStart(reason: "小窗时钟创建失败")
             return
         }
         timebase = createdTimebase
@@ -142,11 +170,11 @@ final class LyricPiPController: NSObject, ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, self.isStarting, !self.isActive,
                           !self.didRequestStart else { return }
-                    self.cleanup()
+                    self.failStart(reason: "系统一直没让小窗启动")
                 }
             }
             possibleTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: timeout)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
         }
     }
 
@@ -166,6 +194,19 @@ final class LyricPiPController: NSObject, ObservableObject {
         possibleTimeout = nil
         enqueueCurrentFrame(displayImmediately: true)
         controller.startPictureInPicture()
+    }
+
+    /// 启动失败：先自动重试一次（重挂可见宿主+重入帧），
+    /// 再失败把原因告诉用户，不静默装死。
+    private func failStart(reason: String) {
+        let attempt = startAttempt
+        cleanup()
+        if attempt < 2 {
+            startAttempt = attempt
+            beginStart()
+        } else {
+            lastErrorMessage = "画中画小窗没开起来（\(reason)）。可到系统设置里确认画中画已开启，再点一次。"
+        }
     }
 
     private func cleanup() {
@@ -534,8 +575,7 @@ extension LyricPiPController: @preconcurrency AVPictureInPictureControllerDelega
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: Error) {
-        // 静默失败：摘掉宿主与定时器，播放不受影响，用户可再点一次。
-        cleanup()
+        failStart(reason: error.localizedDescription)
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(

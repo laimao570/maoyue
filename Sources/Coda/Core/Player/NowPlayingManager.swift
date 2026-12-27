@@ -406,11 +406,12 @@ final class NowPlayingManager {
         // Toggling a dynamic-cover switch re-applies to the current song
         // immediately instead of waiting for the next track.
         let settings = SettingsManager.shared
-        Publishers.Merge5(settings.$motionCoverEnabled.dropFirst(),
-                          settings.$lyricCoverEnabled.dropFirst(),
-                          settings.$showLyricsTranslation.dropFirst(),
-                          settings.$lyricAmbienceEnabled.dropFirst(),
-                          settings.$duetLyricsEnabled.dropFirst())
+        Publishers.MergeMany([settings.$motionCoverEnabled.dropFirst(),
+                              settings.$lyricCoverEnabled.dropFirst(),
+                              settings.$showLyricsTranslation.dropFirst(),
+                              settings.$lyricAmbienceEnabled.dropFirst(),
+                              settings.$duetLyricsEnabled.dropFirst(),
+                              settings.$lockPosterEnabled.dropFirst()])
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.reapplyDynamicArtwork() }
             .store(in: &playbackStateCancellables)
@@ -724,7 +725,8 @@ final class NowPlayingManager {
 
         // Both layers off: drop any animated artwork a previous
         // setting mounted, or its segment keeps looping forever.
-        if !settings.motionCoverEnabled, !lockLyricCoverEnabled {
+        if !settings.motionCoverEnabled, !lockLyricCoverEnabled,
+           !settings.lockPosterEnabled {
             Self.recordLockDiagnostic("官方动态与封面歌词开关均关闭，不挂锁屏层")
             clearAnimatedArtwork()
             return
@@ -739,23 +741,26 @@ final class NowPlayingManager {
                await mount(url, "official") { return }
             guard current() else { return }
         }
-        // Framed static cover, mounted at once on an official
-        // cache miss: the complete cover centred over a blurred,
-        // darkened fill of itself on the tall 3:4 key. Without
-        // it the lock screen shows the 512px static artwork
-        // upscaled to full width and cropped by the system
-        // (the blurry, cut-off cover), for the whole official
-        // lookup and for the whole song when no official motion
-        // exists. The official lookup below still runs and
-        // upgrades in place when it lands; when it finds
-        // nothing, this framed cover simply stays.
-        var framedMounted = false
-        if settings.motionCoverEnabled,
-           let framed = await Self.framedCoverVideo(cover: cover) {
-            guard current() else { return }
-            framedMounted = await mount(framed, "framed")
-            guard current() else { return }
+        // 锁屏大海报开关开：先挂装裱竖版循环，官方动态查到
+        // 后照常升级替换；开关关则不挂（见下）。
+        var mountedPoster = false
+        if settings.lockPosterEnabled,
+           let url = await Self.framedCoverVideo(cover: cover),
+           current() {
+            mountedPoster = await mount(url, "framed")
+            if mountedPoster {
+                Self.recordLockDiagnostic("锁屏大海报已挂载（开关开启）")
+            }
         }
+        // 开关关时不挂 framed-cover animated layer: mounting a still
+        // 1080x1440 loop on the tall animated key made iOS
+        // present the lock screen as an automatic fullscreen
+        // poster (device: 《遐想》auto-fullscreen). Policy is
+        // tap-to-expand with a small static cover, so songs
+        // without official motion keep the 512px static
+        // artwork only; official motion below still mounts.
+        // Whether the system auto-expands official animated
+        // artwork is iOS's decision and cannot be opted out.
         // Lyric layer first (1.1.7): with no cached official motion,
         // start the lyric cover immediately instead of after the
         // official lookups. Previously a song with no official
@@ -803,20 +808,21 @@ final class NowPlayingManager {
         }
 
         if mountedLowerLayer { return }
-        // No official motion: the framed complete cover is the
-        // lock screen (never the cropped, upscaled static art).
-        if framedMounted {
-            // Covers both "no official motion" and "official
-            // motion refused by the quality gate" (the gate
-            // already recorded its reason + measured bitrate).
-            Self.recordLockDiagnostic("锁屏显示完整封面加虚化背景（无可用官方动态）")
+        // No official motion. 锁屏大海报开：装裱循环留作大海报；
+        // 关：keep the 512px static artwork (small cover, tap to
+        // expand), do not mount a framed still loop — that
+        // induced automatic fullscreen.
+        if settings.lockPosterEnabled {
+            if !mountedPoster,
+               let url = await Self.framedCoverVideo(cover: cover),
+               current() {
+                _ = await mount(url, "framed")
+            }
             return
         }
-        // Lyric layer disabled and no official motion found: a
-        // lyric segment mounted under the old setting must not
-        // stay on the lock screen.
         if !lockLyricCoverEnabled {
             clearAnimatedArtwork()
+            Self.recordLockDiagnostic("无官方动态，锁屏静态小封面（不自动全屏）")
             return
         }
         // 2. Cover + lyrics: first segment mounts as soon as it
