@@ -210,6 +210,12 @@ final class PlayerService: ObservableObject {
         }
     }
     private var playbackAccountID: Int?
+    /// Universal (全部歌单总和) queue: track identity -> owning account.
+    /// Playlists are not platform-limited: the whole merged list is one
+    /// queue, and reaching a song from another platform switches to its
+    /// account silently in the background — no toast, no prompt.
+    private var universalOwnerByIdentity: [String: String] = [:]
+    private var universalSwitchGeneration = 0
     @Published private(set) var source: PlaySource = .none
     private let qishuiContinuation = QishuiQueueContinuation()
     private var qishuiFeedDrained = false
@@ -868,6 +874,7 @@ final class PlayerService: ObservableObject {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
+        universalOwnerByIdentity = [:]
         tracks.forEach { PlatformMusicAPI.shared.restore($0) }
         if let context { recordRecent(context) }
         isFMMode = false
@@ -882,6 +889,28 @@ final class PlayerService: ObservableObject {
             currentIndex = tracks.firstIndex(where: { $0.id == startTrack.id }) ?? 0
         }
         startPlaying(activeQueue[currentIndex], resumeAt: startPosition)
+        qishuiContinuation.reset()
+    }
+
+    /// One queue across every platform: tap any song, the whole merged
+    /// list plays through, switching accounts silently per song.
+    func playUniversal(_ entries: [(track: Track, ownerID: String)], startAt start: Track) {
+        guard !entries.isEmpty else { return }
+        contextLoadRequest += 1
+        universalOwnerByIdentity = Dictionary(entries.map { ($0.track.playbackIdentityKey, $0.ownerID) },
+                                              uniquingKeysWith: { first, _ in first })
+        entries.forEach { PlatformMusicAPI.shared.restore($0.track) }
+        isFMMode = false
+        queue = entries.map(\.track)
+        source = .none
+        playNextList.removeAll()
+        if shuffleEnabled {
+            reshuffle(keeping: start)
+            currentIndex = 0
+        } else {
+            currentIndex = queue.firstIndex(where: { $0.playbackIdentityKey == start.playbackIdentityKey }) ?? 0
+        }
+        startPlaying(activeQueue[currentIndex])
         qishuiContinuation.reset()
     }
 
@@ -922,10 +951,15 @@ final class PlayerService: ObservableObject {
     /// move currentIndex (or consume the play-next head) and
     /// only then discover the mismatch in startPlaying, leaving
     /// the index pointing at a song that never started.
-    private func canPlay(_ track: Track) -> Bool {
+    private func isCurrentProvider(_ track: Track) -> Bool {
         track.isLocalSourceTrack
             || (track.platformSong?.source.rawValue ?? "netease")
                 == MusicProviderContext.shared.current.rawValue
+    }
+    /// Universal-queue songs are always playable: startPlaying switches
+    /// to the owning account silently instead of asking the user.
+    private func canPlay(_ track: Track) -> Bool {
+        isCurrentProvider(track) || universalOwnerByIdentity[track.playbackIdentityKey] != nil
     }
 
     func playTrack(_ track: Track) {
@@ -2630,10 +2664,10 @@ final class PlayerService: ObservableObject {
             switch step {
             case .queue(let idx):
                 guard activeQueue.indices.contains(idx),
-                      canPlay(activeQueue[idx]) else { return nil }
+                      isCurrentProvider(activeQueue[idx]) else { return nil }
                 return (step, activeQueue[idx])
             case .playNext:
-                guard let first = playNextList.first, canPlay(first) else { return nil }
+                guard let first = playNextList.first, isCurrentProvider(first) else { return nil }
                 return (step, first)
             default:
                 return nil
@@ -2643,7 +2677,7 @@ final class PlayerService: ObservableObject {
                 queueCount: activeQueue.count, currentIndex: currentIndex,
                 isFM: isFMMode, repeatMode: repeatMode) else { return nil }
             guard activeQueue.indices.contains(idx),
-                  canPlay(activeQueue[idx]) else { return nil }
+                  isCurrentProvider(activeQueue[idx]) else { return nil }
             return (.queue(index: idx), activeQueue[idx])
         }
     }
@@ -2652,6 +2686,37 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
+        if !isCurrentProvider(track),
+           let ownerID = universalOwnerByIdentity[track.playbackIdentityKey] {
+            // Cross-platform continuation: switch to the song's account
+            // in the background (playback preserved), then play. No toast.
+            guard let owner = MusicAccountManager.shared.accounts.first(where: { $0.id == ownerID }) else {
+                ToastCenter.shared.show(String(localized: "账号已不存在，请重新登录"))
+                return
+            }
+            universalSwitchGeneration += 1
+            let generation = universalSwitchGeneration
+            currentTrack = track
+            duration = track.duration
+            progress = resumeAt
+            isPlaying = true
+            isBuffering = true
+            Task {
+                do {
+                    try await MusicAccountManager.shared.select(owner, preservePlayback: true)
+                } catch {
+                    if generation == universalSwitchGeneration {
+                        isBuffering = false
+                        ToastCenter.shared.show(error.localizedDescription)
+                    }
+                    return
+                }
+                guard generation == universalSwitchGeneration,
+                      currentTrack?.playbackIdentityKey == track.playbackIdentityKey else { return }
+                startPlaying(track, localLease: localLease, resumeAt: resumeAt)
+            }
+            return
+        }
         guard canPlay(track) else {
             ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
@@ -3672,7 +3737,7 @@ final class PlayerService: ObservableObject {
         }
         cancelQishuiPrefetch()
         guard !SettingsManager.shared.alwaysHighestAudioQuality else { queuePrefetcher.update(nil); return }
-        let upcoming = PrefetchLimits().window(nextCandidates().map(\.track))
+        let upcoming = PrefetchLimits().window(nextCandidates().map(\.track).filter { isCurrentProvider($0) })
         guard !upcoming.isEmpty else { queuePrefetcher.update(nil); return }
         let scope = offlineAccountScope
         let pending = Set(DownloadManager.shared.pendingJobs.filter { $0.accountScope == scope }.map(\.track.id))

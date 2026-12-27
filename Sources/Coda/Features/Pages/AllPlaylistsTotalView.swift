@@ -3,21 +3,90 @@ import SwiftUI
 /// One playlist in the "全部歌单" total, tagged with its owning account so
 /// browsing never switches accounts or stops playback; the account only
 /// becomes active when a song from it is actually played.
-struct AllPlaylistEntry: Hashable {
+struct AllPlaylistEntry: Codable, Hashable {
     let playlist: PlaylistSummary
     let ownerID: String
     let provider: MusicProvider
+}
+
+/// Stable snapshot/cache for 全部歌单总和. Switching the browsing
+/// account must not reorder, re-cover or re-merge the total: entries
+/// are sorted independently of the current account, and the merged
+/// rows are cached on disk keyed by the playlist set signature.
+/// The cache only misses when a playlist is added/removed or its
+/// track count/update time changes (or the user taps 重新合并).
+enum AllPlaylistsTotalCache {
+    static func stable(_ entries: [AllPlaylistEntry]) -> [AllPlaylistEntry] {
+        let order = Dictionary(uniqueKeysWithValues:
+            MusicProvider.allCases.enumerated().map { ($1, $0) })
+        var seen = Set<String>()
+        return entries
+            .filter { seen.insert("\($0.ownerID)|\($0.playlist.id)").inserted }
+            .sorted {
+                let a = order[$0.provider] ?? 99, b = order[$1.provider] ?? 99
+                if a != b { return a < b }
+                if $0.ownerID != $1.ownerID { return $0.ownerID < $1.ownerID }
+                return $0.playlist.id < $1.playlist.id
+            }
+    }
+
+    static func signature(_ entries: [AllPlaylistEntry]) -> String {
+        stable(entries).map {
+            "\($0.ownerID)|\($0.playlist.id)|\($0.playlist.trackCount)|\($0.playlist.updateTime ?? 0)"
+        }.joined(separator: ";")
+    }
+
+    struct CachedRow: Codable {
+        let track: Track
+        let ownerID: String
+        let provider: MusicProvider
+        let playlistName: String
+    }
+    private struct Payload: Codable {
+        let signature: String
+        let rows: [CachedRow]
+    }
+    private static var fileURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("all-playlists-total-cache.json")
+    }
+    static func loadRows(signature: String) -> [CachedRow]? {
+        guard let url = fileURL, let data = try? Data(contentsOf: url),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data),
+              payload.signature == signature, !payload.rows.isEmpty
+        else { return nil }
+        return payload.rows
+    }
+    static func saveRows(_ rows: [CachedRow], signature: String) {
+        guard let url = fileURL, !rows.isEmpty,
+              let data = try? JSONEncoder().encode(Payload(signature: signature, rows: rows))
+        else { return }
+        try? data.write(to: url, options: .atomic)
+    }
 }
 
 /// 全部歌单总和: every logged-in platform's playlists merged into one list.
 /// Songs are loaded per playlist with each owner's own credentials in
 /// isolation (real data only), then de-duplicated by title + artist +
 /// duration so the same song collected on several platforms shows once.
-/// Playback queues stay within one platform (the player requires it):
-/// tapping a song switches to its account and queues that platform's
-/// merged songs from there.
+/// Playlists are universal, not platform-limited: the merged list is
+/// one cross-platform queue. Tapping any song plays the whole list
+/// through, switching accounts silently per song — no prompt.
 struct AllPlaylistsTotalView: View {
     let entries: [AllPlaylistEntry]
+
+    init(entries: [AllPlaylistEntry]) {
+        // Normalise once: account switching never reorders the total.
+        self.entries = AllPlaylistsTotalCache.stable(entries)
+        let signature = AllPlaylistsTotalCache.signature(self.entries)
+        if let cached = AllPlaylistsTotalCache.loadRows(signature: signature) {
+            _rows = State(initialValue: cached.map {
+                Row(track: $0.track, ownerID: $0.ownerID,
+                    provider: $0.provider, playlistName: $0.playlistName)
+            })
+            _didLoad = State(initialValue: true)
+        }
+    }
 
     private struct Row: Identifiable {
         let track: Track
@@ -80,7 +149,7 @@ struct AllPlaylistsTotalView: View {
                              : "有 \(failedCount) 个歌单没加载成功，可以重新合并。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Button("重新合并") { Task { await load() } }
+                        Button("重新合并") { Task { await load(force: true) } }
                     }
                     .padding(.horizontal, 16)
                 }
@@ -110,16 +179,19 @@ struct AllPlaylistsTotalView: View {
             parts.append("共约 \(totalTrackCount) 首")
         }
         if failedCount > 0 { parts.append("\(failedCount) 个歌单没加载成功") }
-        parts.append("点哪首就切到哪个平台播")
+        parts.append("整队跨平台连续播放")
         return parts.joined(separator: " · ")
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         guard !isLoading else { return }
+        // Cached total: reopening / switching accounts shows the
+        // merged list at once with no re-fetch.
+        if !force, didLoad, !rows.isEmpty { return }
         isLoading = true
         loadedCount = 0
         failedCount = 0
-        var seen = Set<String>()
+        var seen: [String: Int] = [:]
         var merged: [Row] = []
         for entry in entries {
             // Leaving the page cancels the merge: without this the loop
@@ -145,7 +217,19 @@ struct AllPlaylistsTotalView: View {
                 }
                 for track in tracks {
                     let key = Self.dedupKey(track)
-                    guard seen.insert(key).inserted else { continue }
+                    if let index = seen[key] {
+                        // Same song on another platform may carry the cover
+                        // the kept copy lacks — merge it instead of dropping.
+                        if CoverFallbackResolver.ownCoverURLString(merged[index].track) == nil,
+                           let cover = CoverFallbackResolver.ownCoverURLString(track) {
+                            let row = merged[index]
+                            merged[index] = Row(track: row.track.withCoverURLString(cover),
+                                                ownerID: row.ownerID, provider: row.provider,
+                                                playlistName: row.playlistName)
+                        }
+                        continue
+                    }
+                    seen[key] = merged.count
                     merged.append(Row(track: track, ownerID: entry.ownerID,
                                       provider: entry.provider,
                                       playlistName: entry.playlist.name))
@@ -161,6 +245,12 @@ struct AllPlaylistsTotalView: View {
         rows = merged
         isLoading = false
         didLoad = true
+        if failedCount == 0 {
+            AllPlaylistsTotalCache.saveRows(
+                merged.map { .init(track: $0.track, ownerID: $0.ownerID,
+                                   provider: $0.provider, playlistName: $0.playlistName) },
+                signature: AllPlaylistsTotalCache.signature(entries))
+        }
     }
 
     private static func dedupKey(_ track: Track) -> String {
@@ -173,24 +263,8 @@ struct AllPlaylistsTotalView: View {
     }
 
     private func play(_ row: Row) {
-        let queue = rows.filter { $0.ownerID == row.ownerID }.map(\.track)
-        guard !queue.isEmpty else { return }
-        if row.ownerID == accountManager.currentID {
-            player.play(tracks: queue, source: .none, startAt: row.track)
-            return
-        }
-        guard let owner = accountManager.accounts.first(where: { $0.id == row.ownerID }) else {
-            ToastCenter.shared.show(String(localized: "账号已不存在，请重新登录"))
-            return
-        }
-        Task {
-            do {
-                try await accountManager.select(owner) {
-                    player.play(tracks: queue, source: .none, startAt: row.track)
-                }
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
-        }
+        // Whole merged list is one queue, whichever song is tapped.
+        player.playUniversal(rows.map { (track: $0.track, ownerID: $0.ownerID) },
+                             startAt: row.track)
     }
 }

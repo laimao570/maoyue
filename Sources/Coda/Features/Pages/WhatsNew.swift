@@ -51,6 +51,15 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.3.7", date: "2026-12-28", sections: [
+            Section(kind: .fixed, items: [
+                "进度条去掉突兀竖线，融入各主题；小组件歌词同步；封面补齐。",
+                "全部歌单总和切账号不变，歌单通用跨平台自动续播，不再让你换平台。",
+            ]),
+            Section(kind: .added, items: [
+                "数据导出与导入：设置、布局、登录和自定义音源可备份恢复。",
+            ]),
+        ]),
         Entry(version: "1.3.6", date: "2026-12-27", sections: [
             Section(kind: .fixed, items: [
                 "进度条跟手拖动：手指拖到哪进度到哪，手指上方显示时间，松手才跳转。",

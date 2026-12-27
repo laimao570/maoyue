@@ -900,10 +900,10 @@ final class QishuiMusicAPI: ObservableObject {
         let artistObjects = object["artists"] as? [[String: Any]] ?? []
         let artists = artistObjects.compactMap(artistMetadata)
         let names = artistObjects.map(artistName).filter { !$0.isEmpty }
-        let cover = album?.coverURL ?? URL(string: imageURL(object["url_cover"] ?? object["cover_url"]))
+        let cover = album?.coverURL ?? Self.coverURL(in: object)
         return ProviderSong(id: PlatformMusicAPI.identifier(provider: .qishui, kind: "song", value: id),
             name: string(object["name"]), artists: names.joined(separator: " / "), album: album?.name ?? "",
-            coverURL: cover, duration: number(object["duration"] ?? object["duration_ms"]) / 1000,
+            coverURL: cover, duration: Self.durationSeconds(object),
             source: .qishui, qishui: .init(trackID: id, albumID: album?.id, artists: artists))
     }
 
@@ -920,7 +920,7 @@ final class QishuiMusicAPI: ObservableObject {
 
     static func albumMetadata(_ object: [String: Any]?) -> ProviderAlbum? {
         guard let object else { return nil }
-        let image = imageURL(object["url_cover"] ?? object["cover_url"])
+        let image = coverURLString(in: object)
         let artists = (object["artists"] as? [[String: Any]] ?? []).map(artistName).filter { !$0.isEmpty }
         let releaseDate = number(object["release_date"])
         let milliseconds = releaseDate < 10_000_000_000 ? releaseDate * 1000 : releaseDate
@@ -1011,6 +1011,29 @@ final class QishuiMusicAPI: ObservableObject {
     static func string(_ value: Any?) -> String { value as? String ?? (value as? NSNumber)?.stringValue ?? "" }
     static func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? Double(value as? String ?? "") ?? 0 }
     static func boolean(_ value: Any?) -> Bool { ["1", "true"].contains(string(value).lowercased()) }
+    /// Cover fields vary by endpoint (颜人中《我只能离开》arrives with
+    /// none of url_cover/cover_url on some playlist payloads).
+    static func coverURLString(in object: [String: Any]) -> String {
+        for key in ["url_cover", "cover_url", "cover", "url_pic", "pic_url",
+                    "album_cover", "url_album_cover", "cover_uri", "pic"] {
+            let value = imageURL(object[key])
+            if !value.isEmpty { return value }
+        }
+        return ""
+    }
+    static func coverURL(in object: [String: Any]) -> URL? {
+        let value = coverURLString(in: object)
+        return value.isEmpty ? nil : URL(string: value)
+    }
+    /// `duration` is seconds on some payloads, `duration_ms` always ms;
+    /// dividing seconds by 1000 made cross-platform cover matching reject
+    /// every candidate on duration.
+    static func durationSeconds(_ object: [String: Any]) -> Double {
+        let ms = number(object["duration_ms"])
+        if ms > 0 { return ms / 1000 }
+        let value = number(object["duration"])
+        return value > 10_000 ? value / 1000 : value
+    }
     static func imageURL(_ value: Any?) -> String {
         if let text = value as? String { return text }
         guard let object = value as? [String: Any] else { return (value as? [String])?.first ?? "" }

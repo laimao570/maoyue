@@ -40,6 +40,12 @@ struct MaoyueWidgetProvider: TimelineProvider {
                     .first { $0.date > upcoming.date }?.date
                 snapshot.progress += upcoming.date.timeIntervalSince(base.snapshot.updatedAt)
                 snapshot.updatedAt = upcoming.date
+                // Slim each future entry: the full upcoming list
+                // (and its dates) is only needed to build the
+                // timeline, not to render an entry. Carrying it
+                // in all ~60 entries bloated the archived
+                // timeline the system stores per widget.
+                snapshot.upcomingLyrics = []
                 entries.append(MaoyueWidgetEntry(
                     date: upcoming.date, snapshot: snapshot,
                     artworkData: base.artworkData,
@@ -89,12 +95,12 @@ struct MaoyueWidgetProvider: TimelineProvider {
         // at that instant).
         let snapshotAge = now.timeIntervalSince(base.snapshot.updatedAt)
         if base.snapshot.hasTrack, base.snapshot.contentPending == true,
-           snapshotAge < 120 {
+           snapshotAge < 60 {
             // Re-read sooner right after a track change (lyrics
             // and cover usually land within seconds), then back
             // off; these are provider re-reads of the snapshot,
             // not app-requested budgeted reloads.
-            let delay: TimeInterval = snapshotAge < 30 ? 4 : 8
+            let delay: TimeInterval = snapshotAge < 20 ? 5 : 10
             completion(Timeline(entries: entries,
                                 policy: .after(now.addingTimeInterval(delay))))
         } else if base.snapshot.isPlaying, hasFuture {
