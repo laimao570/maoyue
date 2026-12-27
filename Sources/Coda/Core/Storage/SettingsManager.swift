@@ -263,7 +263,6 @@ final class SettingsManager: ObservableObject {
         static let motionCover = "settings.motionCoverEnabled"
         /// Whether an MV highlight loop stands in when there is no motion artwork.
         static let mvCover = "settings.mvCoverEnabled"
-        static let lyricCover = "settings.lyricCoverEnabled"
         static let lockScreenLyricArtist = "settings.lockScreenLyricArtistEnabled"
         /// Lock-screen fullscreen poster for songs without official motion.
         static let lockPoster = "settings.lockPosterEnabled"
@@ -329,9 +328,6 @@ final class SettingsManager: ObservableObject {
 
 
     /// Animated lyric cover (third priority layer). On by default.
-    @Published var lyricCoverEnabled: Bool {
-        didSet { UserDefaults.standard.set(lyricCoverEnabled, forKey: Keys.lyricCover) }
-    }
 
     /// System lock-screen card shows the current lyric line in the
     /// artist row while playing (title row untouched); no lyric or
@@ -340,11 +336,16 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(lockScreenLyricArtistEnabled, forKey: Keys.lockScreenLyricArtist) }
     }
 
-    /// 锁屏大海报 (洋洋 2026-12-27): songs without official
-    /// motion mount the framed tall still loop so iOS presents
-    /// the lock screen as a fullscreen poster. Off by default:
-    /// small 512px static cover, tap to expand. Official motion
-    /// artwork is unaffected either way.
+    /// 锁屏大海报 (洋洋 2026-12-27): owns the lock-screen
+    /// presentation for every layer. On: the tall 3:4 animated
+    /// artwork mounts (official motion, MV loop, or the framed
+    /// complete cover) and iOS presents the fullscreen poster,
+    /// complete frame over a blurred fill, never cropped. Off
+    /// (default): only the square key mounts, so the lock
+    /// screen keeps the small 512px static cover, tap to
+    /// expand — official motion and MV loops included, after
+    /// 《你瞒我瞒》 showed an auto-fullscreen cropped poster
+    /// with the switch off.
     @Published var lockPosterEnabled: Bool {
         didSet { UserDefaults.standard.set(lockPosterEnabled, forKey: Keys.lockPoster) }
     }
@@ -660,7 +661,6 @@ final class SettingsManager: ObservableObject {
         shrinksPausedArtwork = defaults.object(forKey: Keys.shrinksPausedArtwork) as? Bool ?? true
         motionCoverEnabled = defaults.object(forKey: Keys.motionCover) as? Bool ?? true
         mvCoverEnabled = defaults.object(forKey: Keys.mvCover) as? Bool ?? true
-        lyricCoverEnabled = defaults.object(forKey: Keys.lyricCover) as? Bool ?? true
         lockScreenLyricArtistEnabled = defaults.object(forKey: Keys.lockScreenLyricArtist) as? Bool ?? true
         lockPosterEnabled = defaults.object(forKey: Keys.lockPoster) as? Bool ?? false
         lyricAmbienceEnabled = defaults.object(forKey: Keys.lyricAmbience) as? Bool ?? true

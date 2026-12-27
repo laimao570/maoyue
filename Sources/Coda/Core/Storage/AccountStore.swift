@@ -90,6 +90,16 @@ final class AccountStore: ObservableObject {
     }
 
     func changeProvider(_ value: MusicProvider) async {
+        prepareProviderChange(value)
+        await bootstrap()
+    }
+
+    /// Synchronous half of an account switch: swap the visible provider and
+    /// clear the old account's library. Split from `bootstrap()` so a song
+    /// tapped in another account's playlist can start playing in the same
+    /// runloop the old track stops (the mini player never empties), while
+    /// the new account's library still loads right after.
+    func prepareProviderChange(_ value: MusicProvider) {
         bootstrapGeneration += 1
         cancelPlaylistSync()
         qqRenewalTask?.cancel()
@@ -104,7 +114,6 @@ final class AccountStore: ObservableObject {
         SidebarResources.resetAccount()
         PlayerService.shared.activateAccount(scope: offlineScope)
         DownloadManager.shared.activate(accountScope: offlineScope)
-        await bootstrap()
     }
 
     /// Called at launch and after login succeeds.

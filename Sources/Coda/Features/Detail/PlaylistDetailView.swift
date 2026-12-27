@@ -51,6 +51,12 @@ struct PlaylistDetailView: View {
     var isLikedList = false
     var recommendationContext: RecommendationContext?
     var onDeleted: (() -> Void)?
+    /// Set when browsing another saved account's playlist: the page loads
+    /// with that account's credentials in isolation and stays read-only
+    /// until a song is played, which is the moment the account switches.
+    /// Opening the page never switches accounts or stops playback.
+    var browseSummary: PlaylistSummary?
+    var browseOwnerID: String?
 
     @State private var refreshGate = PanelRefreshGate()
     @StateObject private var model: PlaylistContent
@@ -58,6 +64,7 @@ struct PlaylistDetailView: View {
     // This page only sends playback commands; individual rows observe playback.
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var accountManager = MusicAccountManager.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var showFullDescription = false
@@ -90,24 +97,61 @@ struct PlaylistDetailView: View {
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.openLogin) private var openLogin
 
-    init(playlistID: Int, isLikedList: Bool = false, recommendationContext: RecommendationContext? = nil, onDeleted: (() -> Void)? = nil) {
+    init(playlistID: Int, isLikedList: Bool = false, recommendationContext: RecommendationContext? = nil, onDeleted: (() -> Void)? = nil,
+         browseSummary: PlaylistSummary? = nil, browseOwnerID: String? = nil) {
         self.playlistID = playlistID
         self.isLikedList = isLikedList
         self.recommendationContext = recommendationContext
         self.onDeleted = onDeleted
-        _model = StateObject(wrappedValue: PlaylistContent(playlistID: playlistID))
+        self.browseSummary = browseSummary
+        self.browseOwnerID = browseOwnerID
+        if let browseOwnerID {
+            // Browse scope is stable across the play-time account switch,
+            // so the loaded list is not wiped when the owner becomes active.
+            _model = StateObject(wrappedValue: PlaylistContent(
+                playlistID: playlistID,
+                snapshots: nil,
+                accountScope: { "browse:\(browseOwnerID)" },
+                detailLoader: { id in
+                    try await MusicAccountManager.shared.browsePlaylistDetail(
+                        id: id, ownerID: browseOwnerID, summary: browseSummary)
+                },
+                tracksLoader: { ids in
+                    try await MusicAccountManager.shared.browseSongDetails(ids: ids, ownerID: browseOwnerID)
+                }))
+        } else {
+            _model = StateObject(wrappedValue: PlaylistContent(playlistID: playlistID))
+        }
+    }
+
+    private var browseOwner: MusicAccount? {
+        browseOwnerID.flatMap { id in accountManager.accounts.first { $0.id == id } }
+    }
+
+    /// True while the playlist's owner is not the active account. Once a
+    /// song is played the owner becomes active and the page is a normal
+    /// own-account playlist page again.
+    private var isBrowsingOtherAccount: Bool {
+        guard let browseOwnerID else { return false }
+        return browseOwnerID != accountManager.currentID
+    }
+
+    private var modelScope: String? {
+        browseOwnerID.map { "browse:\($0)" } ?? account.offlineScope
     }
 
     /// Account metadata is already available when the sidebar opens liked songs.
     /// Keep its real header mounted while the async snapshot/network load fills
     /// in the tracks, rather than swapping a skeleton for a different hierarchy.
     private var displayedDetail: PlaylistDetail? {
-        if model.loadedScope == account.offlineScope, var detail = model.detail {
-            if account.provider == .qq, let summary = account.createdPlaylists.first(where: { $0.id == playlistID }) {
+        if model.loadedScope == modelScope, var detail = model.detail {
+            if !isBrowsingOtherAccount, account.provider == .qq,
+               let summary = account.createdPlaylists.first(where: { $0.id == playlistID }) {
                 detail.name = summary.name
             }
             return detail
         }
+        if let browseSummary { return PlaylistDetail(summary: browseSummary) }
         guard account.authenticatedAccountID != nil,
               let summary = account.userPlaylists.first(where: { $0.id == playlistID }),
               isLikedList || summary.isLikedSongsList else { return nil }
@@ -115,7 +159,10 @@ struct PlaylistDetailView: View {
     }
 
     private var isOwnPlaylist: Bool {
-        guard let userID = account.profile?.userId else { return false }
+        // Another account's playlist is never "own" here, even if creator
+        // ids happen to collide across platforms; rename/delete/remove
+        // stay hidden until that account is actually active.
+        guard !isBrowsingOtherAccount, let userID = account.profile?.userId else { return false }
         return displayedDetail?.creator?.userId == userID
     }
 
@@ -148,7 +195,7 @@ struct PlaylistDetailView: View {
     var body: some View {
         ScrollViewReader { proxy in
             onlineContent
-                .panelRefresh(key: "playlist:\(playlistID):\(account.libraryRevision):\(downloads.network.isKnown):\(downloads.network.connected)") {
+                .panelRefresh(key: "playlist:\(playlistID):\(browseOwnerID ?? "active"):\(account.libraryRevision):\(downloads.network.isKnown):\(downloads.network.connected)") {
                     await loadPlaylist(force: $0)
                 }
 
@@ -236,7 +283,7 @@ struct PlaylistDetailView: View {
     /// On macOS there is no picker, so supported platforms have no
     /// tap action.
     private var coverTapAction: (() -> Void)? {
-        guard isOwnPlaylist, !isLikedPlaylist else { return nil }
+        guard !isBrowsingOtherAccount, isOwnPlaylist, !isLikedPlaylist else { return nil }
         #if os(iOS)
         if account.provider.supportsPlaylistCoverUpdate { return { showCoverLibrary = true } }
         #else
@@ -347,7 +394,7 @@ struct PlaylistDetailView: View {
         guard let ticket = refreshGate.begin(key: key, lifetime: 300, force: force) else { return }
         let allowNetwork = !isOffline
         await model.load(allowNetwork: allowNetwork,
-                         summary: account.userPlaylists.first { $0.id == playlistID })
+                         summary: browseSummary ?? account.userPlaylists.first { $0.id == playlistID })
         refreshGate.finish(ticket, success: allowNetwork && model.errorMessage == nil && model.detail != nil)
     }
 
@@ -371,7 +418,7 @@ struct PlaylistDetailView: View {
     @ViewBuilder
     private var playlistContents: some View {
         if let detail = displayedDetail {
-            let filteredTracks = model.loadedScope == account.offlineScope ? model.filteredTracks : []
+            let filteredTracks = model.loadedScope == modelScope ? model.filteredTracks : []
             collectionHeader(detail)
 
             #if os(iOS)
@@ -420,12 +467,16 @@ struct PlaylistDetailView: View {
                     tracks: filteredTracks,
                     source: detail.playSource,
                     context: .playlist(id: playlistID, name: detail.name),
-                    showsLikeButton: !isLikedPlaylist,
+                    showsLikeButton: !isLikedPlaylist && !isBrowsingOtherAccount,
                     selection: isSelecting ? $selectedIDs : nil,
                     removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
                     onRemoved: { track in Task { await model.remove(track) } },
                     recommendationContext: recommendationContext,
-                    onRecommendationReduced: { model.replaceRecommendation($0, with: $1) }
+                    onRecommendationReduced: { model.replaceRecommendation($0, with: $1) },
+                    onPlayTrack: isBrowsingOtherAccount ? { track in
+                        playFromBrowse(tracks: filteredTracks, startAt: track, detail: detail)
+                    } : nil,
+                    isBrowseOnly: isBrowsingOtherAccount
                 )
             }
 
@@ -477,7 +528,7 @@ struct PlaylistDetailView: View {
         PlaylistHeader(
             artworkURL: detail.coverURL,
             title: detail.name,
-            subtitle: detail.creator?.nickname ?? account.provider.name,
+            subtitle: detail.creator?.nickname ?? browseOwner?.provider.name ?? account.provider.name,
             avatarURL: detail.creator?.avatarUrl,
             metadataText: "\(detail.trackCount) 首歌曲 · \(Formatters.playCount(detail.playCount)) 次播放",
             filter: $model.filter, searchFocused: $searchFocused,
@@ -490,14 +541,19 @@ struct PlaylistDetailView: View {
 
     private func detailActions(_ detail: PlaylistDetail, horizontalPadding: CGFloat? = nil) -> some View {
         PlaylistPrimaryActions(
-            isSaved: detail.subscribed || isOwnPlaylist,
+            // A playlist in the browsed account's library is saved there by definition.
+            isSaved: detail.subscribed || isOwnPlaylist || isBrowsingOtherAccount,
             canSave: canSubscribe(detail),
             canPlay: !playable.isEmpty,
             isSaving: isSubscribing,
             onToggleSaved: { toggleSubscribe(detail) },
             onPlayAll: {
-                player.play(tracks: playable, source: detail.playSource,
-                            context: .playlist(id: playlistID, name: detail.name))
+                if isBrowsingOtherAccount {
+                    playFromBrowse(tracks: playable, startAt: nil, detail: detail)
+                } else {
+                    player.play(tracks: playable, source: detail.playSource,
+                                context: .playlist(id: playlistID, name: detail.name))
+                }
             },
             horizontalPadding: horizontalPadding
         ) {
@@ -511,7 +567,7 @@ struct PlaylistDetailView: View {
                         Label("歌单简介", systemImage: "text.alignleft")
                     }
                 }
-                if isLikedPlaylist {
+                if isLikedPlaylist, !isBrowsingOtherAccount {
                     Button(action: startHeartbeat) { Label("心动", image: "HeartPulse") }
                         .disabled(playable.isEmpty)
                 }
@@ -530,6 +586,7 @@ struct PlaylistDetailView: View {
                 }
                 .disabled(isDeleting)
             }
+            if !isBrowsingOtherAccount {
             Button {
                 withAnimation(AppAnimation.spring) {
                     selectedIDs = []
@@ -539,6 +596,7 @@ struct PlaylistDetailView: View {
                 Label("选择歌曲", systemImage: "checkmark.circle")
             }
             .disabled(playable.isEmpty)
+            }
             Menu {
                 Picker("排序方式", selection: $model.sortOrder) {
                     ForEach(PlaylistTrackSort.allCases, id: \.self) { order in
@@ -548,8 +606,10 @@ struct PlaylistDetailView: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: { Label("排序方式", systemImage: "arrow.up.arrow.down") }
+            if !isBrowsingOtherAccount {
             DownloadCollectionButton(tracks: model.tracks, owner: "playlist:\(playlistID)", name: detail.name,
                                      enabled: model.canDownloadAll, menuPresentation: true)
+            }
         } label: {
             PlaylistMoreLabel()
         }
@@ -573,7 +633,7 @@ struct PlaylistDetailView: View {
     /// Selected tracks in list order (the Set itself has no order).
     private var selectedTracks: [Track] {
         let ids = selectedIDs
-        let tracks = model.loadedScope == account.offlineScope ? model.filteredTracks : []
+        let tracks = model.loadedScope == modelScope ? model.filteredTracks : []
         return tracks.filter { ids.contains($0.id) }
     }
 
@@ -699,6 +759,28 @@ struct PlaylistDetailView: View {
         }
     }
 
+    /// The one moment browsing switches accounts: a song is actually
+    /// played. The switch replaces the current track synchronously, so
+    /// the mini player goes straight to the new song and never empties.
+    private func playFromBrowse(tracks: [Track], startAt track: Track?, detail: PlaylistDetail) {
+        guard let owner = browseOwner else {
+            ToastCenter.shared.show(String(localized: "账号已不存在，请重新登录"))
+            return
+        }
+        guard !tracks.isEmpty else { return }
+        let source = detail.playSource
+        let context = PlayContext.playlist(id: playlistID, name: detail.name)
+        Task {
+            do {
+                try await accountManager.select(owner) {
+                    player.play(tracks: tracks, source: source, startAt: track, context: context)
+                }
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
     private func startHeartbeat() {
         Task {
             guard let seed = playable.randomElement() else { return }
@@ -717,6 +799,7 @@ struct PlaylistDetailView: View {
     }
 
     private func canSubscribe(_ detail: PlaylistDetail) -> Bool {
+        !isBrowsingOtherAccount &&
         account.provider.supports(.playlistSubscriptions) && account.isLoggedIn && !isOwnPlaylist && !PlatformMusicAPI.shared.isQQRadio(detail.id) &&
             (account.provider != .qishui || (detail.qishuiFeed == nil && detail.specialType != 5 &&
                 !PlatformMusicAPI.shared.isQishuiChart(detail.id))) &&
