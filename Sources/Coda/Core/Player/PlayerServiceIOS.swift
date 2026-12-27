@@ -930,7 +930,7 @@ final class PlayerService: ObservableObject {
             return
         } else {
             // Claim the audio session before playing so the system
-            // media island / lock card belong to 猫乐, not whichever
+            // media island / lock card belong to Meowlody, not whichever
             // app played last while we were paused.
             reactivatePlaybackSession()
             engine.play()
@@ -1366,7 +1366,7 @@ final class PlayerService: ObservableObject {
     /// background suspension; a projected clock may span missed engine events.
     func refreshPlaybackPresentation() {
         // Returning to the foreground: re-claim the system media
-        // island so tapping it comes back to 猫乐. Foreground is
+        // island so tapping it comes back to Meowlody. Foreground is
         // when a system-primary claim can actually land, and the
         // claim is the session activation — rewriting the info
         // dictionary alone (the old behaviour here) does not

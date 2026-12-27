@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/assets/icon.png" width="128" alt="猫乐图标">
+  <img src="docs/assets/meowlody.png" width="360" alt="Meowlody">
 </p>
 
-<h1 align="center">maoyue</h1>
+<h1 align="center">Meowlody</h1>
 
 <h3 align="center">好的音乐，没有“围墙”</h3>
 
@@ -10,7 +10,7 @@
 
 <p align="center">面向 Mac、iPhone 与 iPad 的原生 SwiftUI 音乐客户端，基于 Heartbeat 二次开发，封面会动、锁屏也会动。
 
-> 界面截图待 猫乐 实机更新（原上游截图已移除）。</p>
+> 界面截图待 Meowlody 实机更新（原上游截图已移除）。</p>
 
 <p align="center">
   macOS 15+ · iOS / iPadOS 16+ · 开源免费
@@ -35,7 +35,7 @@
 
 ## 封面，真的动起来。
 
-猫乐 在静态封面之上加了真动态封面：按歌曲、歌手与专辑匹配 Apple Music 风格的动态封面，封面里的元素本身在动，播放页全屏播放，而不是把静态图片放大平移。
+Meowlody 在静态封面之上加了真动态封面：按歌曲、歌手与专辑匹配 Apple Music 风格的动态封面，封面里的元素本身在动，播放页全屏播放，而不是把静态图片放大平移。
 
 - **播放页动态封面**：有匹配到的歌曲，正在播放页直接全屏播放动态封面。
 - **锁屏动态封面**：iOS 26 起，动态封面同步到锁屏与「正在播放」，锁屏上封面也会动；低版本系统自动回退静态封面。
@@ -86,7 +86,7 @@
 
 ## 还有更多内容等你探索
 
-- **小组件**：主屏与锁屏「猫乐正在播放」，封面、歌名与当前歌词（未签名重签后 App Group 可能被移除，此时显示占位，设置页注明状态）。
+- **小组件**：主屏与锁屏「Meowlody正在播放」，封面、歌名与当前歌词（未签名重签后 App Group 可能被移除，此时显示占位，设置页注明状态）。
 - **听歌报告**：周 / 月 / 年真实收听汇总与收听热力图，记录只存本机。
 - **Cover Flow**：立体封面墙，滑动浏览、点按播放。
 - **本地与服务器**：导入本地音频；WebDAV 服务器（NAS / 支持 WebDAV 的网盘）浏览加入曲库。无公开接口的网盘未接入。
@@ -96,19 +96,19 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/laimao570/maoyue/releases) 获取最新版本，更新内容见 [CHANGELOG](CHANGELOG.md)。
+前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本，更新内容见 [CHANGELOG](CHANGELOG.md)。
 
-- **Mac**（macOS 15+）：下载 `maoyue-<版本>.zip`，解压得到 `猫乐.app` 并拖到「应用程序」。使用 ad-hoc 签名，未经公证，首次打开需在「系统设置 › 隐私与安全性」中点「仍要打开」。
-- **iPhone / iPad**（iOS / iPadOS 16+）：下载未签名 IPA `maoyue-<版本>-unsigned.ipa`，用 AltStore、SideStore 或其他适用的侧载签名工具以自己的 Apple ID 签名安装。也可以把 AltStore 源 `https://github.com/laimao570/maoyue/releases/latest/download/altstore.json` 添加到 AltStore / SideStore，之后在源里直接更新。锁屏动态封面需要 iOS 26 或更高版本。
+- **Mac**（macOS 15+）：下载 `meowlody-<版本>.zip`，解压得到 `Meowlody.app` 并拖到「应用程序」。使用 ad-hoc 签名，未经公证，首次打开需在「系统设置 › 隐私与安全性」中点「仍要打开」。
+- **iPhone / iPad**（iOS / iPadOS 16+）：下载未签名 IPA `meowlody-<版本>-unsigned.ipa`，用 AltStore、SideStore 或其他适用的侧载签名工具以自己的 Apple ID 签名安装。也可以把 AltStore 源 `https://github.com/laimao570/meowlody/releases/latest/download/altstore.json` 添加到 AltStore / SideStore，之后在源里直接更新。锁屏动态封面需要 iOS 26 或更高版本。
 
 ## 站在开源的肩膀上
 
-猫乐 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开发，保留其全部功能，并新增官方动态封面（Apple Music / 网易云 / QQ音乐）、锁屏动态封面、官方 MV 完整播放与动态歌词封面；图标改为蓝色（#1A6EE0 底、白音符），图案不变。
+Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开发，保留其全部功能，并新增官方动态封面（Apple Music / 网易云 / QQ音乐）、锁屏动态封面、官方 MV 完整播放与动态歌词封面；图标改为蓝色（#1A6EE0 底、白音符），图案不变。
 
-以下开源仓库让 Heartbeat 与 猫乐 成为可能；方式为「借鉴」的仓库仅作为接口协议或视觉借鉴，未复制源码：
+以下开源仓库让 Heartbeat 与 Meowlody 成为可能；方式为「借鉴」的仓库仅作为接口协议或视觉借鉴，未复制源码：
 
 
-| 仓库                                                                                                                                                                                                                                                        | 在 猫乐 中的作用                        | 方式 |
+| 仓库                                                                                                                                                                                                                                                        | 在 Meowlody 中的作用                        | 方式 |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------ |
 | [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) | Heartbeat 的上游基底；动态封面按歌曲/歌手/专辑匹配的思路 | 借鉴 |
 | [missuo/kumone](https://github.com/missuo/kumone)                                                                                                                                                                                                           | 上游项目                                | 二次开发 |
@@ -135,7 +135,7 @@
 | [maotoumao/MusicFree](https://github.com/maotoumao/MusicFree) | 插件导入与运行环境差异处理（URL 等全局对象兼容，未复制源码） | 借鉴 |
 | [Yudaotor/lyrimuse](https://github.com/Yudaotor/lyrimuse) | 网易云 Live Cover 与 QQ 音乐动态封面的接口思路（Swift 重写，未复制源码） | 借鉴 |
 | [jiajia2222/Moumusic](https://github.com/jiajia2222/Moumusic) | 自定义音源导入与 JavaScriptCore 承载 | 借鉴 |
-| Heartbeat | 猫乐的基底，保留其全部功能 | 二次开发 |
+| Heartbeat | Meowlody的基底，保留其全部功能 | 二次开发 |
 | Neiro | 听歌报告与小组件的思路 | 借鉴 |
 | Aloha | 皮肤主题与 Cover Flow 的思路 | 借鉴 |
 | [mihua17/Coda](https://github.com/mihua17/Coda) | 锁屏系统卡歌手行显示当前歌词句的思路（未复制源码） | 借鉴 |
@@ -149,4 +149,4 @@
 | Zoomable | 封面捏合偷看松手弹回、双击缩放的交互（Apache-2.0，独立实现，未复制源码） | 借鉴 |
 | Reorderable | 队列长按拖动排序、过中心线换位与边缘自动滚动的交互（Apache-2.0，独立实现，未复制源码） | 借鉴 |
 
-猫乐 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
+Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。

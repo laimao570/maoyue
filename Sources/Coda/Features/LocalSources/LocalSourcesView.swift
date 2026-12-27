@@ -28,7 +28,7 @@ struct LocalSourcesView: View {
             } header: {
                 Text("添加来源")
             } footer: {
-                Text("本地文件会复制进猫乐。WebDAV 可连接 NAS 及支持 WebDAV 的网盘；阿里云盘、百度网盘等没有公开接口，暂未接入。服务器密码只保存在本机钥匙串。")
+                Text("本地文件会复制进Meowlody。WebDAV 可连接 NAS 及支持 WebDAV 的网盘；阿里云盘、百度网盘等没有公开接口，暂未接入。服务器密码只保存在本机钥匙串。")
             }
 
             if !store.servers.isEmpty {

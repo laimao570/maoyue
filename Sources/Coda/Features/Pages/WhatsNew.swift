@@ -6,7 +6,7 @@ import SwiftUI
 /// the GitHub Release body (and the macOS Sparkle appcast); nothing inside
 /// the app showed it. This file bundles a short, user-facing copy of each
 /// version's notes, classified 修复 / 优化 / 新增， and presents it once on
-/// the first launch after an update. Settings › 关于猫乐 › 本版更新内容
+/// the first launch after an update. Settings › 关于 Meowlody › 本版更新内容
 /// reopens it any time.
 ///
 /// Release checklist: add the new version's entry at the top of `entries`
@@ -51,6 +51,11 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.3.4", date: "2026-12-27", sections: [
+            Section(kind: .added, items: [
+                "我们改名啦：猫乐正式改名为 Meowlody，Meow 加 Melody，就是喵的旋律。主屏名字和图标都换了新样子，蜷睡的白猫陪着小灰猫听歌；软件里面还是原来的功能，账号、歌单和设置都在，不用重新登录。",
+            ]),
+        ]),
         Entry(version: "1.3.3", date: "2026-12-27", sections: [
             Section(kind: .fixed, items: [
                 "歌变成伴奏修复：以前伴奏版只在专辑名写「伴奏版」会被当原唱选中，现在标题和专辑一起核对，伴奏、消音、无人声版本不再被选中。",
@@ -121,7 +126,7 @@ enum WhatsNew {
         Entry(version: "1.2.9", date: "2026-12-26", sections: [
             Section(kind: .added, items: [
                 "进度条十版样式：设置「外观、歌词与交互 › 进度条样式」可切换镜影流光、繁星点阵、流光织锦、极光轻纱、鎏金一线、漫天星尘、霓虹双轨、墨金千山、冰晶菱光、虹彩琉璃（玻璃管虹彩液体、液面随音律晃荡），律动、副歌竖线与拖动进度不变，默认镜影流光。",
-                "更新公告：升级后第一次打开会弹出本版更新内容，按修复、优化、新增分类；之后随时可在「设置 › 关于猫乐 › 本版更新内容」重新查看，检查更新时也会显示新版说明。",
+                "更新公告：升级后第一次打开会弹出本版更新内容，按修复、优化、新增分类；之后随时可在「设置 › 关于 Meowlody › 本版更新内容」重新查看，检查更新时也会显示新版说明。",
             ]),
             Section(kind: .improved, items: [
                 "账号卡片（上一版）：整齐对齐堆叠、不再错开，铺满整个单元行，左右滑动切换账号、不要箭头，右边加了平台大字、专属音波和真实登录/会员信息。",
@@ -163,7 +168,7 @@ enum WhatsNew {
 
 /// The announcement sheet itself: version header, then 修复 / 优化 / 新增
 /// sections with icon badges. Used both for the once-per-update launch
-/// presentation and from 关于猫乐.
+/// presentation and from 关于 Meowlody.
 struct WhatsNewView: View {
     let entry: WhatsNew.Entry
     @Environment(\.dismiss) private var dismiss
@@ -214,7 +219,7 @@ struct WhatsNewView: View {
                 .shadow(color: Theme.accent.opacity(0.35), radius: 5, y: 2)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("猫乐 \(entry.version)")
+                Text("Meowlody \(entry.version)")
                     .font(.title3.bold())
                 Text("\(entry.date) · 本版更新内容")
                     .font(.subheadline)

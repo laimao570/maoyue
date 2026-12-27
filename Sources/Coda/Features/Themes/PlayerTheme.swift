@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Player colour themes and skins for 猫乐, designed in-house.
+// Player colour themes and skins for Meowlody, designed in-house.
 // The idea of offering switchable player skins / accent themes /
 // alternate app icons is a common music-player feature; every colour,
 // layout and line of code here is original to this project.
@@ -34,7 +34,7 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .classicBlue: String(localized: "猫乐蓝")
+        case .classicBlue: String(localized: "Meowlody 蓝")
         case .coralRed: String(localized: "珊瑚红")
         case .deepTeal: String(localized: "深海青")
         case .violet: String(localized: "紫罗兰")
@@ -126,7 +126,7 @@ enum PlayerSkin: String, CaseIterable, Identifiable {
 
 extension PlayerColorTheme {
     /// Alternate app-icon asset name for this theme; nil = primary icon
-    /// (猫乐蓝 #1A6EE0). Assets live in the iOS asset catalog as
+    /// (Meowlody 蓝 #1A6EE0). Assets live in the iOS asset catalog as
     /// `AppIcon<Name>.appiconset`, same glyph, theme-coloured ground.
     var alternateIconName: String? {
         switch self {

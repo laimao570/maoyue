@@ -60,7 +60,7 @@ struct ListeningReportView: View {
                 .foregroundStyle(.secondary)
             Text("\(period.title)还没有听歌记录")
                 .font(.headline)
-            Text("在猫乐里听歌后，这里会按真实收听时长生成报告。记录只保存在本机。")
+            Text("在Meowlody里听歌后，这里会按真实收听时长生成报告。记录只保存在本机。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

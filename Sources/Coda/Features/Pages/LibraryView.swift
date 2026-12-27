@@ -483,7 +483,7 @@ struct LibraryView: View {
         .padding(.vertical, 8)
     }
 
-    /// 猫乐功能入口：听歌报告 / 本地与服务器 / Cover Flow。
+    /// Meowlody功能入口：听歌报告 / 本地与服务器 / Cover Flow。
     private var maoyueFeatures: some View {
         HStack(spacing: 12) {
             maoyueFeatureButton("听歌报告", systemImage: "chart.bar.xaxis", destination: .listeningReport)
@@ -574,7 +574,7 @@ struct LibraryView: View {
     /// profile writes; other platforms keep their name in the parent account.
     private func openNicknameEdit() {
         guard account.provider.supports(.profileUpdate) else {
-            ToastCenter.shared.show(String(localized: "当前平台不支持在 猫乐 内修改头像和昵称，请在官方 App 内修改"))
+            ToastCenter.shared.show(String(localized: "当前平台不支持在 Meowlody 内修改头像和昵称，请在官方 App 内修改"))
             return
         }
         guard let profile = account.profile else { return }
@@ -607,7 +607,7 @@ struct LibraryView: View {
         #else
         if account.provider.supports(.profileUpdate) { return nil }
         #endif
-        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 猫乐 内修改头像和昵称，请在官方 App 内修改")) }
+        return { ToastCenter.shared.show(String(localized: "当前平台不支持在 Meowlody 内修改头像和昵称，请在官方 App 内修改")) }
     }
 
     #if os(iOS)
@@ -855,7 +855,7 @@ struct LibraryView: View {
                 }
             }
 
-            Section("猫乐") {
+            Section("Meowlody") {
                 NavigationLink(value: Destination.listeningReport) {
                     Label("听歌报告", systemImage: "chart.bar.xaxis")
                 }

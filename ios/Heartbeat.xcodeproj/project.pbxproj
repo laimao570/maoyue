@@ -659,7 +659,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MaoyueWidgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "猫乐";
+				INFOPLIST_KEY_CFBundleDisplayName = "Meowlody";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -681,7 +681,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MaoyueWidgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "猫乐";
+				INFOPLIST_KEY_CFBundleDisplayName = "Meowlody";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

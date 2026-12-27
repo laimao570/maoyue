@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// 猫乐小组件：主屏（封面 + 歌名 + 当前歌词）与锁屏小组件（歌词 / 封面）。
+// Meowlody小组件：主屏（封面 + 歌名 + 当前歌词）与锁屏小组件（歌词 / 封面）。
 // 数据来自 App Group 共享快照；未签名 IPA 重签后 App Group 可能被
 // 替换或剥离（见 WidgetSharedStore），此时显示占位而不是旧数据。
 
@@ -203,7 +203,7 @@ struct MaoyueWidgetView: View {
                 colors: [.clear, .black.opacity(0.72)],
                 startPoint: .center, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 3) {
-                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -257,7 +257,7 @@ struct MaoyueWidgetView: View {
     }
 
     private var inlineText: String {
-        guard snapshot.hasTrack else { return "猫乐" }
+        guard snapshot.hasTrack else { return "Meowlody" }
         return snapshot.lyricLine ?? "\(snapshot.title ?? "") · \(snapshot.artist ?? "")"
     }
 
@@ -266,7 +266,7 @@ struct MaoyueWidgetView: View {
             HStack(spacing: 4) {
                 Image(systemName: snapshot.isPlaying ? "music.note" : "pause.fill")
                     .font(.caption2)
-                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
                     .font(.caption.bold())
                     .lineLimit(1)
             }
@@ -321,7 +321,7 @@ struct MaoyueWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             coverImage(size: 52)
             Spacer(minLength: 0)
-            Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+            Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
                 .font(.headline)
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -342,7 +342,7 @@ struct MaoyueWidgetView: View {
         HStack(spacing: 14) {
             coverImage(size: 104)
             VStack(alignment: .leading, spacing: 5) {
-                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "猫乐")
+                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -402,7 +402,7 @@ struct MaoyueNowPlayingWidget: Widget {
                             provider: MaoyueWidgetProvider()) { entry in
             MaoyueWidgetView(entry: entry)
         }
-        .configurationDisplayName("猫乐正在播放")
+        .configurationDisplayName("Meowlody正在播放")
         .description("封面、歌名与当前歌词，主屏和锁屏都能放。")
         .supportedFamilies([
             .systemSmall, .systemMedium,

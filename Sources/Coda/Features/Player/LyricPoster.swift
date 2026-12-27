@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Lyric poster share (1.1.7): long-press a lyric line on the
 /// player page to render a 3:4 poster — blurred/darkened cover,
-/// the line in large type, title/artist, small 猫乐 mark — and
+/// the line in large type, title/artist, small Meowlody mark — and
 /// share or save it through the system share sheet.
 struct LyricPosterView: View {
     let line: String
@@ -61,7 +61,7 @@ struct LyricPosterView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "music.note")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("猫乐")
+                        Text("Meowlody")
                             .font(.system(size: 15, weight: .semibold))
                     }
                     .foregroundStyle(.white)

@@ -4,9 +4,9 @@ import SwiftUI
 /// Settings. `licensesRoute` is pushed on the hosting stack, which differs per
 /// platform; the disclaimer sheet is hosted on the Form by the caller.
 ///
-/// Layout (洋洋视频形态): brand header on top (icon + 猫乐 + subtitle),
+/// Layout (洋洋视频形态): brand header on top (icon + Meowlody + subtitle),
 /// then ONE card of list rows (icon + name + right value/arrow), no group
-/// headers at all, no feature-highlight grid. Content is 猫乐's own:
+/// headers at all, no feature-highlight grid. Content is Meowlody's own:
 /// version/build/developer, update, repository links, thanks, licenses
 /// and disclaimer.
 struct AboutSections<LicensesRoute: Hashable>: View {
@@ -109,10 +109,10 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             .buttonStyle(.plain)
         } footer: {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                Text("猫乐 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
+                Text("Meowlody 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
                 Text("基于 Heartbeat 二次开发，感谢原作者。")
-                Text("致谢：Heartbeat、Moumusic、Coda、Kumone、Neiro、Aloha、Lyrimuse、Musify、Spotube、MeloX、MeiloX、Zoomable、Reorderable、AMLL（amll-ttml-db）、梅、NeriPlayer、BeatNet（Mojtaba Heydari，CC BY 4.0）等开源项目，猫乐借鉴其思路并二次开发，许可证见「开源许可与致谢」。")
-                Text("猫乐 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
+                Text("致谢：Heartbeat、Moumusic、Coda、Kumone、Neiro、Aloha、Lyrimuse、Musify、Spotube、MeloX、MeiloX、Zoomable、Reorderable、AMLL（amll-ttml-db）、梅、NeriPlayer、BeatNet（Mojtaba Heydari，CC BY 4.0）等开源项目，Meowlody借鉴其思路并二次开发，许可证见「开源许可与致谢」。")
+                Text("Meowlody 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
             }
         }
     }
@@ -398,7 +398,7 @@ private struct AboutLinkRow: View {
     }
 }
 
-/// 猫乐's own licenses plus the acknowledgement index from ThirdPartyNotices.
+/// Meowlody's own licenses plus the acknowledgement index from ThirdPartyNotices.
 /// Entries come only from parsing that document, so the list never drifts
 /// from the maintained index and nothing is hardcoded here.
 struct OpenSourceLicensesView: View {
@@ -420,7 +420,7 @@ struct OpenSourceLicensesView: View {
                 }
 
                 Section {
-                    documentRow(.license, title: "猫乐", license: "GNU AGPL v3.0",
+                    documentRow(.license, title: "Meowlody", license: "GNU AGPL v3.0",
                                 systemImage: "music.note", tint: Theme.accent)
                     documentRow(.copying, title: "GNU GPL v3.0", license: "LGPL 引用的通用条款",
                                 systemImage: "doc.text.fill", tint: .indigo)

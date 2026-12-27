@@ -256,7 +256,7 @@ private final class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
 
 /// Settings → 自定义音源 (second-level page; settings home keeps
 /// only one entry row): scripts the user imports in the LX Music
-/// custom-source format. 猫乐 ships none; enabled scripts are
+/// custom-source format. Meowlody ships none; enabled scripts are
 /// tried, top to bottom, before the platform accounts when a
 /// track cannot play on its own platform. Presentations are
 /// hosted on this page's Form, never on a Section.
@@ -384,7 +384,7 @@ struct CustomSourcesSection: View {
                 #endif
             }
         } footer: {
-            Text("猫乐 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。")
+            Text("Meowlody 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。")
         }
         .disabled(presentation.isImporting)
         .onPreferenceChange(SourceRowFrames.self) { rowFrames = $0 }

@@ -2460,10 +2460,10 @@ final class NowPlayingManager {
     /// full info dictionary and playback state. The system media
     /// Dynamic Island / lock-screen card belong to whichever app
     /// most recently claimed Now Playing; if another app played
-    /// (or a stale session lingered) while 猫乐 was paused, tapping
+    /// (or a stale session lingered) while Meowlody was paused, tapping
     /// the island opens that app instead. Rewriting on resume,
     /// pause and foreground return keeps the island pointed at
-    /// 猫乐. (1.1.5 removed the Live Activity island; what remains
+    /// Meowlody. (1.1.5 removed the Live Activity island; what remains
     /// is the system media island, whose tap target iOS decides
     /// from Now Playing ownership — there is no URL to configure.)
     func reassertOwnership(elapsed rawElapsed: TimeInterval, rate: Double) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Local files + WebDAV library for 猫乐. Net-disk services without a
+// Local files + WebDAV library for Meowlody. Net-disk services without a
 // public API （阿里云盘 / 百度网盘 etc.) are deliberately not integrated;
 // any NAS or net-disk that exposes WebDAV works through the server path.
 

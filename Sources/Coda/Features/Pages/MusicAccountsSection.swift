@@ -485,7 +485,7 @@ struct MusicAccountsSection: View {
 
     /// The label spans the row so the whole row, not just its text, is tappable.
     private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        // 与主题模式等行标题同一类：前面一律猫乐蓝图标块，标题同列对齐，
+        // 与主题模式等行标题同一类：前面一律Meowlody 蓝图标块，标题同列对齐，
         // 不再是光秃秃的蓝色符号。
         HStack(spacing: SettingsLayout.iconSpacing) {
             SettingsRowIcon(icon: systemImage)

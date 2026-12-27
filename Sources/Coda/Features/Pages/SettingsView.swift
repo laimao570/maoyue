@@ -2,13 +2,13 @@ import Combine
 import SwiftUI
 
 /// 设置页形态（洋洋视频对照）：分组大卡片（账号管理 / 外观、歌词与交互 /
-/// 播放、音效与歌单 / 车载、耳机与锁屏 / 音源、存储与系统）、猫乐蓝
+/// 播放、音效与歌单 / 车载、耳机与锁屏 / 音源、存储与系统）、Meowlody 蓝
 /// #1A6EE0 图标、右侧状态值 + 箭头、每行只留标题（解释点标题才浮现）、
 /// 大标题默认全部折叠、没有箭头、点大标题才展开下方标题（最上面有说明）；三级文字各自对齐
 /// （大标题一列、行标题一列、解释与行标题同列、右侧值一列）；
 /// 左上快捷插件面板入口、
 /// 顶部「完成」由呈现方（Home/Library/Search 的 sheet）提供。
-/// 只重排呈现：原有设置项一项不丢，视频里猫乐没有的功能不放假入口。
+/// 只重排呈现：原有设置项一项不丢，视频里Meowlody没有的功能不放假入口。
 struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsManager
     @EnvironmentObject private var account: AccountStore
@@ -181,7 +181,7 @@ struct SettingsView: View {
                 SettingsCollapsibleSection("车载、耳机与锁屏") {
                     #if os(iOS)
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
-                                      subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给猫乐，点按岛会打开别的软件；想要岛归猫乐请关闭此开关。",
+                                      subtitle: "开启后，打开其他应用的音频不会打断正在播放的歌曲。但混音时系统不会把灵动岛和锁屏卡给Meowlody，点按岛会打开别的软件；想要岛归Meowlody请关闭此开关。",
                                       isOn: $settings.allowMixWithOtherApps)
                     SettingsToggleRow(icon: "photo.on.rectangle.angled", title: "锁屏大海报",
                                       subtitle: "默认关闭：没有官方动态封面的歌，锁屏只显示小封面，点封面才展开大图。开启后这类歌锁屏自动变成全屏大海报。官方动态封面不受此开关影响。",
@@ -193,7 +193,7 @@ struct SettingsView: View {
                             .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                     } label: {
                         SettingsRowLabel(icon: "rectangle.on.rectangle", title: "桌面与锁屏小组件",
-                                         subtitle: "长按桌面或锁屏添加「猫乐正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
+                                         subtitle: "长按桌面或锁屏添加「Meowlody正在播放」小组件，显示封面与当前歌词。未签名 IPA 经部分签名工具重签后，App Group 可能被替换或移除，小组件会显示占位；巨魔（TrollStore）安装不受影响。")
                     }
                     SettingsInfoRow(icon: "car", title: "车载 CarPlay",
                                     subtitle: "CarPlay 需签名证书开通车载权限才会在车机上出现；未签名包直接装通常没有。锁屏与灵动岛显示在「播放器界面」里设置。")
@@ -249,7 +249,7 @@ struct SettingsView: View {
                 // 关于收进二级页（洋洋定版）：主页只留一行入口，
                 // 版本/更新/链接/致谢/许可证/免责声明都在二级页。
                 SettingsCollapsibleSection("关于") {
-                    navRow(.about, icon: "info.circle", title: "关于猫乐",
+                    navRow(.about, icon: "info.circle", title: "关于 Meowlody",
                            value: AppAboutInfo().version)
                 }
             }
@@ -285,7 +285,7 @@ struct SettingsView: View {
                 }
                 .pageFormStyle()
                 .tint(Theme.accent)
-                .navigationTitle("关于猫乐")
+                .navigationTitle("关于 Meowlody")
                 .sheet(isPresented: $showsDisclaimer) { DisclaimerView() }
             case .licenses:
                 OpenSourceLicensesView()
@@ -330,7 +330,7 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - 视频形态行组件（猫乐蓝图标、只留标题、点标题浮现解释、右侧状态值）
+// MARK: - 视频形态行组件（Meowlody 蓝图标、只留标题、点标题浮现解释、右侧状态值）
 
 /// 设置页三级对齐的统一尺寸：大标题一列、行标题一列（图标 34 + 间距 13）、
 /// 解释与行标题同列、右侧值（跟随系统 / 镜影流光这类）固定宽右对齐一列。
@@ -401,7 +401,7 @@ struct SettingsTitlePressStyle: ButtonStyle {
     }
 }
 
-/// 行首猫乐蓝图标块：所有行标题（主题模式、歌曲缓存、上限、同步等同一类）
+/// 行首Meowlody 蓝图标块：所有行标题（主题模式、歌曲缓存、上限、同步等同一类）
 /// 前面的图标一律用这一块——同尺寸、同蓝底、同白字重，行标题因此同列对齐。
 struct SettingsRowIcon: View {
     let icon: String
@@ -601,7 +601,7 @@ struct SettingsInfoRow: View {
 
 #if os(iOS)
 /// 快捷插件面板（视频形态）：常用快捷入口 / 锁屏、灵动岛与车机 /
-/// 快捷工具箱双列彩色小卡 / 维护与诊断。只放猫乐真实已有的功能与诊断，
+/// 快捷工具箱双列彩色小卡 / 维护与诊断。只放Meowlody真实已有的功能与诊断，
 /// 视频里没有对应功能的（K 歌、升降调、投屏、聚合漫游等）不放假入口。
 struct SettingsQuickPanelView: View {
     @EnvironmentObject private var settings: SettingsManager
@@ -676,7 +676,7 @@ struct SettingsQuickPanelView: View {
                                       subtitle: "系统卡歌手行逐句显示当前歌词，歌名行不变；关闭则恢复显示歌手。",
                                       isOn: $settings.lockScreenLyricArtistEnabled)
                     SettingsToggleRow(icon: "airpodspro", title: "允许与其他应用同时播放",
-                                      subtitle: "混音开启时系统不会把灵动岛和锁屏卡给猫乐；想要岛归猫乐请关闭。",
+                                      subtitle: "混音开启时系统不会把灵动岛和锁屏卡给Meowlody；想要岛归Meowlody请关闭。",
                                       isOn: $settings.allowMixWithOtherApps)
                     Button {
                         PlayerService.shared.reactivatePlaybackSession()

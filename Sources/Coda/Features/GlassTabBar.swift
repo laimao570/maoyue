@@ -468,7 +468,7 @@ struct IOSMiniPlayerBar: View {
                             .lineLimit(1)
                             .contentTransition(.opacity)
                     } else {
-                        Text(player.currentTrack?.artistNames ?? "猫乐")
+                        Text(player.currentTrack?.artistNames ?? "Meowlody")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

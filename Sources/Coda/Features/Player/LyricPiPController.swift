@@ -306,14 +306,14 @@ final class LyricPiPController: NSObject, ObservableObject {
                 ? track.name
                 : "\(track.name) · \(track.artistNames)"
         } else {
-            title = "猫乐"
+            title = "Meowlody"
         }
 
         guard let lyrics = player.lyrics, !lyrics.lines.isEmpty else {
             let fallback = (player.lyrics?.isInstrumental == true)
                 ? "纯音乐，请欣赏" : "暂无歌词"
             return FrameContent(title: title,
-                                current: track?.name ?? "猫乐",
+                                current: track?.name ?? "Meowlody",
                                 next: fallback)
         }
 
@@ -333,7 +333,7 @@ final class LyricPiPController: NSObject, ObservableObject {
         let first = lines.first?.text
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return FrameContent(title: title,
-                            current: track?.name ?? "猫乐",
+                            current: track?.name ?? "Meowlody",
                             next: first)
     }
 

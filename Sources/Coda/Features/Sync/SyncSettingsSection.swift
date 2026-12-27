@@ -29,7 +29,7 @@ struct SyncSettingsSection: View {
                 Button {
                     showDirectoryPicker = true
                 } label: {
-                    // 与同步行同一类标题：前面同样带猫乐蓝图标块，不裸奔。
+                    // 与同步行同一类标题：前面同样带Meowlody 蓝图标块，不裸奔。
                     HStack(spacing: SettingsLayout.iconSpacing) {
                         SettingsRowIcon(icon: "arrow.clockwise.circle.fill")
                         Text("重新连接")
