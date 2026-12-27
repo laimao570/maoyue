@@ -184,14 +184,20 @@ struct MaoyueWidgetView: View {
         .overlay { coverTapZone }
     }
 
-    /// Big-poster style: artwork fills the whole widget, title and
-    /// lyric overlaid on a bottom scrim.
+    /// Big-poster style: artwork fills the whole widget edge to
+    /// edge (aspect-fill, center-cropped, never stretched), title
+    /// and lyric overlaid on a bottom scrim. Full-bleed relies on
+    /// `contentMarginsDisabled` in the configuration; without it
+    /// iOS 17+ insets the content and the blurred background shows
+    /// as a border around the cover.
     private var poster: some View {
         ZStack(alignment: .bottomLeading) {
             if let artwork {
                 Image(uiImage: artwork)
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
             }
             LinearGradient(
                 colors: [.clear, .black.opacity(0.72)],
@@ -277,6 +283,9 @@ struct MaoyueWidgetView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Content margins are disabled for the full-bleed poster;
+        // keep the lock-screen text off the edges ourselves.
+        .padding(.horizontal, 6)
     }
 
     private var lockScreenCover: some View {
@@ -324,6 +333,9 @@ struct MaoyueWidgetView: View {
                 .lineLimit(2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // Same inset the system content margins used to provide,
+        // now that they are disabled for the full-bleed poster.
+        .padding(16)
     }
 
     private var homeMedium: some View {
@@ -358,6 +370,9 @@ struct MaoyueWidgetView: View {
             }
             Spacer(minLength: 0)
         }
+        // Same inset the system content margins used to provide,
+        // now that they are disabled for the full-bleed poster.
+        .padding(16)
     }
 
     @ViewBuilder
@@ -393,6 +408,23 @@ struct MaoyueNowPlayingWidget: Widget {
             .systemSmall, .systemMedium,
             .accessoryRectangular, .accessoryCircular, .accessoryInline,
         ])
+        .maoyueFullBleed()
+    }
+}
+
+extension WidgetConfiguration {
+    /// iOS 17+ insets widget content by default margins, which
+    /// shrinks the big-poster cover and leaves the background
+    /// showing as a border. Disable the margins so the poster
+    /// fills the whole widget; the other styles pad themselves.
+    /// On iOS 16 there are no default margins to disable.
+    @WidgetConfigurationBuilder
+    func maoyueFullBleed() -> some WidgetConfiguration {
+        if #available(iOSApplicationExtension 17.0, *) {
+            contentMarginsDisabled()
+        } else {
+            self
+        }
     }
 }
 
