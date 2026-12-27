@@ -294,7 +294,12 @@ final class MusicAccountManager: ObservableObject {
         try persist(accounts + [item])
     }
 
-    func select(_ item: MusicAccount) async throws {
+    /// `afterSwitch` runs synchronously once the new session is in place
+    /// and the old playback has been reset, before the new account's
+    /// library bootstrap is awaited. Playing a song there replaces the
+    /// current track in the same runloop, so the mini player never
+    /// disappears while switching accounts to play.
+    func select(_ item: MusicAccount, preservePlayback: Bool = false, afterSwitch: (() -> Void)? = nil) async throws {
         guard !isSwitching, item.id != currentID else { return }
         try rememberCurrent()
         isSwitching = true
@@ -307,7 +312,7 @@ final class MusicAccountManager: ObservableObject {
         case .bodian: try BodianMusicAPI.shared.restore(item.credentials)
         case .kugou: KugouMusicAuth.shared.restore(item.credentials)
         }
-        await activate(item.provider)
+        await activate(item.provider, preservePlayback: preservePlayback, afterSwitch: afterSwitch)
     }
     func saveAndActivate(provider: MusicProvider, credentials: [String: String], nickname: String) async throws {
         guard provider != .netease, !isSwitching else { throw MusicProviderError.unsupported }
@@ -391,10 +396,55 @@ final class MusicAccountManager: ObservableObject {
         currentID == item.id ? "已登录\(item.nickname)" : "已添加\(item.nickname)，可在账号列表中切换"
     }
 
-    private func activate(_ provider: MusicProvider) async {
-        PlayerService.shared.resetForMusicAccountChange()
+    private func activate(_ provider: MusicProvider, preservePlayback: Bool = false, afterSwitch: (() -> Void)? = nil) async {
+        // Tapping an account avatar/card only switches the browsing
+        // account: the playing song, queue and mini player stay put.
+        // Resetting here paused and cleared the current track, so the
+        // song vanished on every account tap.
+        if !preservePlayback { PlayerService.shared.resetForMusicAccountChange() }
         MusicProviderContext.shared.activate(provider)
-        await AccountStore.shared.changeProvider(provider)
+        AccountStore.shared.prepareProviderChange(provider)
+        afterSwitch?()
+        await AccountStore.shared.bootstrap()
+    }
+
+    // MARK: - Browsing another account's playlist (no switch, no stop)
+
+    /// Loads a saved account's playlist with that account's own credentials
+    /// in isolation. The active account, its session and whatever is
+    /// playing are untouched; the account only becomes active when the
+    /// user actually plays a song from the playlist.
+    func browsePlaylistDetail(id: Int, ownerID: String, summary: PlaylistSummary?) async throws -> NeteaseAPI.PlaylistDetailResponse {
+        guard let owner = accounts.first(where: { $0.id == ownerID }) else {
+            throw MusicProviderError.missingTrack
+        }
+        if owner.id == currentID { return try await NeteaseAPI.playlistDetail(id: id) }
+        if owner.provider == .netease {
+            let client = NeteaseClient(configuration: .ephemeral, persistsCookies: false)
+            client.setCookies(owner.credentials)
+            let data = try await client.eapi("/v6/playlist/detail", ["id": id, "n": 100_000, "s": 8])
+            return try client.decoded(NeteaseAPI.PlaylistDetailResponse.self, from: data)
+        }
+        return try await PlatformMusicAPI.shared.playlistDetail(id: id, browseOwner: owner, summary: summary)
+    }
+
+    func browseSongDetails(ids: [Int], ownerID: String) async throws -> NeteaseAPI.SongDetailResponse {
+        guard let owner = accounts.first(where: { $0.id == ownerID }) else {
+            throw MusicProviderError.missingTrack
+        }
+        if owner.id == currentID { return try await NeteaseAPI.songDetails(ids: ids) }
+        guard owner.provider == .netease else {
+            // Platform playlists return every track in the detail response,
+            // so this only resolves tracks already registered in the catalog.
+            return .init(songs: try ids.map { try PlatformMusicAPI.shared.registeredTrack(id: $0) },
+                         privileges: nil)
+        }
+        guard !ids.isEmpty else { return .init(songs: [], privileges: []) }
+        let client = NeteaseClient(configuration: .ephemeral, persistsCookies: false)
+        client.setCookies(owner.credentials)
+        let c = "[" + ids.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+        let data = try await client.eapi("/v3/song/detail", ["c": c])
+        return try client.decoded(NeteaseAPI.SongDetailResponse.self, from: data)
     }
     func forgetCurrent() throws {
         guard let id = currentID else { return }

@@ -352,7 +352,7 @@ struct SidebarView: View {
     private func selectAccount(_ item: MusicAccount) {
         Task {
             do {
-                try await accountManager.select(item)
+                try await accountManager.select(item, preservePlayback: true)
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }

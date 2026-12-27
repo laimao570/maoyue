@@ -407,7 +407,7 @@ final class NowPlayingManager {
         // immediately instead of waiting for the next track.
         let settings = SettingsManager.shared
         Publishers.MergeMany([settings.$motionCoverEnabled.dropFirst(),
-                              settings.$lyricCoverEnabled.dropFirst(),
+                              settings.$mvCoverEnabled.dropFirst(),
                               settings.$showLyricsTranslation.dropFirst(),
                               settings.$lyricAmbienceEnabled.dropFirst(),
                               settings.$duetLyricsEnabled.dropFirst(),
@@ -570,15 +570,12 @@ final class NowPlayingManager {
             // 512px, because larger static art is what engaged
             // the system's automatic fullscreen presentation
             // (which then upscales and crops the square cover).
-            var url = track.album.picUrl?.resizedImageURL(1536)
+            var url = CoverFallbackResolver.ownCoverURLString(track)?.resizedImageURL(1536)
             if url == nil {
-                // No cover URL on the track: search one, like the player.
-                let query = [track.name, track.artistNames]
-                    .filter { !$0.isEmpty }.joined(separator: " ")
-                if let result = try? await NeteaseAPI.search(query, type: .songs, limit: 6),
-                   let match = result.songs?.first(where: { $0.name == track.name }) ?? result.songs?.first {
-                    url = match.album.picUrl?.resizedImageURL(1536)
-                }
+                // No cover on the track: complete it cross-platform,
+                // strictly matched, like the player page.
+                url = await CoverFallbackResolver.crossPlatformCoverURLString(for: track)?
+                    .resizedImageURL(1536)
             }
             var cover: PlatformImage?
             if let url {
@@ -664,13 +661,25 @@ final class NowPlayingManager {
         }
     }
 
-    /// Lock-screen dynamic cover (iOS 26+): animated video on
-    /// the tall 3:4 key (the only key the iPhone lock screen
-    /// honours; tap the cover to expand), plus the square 1x1
-    /// key where the platform supports it. Only two lock layers:
-    /// 1. official motion (Apple -> NetEase -> QQ), 2. the original
-    /// cover blurred/darkened with lyrics overlaid in the middle. The official
-    /// MV layer is player-page only now, never on the lock screen.
+    /// Lock-screen dynamic cover (iOS 26+). The 锁屏大海报 switch
+    /// owns the presentation for EVERY layer, official motion and
+    /// MV included (device 2026-12-27, 《你瞒我瞒》: switch off
+    /// yet an auto-fullscreen cropped poster, because only the
+    /// framed still was gated and the official/MV layer still
+    /// mounted the tall key): switch on mounts the tall 3:4 key
+    /// (iOS presents it as the fullscreen poster) with the
+    /// complete frame fitted over a blurred fill, never cropped;
+    /// switch off mounts only the square 1x1 key (small-cover
+    /// presentation; the iPhone lock screen ignores it and shows
+    /// the small static cover, tap to expand) and strips any
+    /// tall artwork a previous state left mounted. Lock layers,
+    /// best first: 1. official motion (Apple -> NetEase -> QQ),
+    /// 2. the official MV highlight short loop, 3. framed poster
+    /// (switch on) / static cover. iOS animated artwork only
+    /// loops a short file on the
+    /// system's own clock — it cannot play a whole MV in sync with
+    /// the song — so the lock screen gets the ~10 s MV highlight
+    /// loop for the current song, never the full MV.
     ///
     /// Two phases, shared with the player page through CoverWorkGate:
     /// 1. Cache phase (instant, no settle wait): the best cached
@@ -702,8 +711,8 @@ final class NowPlayingManager {
                 self?.scheduleTokenRecovery(generation: generation)
             }
         }
-        /// True only when the tall (lock-screen) variant really
-        /// mounted. The lyric layer is cancelled only then: an
+        /// True only when the variant the poster switch selects
+        /// really mounted. The lyric layer is cancelled only then: an
         /// official file whose conversion/mount fails must not
         /// take the working lyric layer down with it and leave
         /// the static cover for the rest of the song. Cancelling
@@ -714,20 +723,31 @@ final class NowPlayingManager {
                 generation: generation)
             if mounted, source == "official" || source == "motion" {
                 cancelLyricCover()
-                // The official layer owns the lock screen now: a
-                // later seek/resume realign must not resurrect
-                // the lyric layer over it.
+                // This layer owns the lock screen now: a later
+                // seek/resume realign must not resurrect the
+                // lyric layer over it.
                 lyricContext = nil
-                Self.recordLockDiagnostic("官方动态已挂载")
+                let presentation = settings.lockPosterEnabled
+                    ? "大海报完整画面" : "小封面，开关关不自动全屏"
+                Self.recordLockDiagnostic("官方动态已挂载（\(presentation)）")
             }
             return mounted
         }
 
+        // Poster switch off: strip the tall key NOW, before any
+        // lookup. Toggling off used to leave the previous tall
+        // layer (framed still, official, MV) on screen for the
+        // whole lookup — and forever when the chain returned
+        // early — so the lock screen stayed an auto-fullscreen
+        // poster with the switch off. The square variant (small
+        // cover) mounts below when a layer is found.
+        if !settings.lockPosterEnabled {
+            removeTallAnimatedArtwork()
+        }
         // Both layers off: drop any animated artwork a previous
         // setting mounted, or its segment keeps looping forever.
-        if !settings.motionCoverEnabled, !lockLyricCoverEnabled,
-           !settings.lockPosterEnabled {
-            Self.recordLockDiagnostic("官方动态与封面歌词开关均关闭，不挂锁屏层")
+        if !settings.motionCoverEnabled, !settings.lockPosterEnabled {
+            Self.recordLockDiagnostic("官方动态关闭，锁屏静态小封面")
             clearAnimatedArtwork()
             return
         }
@@ -752,15 +772,15 @@ final class NowPlayingManager {
                 Self.recordLockDiagnostic("锁屏大海报已挂载（开关开启）")
             }
         }
-        // 开关关时不挂 framed-cover animated layer: mounting a still
-        // 1080x1440 loop on the tall animated key made iOS
+        // 开关关时不挂 framed-cover animated layer, and the
+        // official/MV layers below mount square-only (see
+        // setAnimatedArtwork): ANY tall-key animated artwork —
+        // still loop, official motion, MV highlight — makes iOS
         // present the lock screen as an automatic fullscreen
-        // poster (device: 《遐想》auto-fullscreen). Policy is
-        // tap-to-expand with a small static cover, so songs
-        // without official motion keep the 512px static
-        // artwork only; official motion below still mounts.
-        // Whether the system auto-expands official animated
-        // artwork is iOS's decision and cannot be opted out.
+        // poster (device: 《遐想》, 《你瞒我瞒》). Switch off is
+        // the small-cover presentation for every layer; the
+        // 512px static artwork is what the lock screen shows,
+        // tap to expand.
         // Lyric layer first (1.1.7): with no cached official motion,
         // start the lyric cover immediately instead of after the
         // official lookups. Previously a song with no official
@@ -790,10 +810,11 @@ final class NowPlayingManager {
 
         guard await CoverWorkGate.waitUntilSettled(token), current() else { return }
 
+
         // 1. Official motion: Apple -> NetEase -> QQ. A found file
-        // that fails to mount does not end the chain: the lyric
-        // layer below (already running, or started at the end)
-        // stays the lock screen instead of the static cover.
+        // that fails to mount does not end the chain: the MV
+        // highlight (or lyric layer) below stays the lock screen
+        // instead of the static cover.
         if settings.motionCoverEnabled {
             if let url = await withTimeout(15, { await MotionCoverStore.shared.video(for: track, token: token) }) {
                 guard current() else { return }
@@ -806,6 +827,7 @@ final class NowPlayingManager {
             }
             guard current() else { return }
         }
+
 
         if mountedLowerLayer { return }
         // No official motion. 锁屏大海报开：装裱循环留作大海报；
@@ -821,8 +843,11 @@ final class NowPlayingManager {
             return
         }
         if !lockLyricCoverEnabled {
-            clearAnimatedArtwork()
-            Self.recordLockDiagnostic("无官方动态，锁屏静态小封面（不自动全屏）")
+            // Nothing dynamic for this song (no official, no MV):
+            // drop any animated layer a previous state mounted so
+            // the lock screen cannot keep looping another song's.
+            if !mountedPoster { clearAnimatedArtwork() }
+            Self.recordLockDiagnostic("无官方动态，锁屏静态小封面（不自动全屏，MV 不上锁屏）")
             return
         }
         // 2. Cover + lyrics: first segment mounts as soon as it
@@ -1572,40 +1597,57 @@ final class NowPlayingManager {
         guard #available(iOS 26, *) else { return }
         let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
         let squareKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
-        guard info[tallKey] != nil || info[squareKey] != nil else { return }
+        guard info[tallKey] != nil || info[squareKey] != nil else {
+            mountedArtworkIDs = [:]
+            return
+        }
         info[tallKey] = nil
         info[squareKey] = nil
         mountedArtworkIDs = [:]
         publishInfo(reason: "清除动态封面")
     }
 
-    /// Mounts one video as animated artwork on every key the
-    /// platform supports. The iPhone lock screen only honours the
-    /// tall 3:4 key (MPNowPlayingInfoProperty3x4AnimatedArtwork);
-    /// the square 1x1 key is ignored there, which is why mounting
-    /// square-only in 1.1.5 killed the lock-screen dynamic cover
-    /// entirely. So the tall key is always mounted when supported,
-    /// and the square key too when the platform lists it (the
-    /// system picks the variant it wants). Tap-to-expand is the
-    /// system's presentation; the static artwork stays a small
-    /// 512px image so nothing here asks for auto-fullscreen.
+    /// Strips only the tall (poster) key, leaving any square
+    /// small-cover artwork. Called the moment the poster switch
+    /// is off so a previously mounted tall layer cannot keep
+    /// the lock screen in auto-fullscreen poster presentation.
+    private func removeTallAnimatedArtwork() {
+        guard #available(iOS 26, *) else { return }
+        let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
+        guard info[tallKey] != nil else {
+            mountedArtworkIDs[tallKey] = nil
+            return
+        }
+        info[tallKey] = nil
+        mountedArtworkIDs[tallKey] = nil
+        publishInfo(reason: "锁屏大海报关，撤竖版动态封面")
+    }
+
+    /// Mounts one video as animated artwork on exactly ONE key,
+    /// chosen by the 锁屏大海报 switch — the single choke point
+    /// every lock layer (official, MV, framed, lyric) passes
+    /// through, so no layer can bypass the switch:
+    /// - Switch ON: the tall 3:4 key only. The iPhone lock
+    ///   screen honours it as the auto-fullscreen poster.
+    /// - Switch OFF: the square 1x1 key only. The iPhone lock
+    ///   screen ignores it (mounting square-only in 1.1.5 killed
+    ///   the lock dynamic cover entirely), so the lock screen
+    ///   keeps the small 512px static cover, tap to expand —
+    ///   the small-cover presentation, official/MV included.
+    /// The opposite key is stripped in the same publish, so a
+    /// variant mounted under the other switch state (or a
+    /// previous layer) never lingers beside the new one.
     ///
     /// Asset aspect must match its key or the system ignores it:
-    /// a native 3:4 video mounts as-is, anything else (square
-    /// NetEase covers, wide MV highlights) is converted once to a
-    /// cached 720x960 full-bleed file: scale-to-fill centred, so
-    /// no blurred top/bottom bands and nothing stretched. Same
-    /// for the square variant at 720x720.
-    ///
-    /// The tall variant publishes FIRST and the square variant
-    /// follows in the background: converting a lyric segment to
-    /// square is a full re-encode of every 8 s segment, and
-    /// waiting for it before publishing (the old order) delayed
-    /// every lock-screen mount by that encode and starved the
-    /// next segment's render of CPU. Returns whether the tall
-    /// variant mounted (or the square one, on a platform without
-    /// the tall key), so callers can fall back to the lyric layer
-    /// when an official file fails to mount.
+    /// a native-ratio video mounts as-is; anything else (square
+    /// NetEase covers, wide MV highlights, tall Apple covers
+    /// fitted to square) is converted once to a cached file
+    /// with the COMPLETE frame fitted over a blurred, darkened
+    /// fill of itself — never scale-to-fill cropped (the old
+    /// conversion cut 12.5% off each side of a square cover and
+    /// ~44% off a wide MV: the 《你瞒我瞒》 edge crop), never
+    /// stretched. Returns whether the chosen variant mounted,
+    /// so callers can fall through when a file fails to mount.
     @discardableResult
     private func setAnimatedArtwork(video: URL, source: String, key: String, cover: UIImage, generation: Int) async -> Bool {
         guard #available(iOS 26, *) else { return false }
@@ -1614,6 +1656,14 @@ final class NowPlayingManager {
                 && !Task.isCancelled
         }
         guard stillCurrent() else { return false }
+        // Read the switch at mount time, not lookup time: a
+        // toggle during a long official/MV lookup must not let
+        // the finishing mount resurrect the poster (the toggle
+        // also re-applies with a fresh generation, this is the
+        // second guard). The framed still loop exists only for
+        // the poster; with the switch off it mounts nowhere.
+        let posterEnabled = SettingsManager.shared.lockPosterEnabled
+        if source == "framed", !posterEnabled { return false }
         let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
         let tallKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
         let squareKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
@@ -1622,8 +1672,15 @@ final class NowPlayingManager {
             Self.recordLockDiagnostic("系统不支持动态封面键（supported 为空）")
             return false
         }
-        if !supported.contains(tallKey) {
-            Self.recordLockDiagnostic("系统只支持方形动态封面键，锁屏可能不显示")
+        if posterEnabled, !supported.contains(tallKey) {
+            Self.recordLockDiagnostic("系统只支持方形动态封面键，锁屏大海报可能不显示")
+        }
+        if !posterEnabled, !supported.contains(squareKey) {
+            // No square key to mount small on: mount nothing
+            // rather than the tall poster the switch forbids.
+            removeTallAnimatedArtwork()
+            Self.recordLockDiagnostic("锁屏大海报关且系统不支持方形动态封面键，锁屏静态小封面")
+            return false
         }
         // Validate the file BEFORE claiming a mount. The old
         // path defaulted an unreadable file's aspect to 0.75,
@@ -1645,13 +1702,14 @@ final class NowPlayingManager {
         // SQUARE official dynamic is worse than no dynamic.
         // NetEase serves some old albums a 720x720, ~300kbps
         // AI-animated cover (faces/hair warp, cover text turns
-        // to mush); reframed to 720x960 and upscaled by the
+        // to mush); fitted to the poster and upscaled by the
         // system to full width it only gets blurrier. Reject
         // square official files that are low-bitrate or truly
-        // low-resolution and let the caller fall through to
-        // the framed complete cover. Tall official files
-        // (Apple) and sharp square files (high bitrate) pass;
-        // our own framed/lyric renders are never gated.
+        // low-resolution and let the caller fall through (MV
+        // loop, framed complete cover when the poster switch
+        // is on, else the small static cover). Tall official
+        // files (Apple) and sharp square files (high bitrate)
+        // pass; our own framed/lyric renders are never gated.
         if source == "official" || source == "motion",
            abs(ratio - 1) <= 0.06 {
             let minSide = min(probe.width, probe.height)
@@ -1659,7 +1717,7 @@ final class NowPlayingManager {
             if probe.bitrate < 700_000 || minSide < 600 {
                 Self.noteMount("官方动态被质量门槛拒绝（方形低清 "
                     + "\(probe.width)x\(probe.height) \(kbps)kbps），"
-                    + "改显示完整封面装裱层")
+                    + "改走下一层完整封面")
                 Self.recordLockDiagnostic(
                     "官方动态方形低清（\(probe.width)x\(probe.height) "
                     + "\(kbps)kbps）已拒绝，锁屏显示完整封面")
@@ -1673,8 +1731,12 @@ final class NowPlayingManager {
         // (including "already mounted").
         func mountVariant(_ variantKey: String, targetSize: CGSize,
                           nativeRatio: Double) async -> Bool {
+            let oppositeKey = variantKey == tallKey ? squareKey : tallKey
             let url: URL
-            if abs(ratio - nativeRatio) <= 0.06 {
+            // Tight native tolerance: a merely near-ratio file
+            // (4:5 on the 3:4 key) mounted as-is is cropped or
+            // stretched by the system; converting fits it whole.
+            if abs(ratio - nativeRatio) <= 0.02 {
                 url = video
             } else if let converted = await Self.convertedVersion(
                 of: video, targetSize: targetSize) {
@@ -1686,7 +1748,7 @@ final class NowPlayingManager {
             }
             guard stillCurrent() else { return false }
             guard let finalProbe = await Self.probeAsset(url),
-                  abs(finalProbe.ratio - nativeRatio) <= 0.06 else {
+                  abs(finalProbe.ratio - nativeRatio) <= 0.02 else {
                 // A corrupt converted cache would otherwise be
                 // reused (and refused) for this song forever.
                 if url != video { try? FileManager.default.removeItem(at: url) }
@@ -1702,7 +1764,17 @@ final class NowPlayingManager {
             let artworkID = Self.artworkID(
                 key: key, source: source, targetSize: targetSize,
                 identity: Self.fileIdentity(url))
-            if mountedArtworkIDs[variantKey] == artworkID { return true }
+            if mountedArtworkIDs[variantKey] == artworkID {
+                // Already mounted, but an opposite-key variant
+                // from the other switch state may still sit
+                // beside it and win the presentation.
+                if info[oppositeKey] != nil {
+                    info[oppositeKey] = nil
+                    mountedArtworkIDs[oppositeKey] = nil
+                    publishInfo(reason: "动态封面挂载(\(source))")
+                }
+                return true
+            }
             guard let preview = await Self.previewImage(
                 for: url, targetSize: targetSize) else {
                 // No first frame, no mount: a cover-filled
@@ -1741,34 +1813,36 @@ final class NowPlayingManager {
                     return staged
                 }
             )
+            // Strip the opposite key in the same write: tall
+            // and square variants of (possibly different)
+            // layers must never coexist, or the system picks
+            // the presentation the switch did not ask for.
+            info[oppositeKey] = nil
+            mountedArtworkIDs[oppositeKey] = nil
             mountedArtworkIDs[variantKey] = artworkID
             Self.noteMount("\(source) id=\(artworkID) \(finalProbe.description)"
+                + (variantKey == tallKey ? "（大海报竖版）" : "（小封面方形）")
                 + (finalProbe.duration > 30
                     ? "（超系统偏好的 30s，系统可能忽略）" : ""))
             publishInfo(reason: "动态封面挂载(\(source))")
             return true
         }
 
-        var tallMounted = false
-        if supported.contains(tallKey) {
-            tallMounted = await mountVariant(
+        // Exactly one variant, per the switch (see the doc
+        // comment). Publishing both keys let the tall variant
+        // force the fullscreen poster with the switch off, and
+        // a second now-playing write can restart the video
+        // from frame zero behind the song.
+        if posterEnabled, supported.contains(tallKey) {
+            return await mountVariant(
                 tallKey, targetSize: CGSize(width: 720, height: 960),
                 nativeRatio: 0.75)
         }
-        guard stillCurrent() else { return tallMounted }
-        // Tall mounted: do NOT also publish the square variant.
-        // Its background re-encode lands seconds later and the
-        // second now-playing write can restart the tall video
-        // from frame zero, replaying the segment behind the
-        // song. The iPhone lock screen only honours the tall
-        // key anyway; square is only for platforms without it.
-        if !supported.contains(tallKey), supported.contains(squareKey) {
-            let squareMounted = await mountVariant(
-                squareKey, targetSize: CGSize(width: 720, height: 720),
-                nativeRatio: 1)
-            return squareMounted
-        }
-        return tallMounted
+        // Switch off (square-only small cover), or switch on
+        // on a platform without the tall key.
+        return await mountVariant(
+            squareKey, targetSize: CGSize(width: 720, height: 720),
+            nativeRatio: 1)
     }
 
     private struct AssetProbe {
@@ -1893,17 +1967,19 @@ final class NowPlayingManager {
     /// frame scaled to fit and centred over a blurred, darkened
     /// fill of itself. No content cropped, nothing stretched.
     /// Cached by file identity + target size so each cover is
-    /// converted once; the v2 cache names keep 1.1.5's centre-crop
-    /// square files from ever being reused here.
+    /// converted once; the v4 cache names keep the v3
+    /// scale-to-fill centre-crop files (square covers losing
+    /// both edges, wide MVs losing nearly half the frame) from
+    /// ever being reused here.
     private static func convertedVersion(of url: URL, targetSize: CGSize) async -> URL? {
         let identity = fileIdentity(url)
             + "|\(Int(targetSize.width))x\(Int(targetSize.height))"
         var hash: UInt64 = 1469598103934665603
         for byte in identity.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("artwork-v3", isDirectory: true)
+            .appendingPathComponent("artwork-v4", isDirectory: true)
         let output = directory.appendingPathComponent(
-            "artwork-v3-\(Int(targetSize.width))x\(Int(targetSize.height))-\(String(hash, radix: 16)).mp4")
+            "artwork-v4-\(Int(targetSize.width))x\(Int(targetSize.height))-\(String(hash, radix: 16)).mp4")
         if FileManager.default.fileExists(atPath: output.path) { return output }
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
@@ -1926,23 +2002,40 @@ final class NowPlayingManager {
                     to: CGRect(origin: .zero, size: targetSize)), context: nil)
                 return
             }
-            // Full-bleed scale-to-fill, centred: the old
-            // fit-over-blurred-fill left large blurred bands
-            // above/below a square cover on the tall lock key,
-            // which looked squashed and awkward on device.
-            // Aspect is preserved (never stretched); only the
-            // overflowing edges are cropped, like a wallpaper.
+            // Complete frame fitted whole over a blurred,
+            // darkened fill of itself. Scale-to-fill cropping
+            // (the previous reframing) cut the sides off square
+            // official covers and nearly half of wide MV frames
+            // — faces and cover text clipped at the poster
+            // edges on device. The blurred bands are the price
+            // of showing the whole picture; nothing is cropped
+            // and nothing is stretched.
             let frame = source.transformed(by: CGAffineTransform(
                 translationX: -extent.origin.x, y: -extent.origin.y))
+            func placed(scale: CGFloat) -> CIImage {
+                frame.transformed(
+                    by: CGAffineTransform(scaleX: scale, y: scale)
+                        .concatenating(CGAffineTransform(
+                            translationX: (targetSize.width - extent.width * scale) / 2,
+                            y: (targetSize.height - extent.height * scale) / 2)))
+            }
+            let canvas = CGRect(origin: .zero, size: targetSize)
             let fillScale = max(targetSize.width / extent.width,
                                 targetSize.height / extent.height)
-            let filled = frame.transformed(
-                by: CGAffineTransform(scaleX: fillScale, y: fillScale)
-                    .concatenating(CGAffineTransform(
-                        translationX: (targetSize.width - extent.width * fillScale) / 2,
-                        y: (targetSize.height - extent.height * fillScale) / 2)))
-            request.finish(with: filled
-                .cropped(to: CGRect(origin: .zero, size: targetSize)), context: nil)
+            let background = placed(scale: fillScale)
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: 24)
+                .applyingFilter("CIColorControls", parameters: [
+                    kCIInputBrightnessKey: -0.28,
+                    kCIInputSaturationKey: 0.82,
+                ])
+                .cropped(to: canvas)
+            let fitScale = min(targetSize.width / extent.width,
+                               targetSize.height / extent.height)
+            let foreground = placed(scale: fitScale)
+            request.finish(with: foreground
+                .composited(over: background)
+                .cropped(to: canvas), context: nil)
         }
         videoComposition.renderSize = targetSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
@@ -1986,8 +2079,10 @@ final class NowPlayingManager {
     /// key: the complete cover (never cropped, never stretched)
     /// centred over a blurred, darkened fill of itself, at
     /// 1080x1440 so the lock screen does not upscale it. This
-    /// is the no-official-motion lock layer, and the layer
-    /// shown while the official lookup is still running.
+    /// is the no-official-motion lock layer while the poster
+    /// switch is ON, and the layer shown while the official
+    /// lookup is still running; switch off mounts it nowhere
+    /// (setAnimatedArtwork refuses the framed source).
     /// Cached by cover content; each cover renders once.
     private static func framedCoverVideo(cover: UIImage) async -> URL? {
         guard let jpeg = cover.jpegData(compressionQuality: 0.85)
@@ -2004,7 +2099,7 @@ final class NowPlayingManager {
         }
         let directory = FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("framed-cover-v2", isDirectory: true)
+            .appendingPathComponent("framed-cover-v3", isDirectory: true)
         let output = directory.appendingPathComponent(
             "framed-\(String(hash, radix: 16)).mp4")
         if FileManager.default.fileExists(atPath: output.path) {
@@ -2053,16 +2148,29 @@ final class NowPlayingManager {
 
     private nonisolated static func framedCoverImage(
         cover: UIImage, size: CGSize) -> UIImage? {
-        // Full-bleed scale-to-fill centred crop. The old inset
-        // complete-cover-over-blur left big blurred bands above
-        // and below square covers (device feedback: awkward,
-        // squashed-looking). Aspect preserved, never stretched.
+        // Complete cover fitted whole, centred over a blurred,
+        // darkened fill of itself. Scale-to-fill cropping (the
+        // framed-cover-v2 render) cut both edges off square
+        // covers — faces and cover text clipped at the poster
+        // edges on device; the v3 cache directory above keeps
+        // those cropped loops from being reused. Aspect
+        // preserved, never stretched, nothing cropped.
+        guard cover.size.width > 0, cover.size.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format)
-            .image { _ in
-                let scale = max(size.width / cover.size.width,
+            .image { context in
+                if let blurred = blurredFill(cover: cover, size: size) {
+                    UIImage(cgImage: blurred).draw(
+                        in: CGRect(origin: .zero, size: size))
+                } else {
+                    UIColor.black.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
+                UIColor.black.withAlphaComponent(0.22).setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                let scale = min(size.width / cover.size.width,
                                 size.height / cover.size.height)
                 let drawn = CGSize(width: cover.size.width * scale,
                                    height: cover.size.height * scale)
@@ -2071,6 +2179,32 @@ final class NowPlayingManager {
                     y: (size.height - drawn.height) / 2,
                     width: drawn.width, height: drawn.height))
             }
+    }
+
+    /// The cover scaled to fill `size`, Gaussian-blurred, as the
+    /// poster's backdrop. Nil when Core Image cannot render it
+    /// (the caller falls back to a dark backdrop).
+    private nonisolated static func blurredFill(
+        cover: UIImage, size: CGSize) -> CGImage? {
+        guard let cgImage = cover.cgImage else { return nil }
+        let source = CIImage(cgImage: cgImage)
+        let extent = source.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let scale = max(size.width / extent.width,
+                        size.height / extent.height)
+        let filled = source
+            .transformed(by: CGAffineTransform(
+                translationX: -extent.origin.x, y: -extent.origin.y))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(
+                    translationX: (size.width - extent.width * scale) / 2,
+                    y: (size.height - extent.height * scale) / 2)))
+        let blurred = filled
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 36)
+            .cropped(to: CGRect(origin: .zero, size: size))
+        return CIContext().createCGImage(
+            blurred, from: CGRect(origin: .zero, size: size))
     }
 
     /// Encodes one still frame as a 4-second H.264 loop (6 fps

@@ -252,6 +252,23 @@ struct LibraryView: View {
                         homePlaylistShelf(playlists, owner: item)
                     }
                 }
+                if account.provider.supports(.playlistSubscriptions) || !account.subscribedPlaylists.isEmpty {
+                    SectionHeader(title: "收藏的歌单", action: {
+                        openDestination(.librarySection(.subscribedPlaylists))
+                    }).padding(.horizontal, 16)
+                    if account.subscribedPlaylists.isEmpty {
+                        emptyNote("暂无收藏歌单").padding(.horizontal, 16)
+                    } else {
+                    ProfileDetailCoverShelf(itemCount: account.subscribedPlaylists.count, resetKey: account.subscribedPlaylists.first?.id) { visibleCount in
+                        ForEach(account.subscribedPlaylists.prefix(visibleCount)) { playlist in
+                            NavigationLink(value: Destination.playlist(playlist.id)) {
+                                PlaylistCoverCard(playlist: playlist, subtitle: "\(playlist.trackCount) 首")
+                            }
+                            .buttonStyle(.interactiveCard)
+                        }
+                    }
+                    }
+                }
                 if account.provider.supports(.collectionAlbums) || !account.likedAlbums.isEmpty {
                     SectionHeader(title: "收藏的专辑", action: {
                         openDestination(.librarySection(.albums))
@@ -389,7 +406,7 @@ struct LibraryView: View {
                     Button {
                         guard !selected else { return }
                         Task {
-                            do { try await accountManager.select(item) }
+                            do { try await accountManager.select(item, preservePlayback: true) }
                             catch { ToastCenter.shared.show(error.localizedDescription) }
                         }
                     } label: {
@@ -462,17 +479,13 @@ struct LibraryView: View {
         ProfileDetailCoverShelf(itemCount: playlists.count, resetKey: playlists.first?.id) { visibleCount in
             ForEach(playlists.prefix(visibleCount)) { playlist in
                 Button {
+                    // Browsing another account's playlist must not switch
+                    // accounts or stop the current song; the account only
+                    // switches when a song in it is actually played.
                     if owner.id == accountManager.currentID {
                         openDestination(.playlist(playlist.id))
                     } else {
-                        Task {
-                            do {
-                                try await accountManager.select(owner)
-                                openDestination(.playlist(playlist.id))
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription)
-                            }
-                        }
+                        openDestination(.playlistBrowse(playlist, ownerID: owner.id))
                     }
                 } label: {
                     PlaylistCoverCard(playlist: playlist, subtitle: "\(playlist.trackCount) 首")

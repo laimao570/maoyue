@@ -330,9 +330,17 @@ struct IMusicPlayerPage: View {
     var onShowComments: (() -> Void)? = nil
 
     @State private var artworkImage: PlatformImage?
-    /// MV shown inline over the poster; cleared on track change.
+    /// MV shown inline over the poster, keyed to its song by the
+    /// MV cache's per-song key (numeric ids repeat across
+    /// platforms). Cleared the moment the track changes, so the
+    /// poster shows until the new song's MV arrives.
     @State private var inlineMVURL: URL?
-    @State private var inlineMVTrackID: Int?
+    @State private var inlineMVTrackKey: String?
+
+    private var currentMVTrackKey: String? {
+        player.currentTrack.flatMap { MVCoverStore.songKey($0) }
+            ?? player.currentTrack.map { "id:\($0.id)" }
+    }
     @State private var artworkSourceKey: String?
     @State private var activeIndex: Int?
     @State private var lyricLineFrames = IMusicLyricLineFrameStore()
@@ -518,23 +526,27 @@ struct IMusicPlayerPage: View {
             return
         }
         let trackID = track.id
-        var urlString = track.album.picUrl
-        if urlString == nil {
-            let query = [track.name, track.artistNames].filter { !$0.isEmpty }.joined(separator: " ")
-            let result = try? await NeteaseAPI.search(query, type: .songs, limit: 6)
+        var urlString = CoverFallbackResolver.ownCoverURLString(track)
+        var cachedImage: PlatformImage?
+        if let own = urlString, let url = own.resizedImageURL(1536) {
+            cachedImage = await ImageCache.shared.image(for: url)
             guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
-            if let result,
-               let match = result.songs?.first(where: { $0.name == track.name }) ?? result.songs?.first {
-                urlString = match.album.picUrl
+        }
+        if cachedImage == nil {
+            // No cover on the track, or its cover failed to load:
+            // complete it from the same song on another platform.
+            urlString = await CoverFallbackResolver.crossPlatformCoverURLString(for: track)
+            guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+            if let found = urlString, let url = found.resizedImageURL(1536) {
+                cachedImage = await ImageCache.shared.image(for: url)
+                guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
             }
         }
-        guard let urlString, let url = urlString.resizedImageURL(1536) else {
+        guard let urlString, cachedImage != nil else {
             guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
             setArtwork(nil)
             return
         }
-        let cachedImage = await ImageCache.shared.image(for: url)
-        guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
         if let image = cachedImage {
             let prepared = await image.byPreparingForDisplay() ?? image
             guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
@@ -1152,6 +1164,23 @@ struct IMusicPlayerPage: View {
             .buttonStyle(.pressable)
             .accessibilityLabel("播放队列")
             .accessibilityIdentifier("showPlaybackQueue")
+
+            // MV entry last in the bottom row, beside lyrics /
+            // route / queue, same glyph style (2026-12-27).
+            if settings.mvCoverEnabled {
+                OfficialMVEntryButton(
+                    track: player.currentTrack,
+                    inlineURL: Binding(
+                        get: { inlineMVTrackKey != nil
+                               && inlineMVTrackKey == currentMVTrackKey
+                               ? inlineMVURL : nil },
+                        set: { inlineMVURL = $0
+                               inlineMVTrackKey = $0 == nil ? nil
+                                   : currentMVTrackKey }),
+                    compact: true,
+                    secondary: playerTheme.secondary)
+                .accessibilityIdentifier("toggleOfficialMV")
+            }
         }
         .frame(maxWidth: 360)
     }
@@ -1380,7 +1409,7 @@ struct IMusicPlayerPage: View {
                         isPlaying: player.isPlaying,
                         motionEnabled: settings.motionCoverEnabled,
                         mvEnabled: settings.mvCoverEnabled,
-                        lyricEnabled: settings.lyricCoverEnabled
+                        lyricEnabled: false
                     )
                 }
             }
@@ -1389,24 +1418,21 @@ struct IMusicPlayerPage: View {
                 // size/corner radius, inside the skin card),
                 // picture-only; the song stays the only sound.
                 if size > 120, let inlineMVURL,
-                   inlineMVTrackID == player.currentTrack?.id {
+                   inlineMVTrackKey != nil,
+                   inlineMVTrackKey == currentMVTrackKey {
                     InlineMVCoverView(url: inlineMVURL,
+                                      track: player.currentTrack,
                                       isPlaying: player.isPlaying)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                // Visible MV entry: tap plays the MV inline over
-                // the poster, tap again returns to the cover.
-                if size > 120, settings.mvCoverEnabled {
-                    OfficialMVEntryButton(
-                        track: player.currentTrack,
-                        inlineURL: Binding(
-                            get: { inlineMVTrackID == player.currentTrack?.id
-                                   ? inlineMVURL : nil },
-                            set: { inlineMVURL = $0
-                                   inlineMVTrackID = $0 == nil ? nil
-                                       : player.currentTrack?.id }))
-                        .padding(10)
+            .onChange(of: currentMVTrackKey) { _ in
+                // Skip: old MV off, poster back, until the new
+                // song's MV is fetched and auto-plays. The key
+                // check keeps a cached new MV that the entry
+                // button already installed in the same update.
+                if inlineMVTrackKey != currentMVTrackKey {
+                    inlineMVURL = nil
+                    inlineMVTrackKey = nil
                 }
             }
             .clipped()
@@ -1732,6 +1758,19 @@ struct DancingWaveformBars: View {
     /// chosen style in its own material (see `chorusMarker`).
     /// The owning scrubber keeps the tap target.
     var chorusFraction: Double? = nil
+    /// Canvas bleed around the shared 24pt track. Every style
+    /// canvas is this much larger than the track and translated
+    /// back by the same amount, so glows, ground pools and bar
+    /// tips spill past the track bounds and fade out in the
+    /// page background instead of being sliced by the canvas
+    /// edge — that slice (plus the old feather mask, which
+    /// only faded the last 1.44pt) is what framed the bar in
+    /// a hard-edged horizontal band. Layout is untouched: the
+    /// waveform still occupies exactly width x 24, the bleed
+    /// is draw-only overflow, and hit testing is off (the
+    /// owning scrubber keeps every gesture).
+    private var canvasBleedX: CGFloat { 16 }
+    private var canvasBleedY: CGFloat { 18 }
     /// Placeholder→measured morph. `nil` until measured peaks
     /// arrive after the placeholder was already on screen; see
     /// `waveformBlend`.
@@ -1747,7 +1786,7 @@ struct DancingWaveformBars: View {
     /// a seek, or the tap-to-chorus jump landing on the marker.
     @State private var chorusBurstStart: Date?
     /// Motion phase for every style's time-based effects (sweeps,
-    /// drifting particles, lyric scroll, lamb hops). It only
+    /// drifting particles, lyric scroll, head hops). It only
     /// advances while real audio levels are arriving — see
     /// `advanceMotion(to:)` — so buffering, a silent intro, an
     /// untappable source and pause all hold the bar still instead
@@ -1940,13 +1979,14 @@ struct DancingWaveformBars: View {
                                 colors: [gradientColor(Self.bluePurplePink, 0),
                                          gradientColor(Self.bluePurplePink, 1)],
                                 startPoint: .top, endPoint: .bottom))
-                            .frame(width: 4, height: 24)
+                            .frame(width: 5.6, height: 33.6)
                         Capsule().fill(.white.opacity(0.80))
-                            .frame(width: 1.4, height: 18)
+                            .frame(width: 2.0, height: 25.2)
                     }
                     .shadow(color: gradientColor(Self.bluePurplePink, 0.5)
                         .opacity(0.42), radius: 9)
-                    .offset(x: x - 2, y: 0)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 2.8, y: -4.8)
                 case .dotMatrix:
                     // One enlarged column of the matrix itself.
                     VStack(spacing: 1.2) {
@@ -1959,10 +1999,11 @@ struct DancingWaveformBars: View {
                                        height: row == 2 ? 5 : 3.4)
                         }
                     }
-                    .frame(width: 12, height: 24)
+                    .frame(width: 16.8, height: 33.6)
                     .shadow(color: gradientColor(Self.cyanPurple, 0.5)
                         .opacity(0.42), radius: 9)
-                    .offset(x: x - 6, y: 0)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 8.4, y: -4.8)
                 case .flowingRibbon:
                     // A droplet riding the ribbon curve.
                     let y = curveY(values: values, amplitude: 9,
@@ -1987,33 +2028,35 @@ struct DancingWaveformBars: View {
                                      gradientColor(Self.blueCyan, 1)],
                             startPoint: .top, endPoint: .bottom))
                         Circle().fill(.white.opacity(0.9))
-                            .frame(width: 2.4, height: 2.4)
+                            .frame(width: 3.4, height: 3.4)
                             .offset(x: -1.4, y: 1.8)
                     }
-                    .frame(width: 10, height: 12)
+                    .frame(width: 14.0, height: 16.8)
                     .shadow(color: gradientColor(Self.blueCyan, 1)
                         .opacity(0.42), radius: 9)
-                    .offset(x: x - 5, y: y - 11)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 7.0, y: y - 11)
                 case .auroraGlass:
                     // Aurora orb with a soft halo.
                     ZStack {
                         Circle()
                             .fill(gradientColor(Self.aurora, 0.5)
                                 .opacity(0.45))
-                            .frame(width: 20, height: 20).blur(radius: 5)
+                            .frame(width: 28.0, height: 28.0).blur(radius: 5)
                         Circle()
                             .fill(LinearGradient(
                                 colors: [gradientColor(Self.aurora, 0),
                                          gradientColor(Self.aurora, 1)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing))
-                            .frame(width: 9, height: 9)
+                            .frame(width: 12.6, height: 12.6)
                         Circle().fill(.white.opacity(0.85))
-                            .frame(width: 3, height: 3)
+                            .frame(width: 4.2, height: 4.2)
                             .offset(x: -1.6, y: -1.6)
                     }
-                    .frame(width: 20, height: 24)
-                    .offset(x: x - 10, y: 0)
+                    .frame(width: 28.0, height: 33.6)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 14.0, y: -4.8)
                 case .gildedLine:
                     // Gold bead threaded on the gold line.
                     ZStack {
@@ -2024,14 +2067,15 @@ struct DancingWaveformBars: View {
                                          gradientColor(Self.champagne, 0)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing))
-                            .frame(width: 10, height: 10)
+                            .frame(width: 14.0, height: 14.0)
                         Circle().stroke(.white.opacity(0.32),
                                         lineWidth: 0.8)
-                            .frame(width: 10, height: 10)
+                            .frame(width: 14.0, height: 14.0)
                     }
                     .shadow(color: gradientColor(Self.champagne, 0.5)
                         .opacity(0.42), radius: 9)
-                    .offset(x: x - 5, y: 7)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 7.0, y: 5.0)
                 case .stardust:
                     // Four-point sparkle among the stars.
                     Path { path in
@@ -2047,27 +2091,29 @@ struct DancingWaveformBars: View {
                         path.closeSubpath()
                     }
                     .fill(.white.opacity(0.80))
-                    .frame(width: 14, height: 14)
+                    .frame(width: 19.6, height: 19.6)
                     .shadow(color: .white.opacity(0.42), radius: 9)
-                    .offset(x: x - 7, y: 5)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 9.8, y: 2.2)
                 case .neonTrack:
                     // Neon light slit bridging the twin rails.
                     ZStack {
                         Capsule()
                             .fill(gradientColor(Self.neon, 0.5)
                                 .opacity(0.55))
-                            .frame(width: 9, height: 22).blur(radius: 4)
+                            .frame(width: 12.6, height: 30.8).blur(radius: 4)
                         Capsule()
                             .fill(LinearGradient(
                                 colors: [gradientColor(Self.neon, 0),
                                          gradientColor(Self.neon, 1)],
                                 startPoint: .top, endPoint: .bottom))
-                            .frame(width: 3.4, height: 20)
+                            .frame(width: 4.8, height: 28.0)
                         Capsule().fill(.white.opacity(0.80))
-                            .frame(width: 1.2, height: 15)
+                            .frame(width: 1.7, height: 21.0)
                     }
-                    .frame(width: 12, height: 24)
-                    .offset(x: x - 6, y: 0)
+                    .frame(width: 16.8, height: 33.6)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 8.4, y: -4.8)
                 case .inkGold:
                     // Gold seal stamped on the ridge.
                     let y = curveY(values: values, amplitude: 9,
@@ -2076,18 +2122,19 @@ struct DancingWaveformBars: View {
                         RoundedRectangle(cornerRadius: 2.5,
                                          style: .continuous)
                             .fill(gradientColor(Self.champagne, 0.5))
-                            .frame(width: 10, height: 10)
+                            .frame(width: 14.0, height: 14.0)
                         RoundedRectangle(cornerRadius: 2.5,
                                          style: .continuous)
                             .stroke(.white.opacity(0.32), lineWidth: 0.8)
-                            .frame(width: 10, height: 10)
+                            .frame(width: 14.0, height: 14.0)
                         Circle().fill(.white.opacity(0.9))
-                            .frame(width: 2.6, height: 2.6)
+                            .frame(width: 3.6, height: 3.6)
                     }
                     .rotationEffect(.degrees(45))
                     .shadow(color: gradientColor(Self.champagne, 0.5)
                         .opacity(0.42), radius: 9)
-                    .offset(x: x - 5, y: y - 5)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 7.0, y: y - 5)
                 case .icePrism:
                     // One oversized cut diamond.
                     ZStack {
@@ -2110,10 +2157,11 @@ struct DancingWaveformBars: View {
                         }
                         .fill(.white.opacity(0.55))
                     }
-                    .frame(width: 12, height: 22)
+                    .frame(width: 16.8, height: 30.8)
                     .shadow(color: gradientColor(Self.prism, 0.5)
                         .opacity(0.42), radius: 9)
-                    .offset(x: x - 6, y: 1)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 8.4, y: -3.4)
                 case .rainbowMarquee:
                     // Spectrum pearl bubble inside the glass tube.
                     ZStack {
@@ -2129,15 +2177,16 @@ struct DancingWaveformBars: View {
                                                brightness: 0.9)],
                                 startPoint: .leading, endPoint: .trailing),
                                 lineWidth: 1.3)
-                            .frame(width: 12, height: 12)
+                            .frame(width: 16.8, height: 16.8)
                         Circle().fill(.white.opacity(0.92))
-                            .frame(width: 4, height: 4)
+                            .frame(width: 5.6, height: 5.6)
                         Circle().fill(.white.opacity(0.9))
-                            .frame(width: 2, height: 2)
+                            .frame(width: 2.8, height: 2.8)
                             .offset(x: -2.6, y: -2.6)
                     }
                     .shadow(color: .white.opacity(0.38), radius: 9)
-                    .offset(x: x - 6.5, y: 5.5)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 9.1, y: 2.9)
                 case .sunMoonStars:
                     // Eclipse glyph: gold sun ring with a silver
                     // crescent moon crossing it — 日月同辉.
@@ -2152,7 +2201,7 @@ struct DancingWaveformBars: View {
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing),
                                     lineWidth: 1.3)
-                            .frame(width: 12, height: 12)
+                            .frame(width: 16.8, height: 16.8)
                         Circle()
                             .fill(LinearGradient(
                                 colors: [.white,
@@ -2160,10 +2209,10 @@ struct DancingWaveformBars: View {
                                                blue: 0.95)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing))
-                            .frame(width: 7.6, height: 7.6)
+                            .frame(width: 10.6, height: 10.6)
                             .offset(x: 2.4, y: -1.1)
                             .mask {
-                                Circle().frame(width: 8.5, height: 8.5)
+                                Circle().frame(width: 11.9, height: 11.9)
                                     .offset(x: 2.6, y: -1.2)
                                     .overlay {
                                         Circle()
@@ -2174,14 +2223,15 @@ struct DancingWaveformBars: View {
                                     }
                             }
                         Circle().fill(.white.opacity(0.80))
-                            .frame(width: 2.2, height: 2.2)
+                            .frame(width: 3.1, height: 3.1)
                             .offset(x: -3.4, y: 3.6)
                     }
-                    .frame(width: 16, height: 24)
+                    .frame(width: 22.4, height: 33.6)
                     .shadow(color: Color(red: 1.0, green: 0.72,
                                          blue: 0.28).opacity(0.9),
                             radius: 5)
-                    .offset(x: x - 8, y: 0)
+                    .scaleEffect(0.82)
+                    .offset(x: x - 11.2, y: -4.8)
                 }
             }
             .allowsHitTesting(false)
@@ -2471,16 +2521,17 @@ struct DancingWaveformBars: View {
         return min(smooth + (next - smooth) * f, 1.4)
     }
 
-    /// No backdrop stage and no hard clip: clipping the canvas
-    /// to the exact 24pt rect sliced every glow at the strip's
-    /// edges, which is what made the bar read as a pasted
-    /// sticker. Instead the material spills its own light into
-    /// the page — a wide, heavily blurred wash in the style's
-    /// glow colour plus a soft ground-contact pool under the
-    /// played length — so it sits IN the background light
-    /// rather than on top of it. The body's feather mask fades
-    /// the last pixels at every edge. This is light, not a
-    /// backdrop mask: no dark band, no capsule outline.
+    /// No backdrop stage, no dark band, no capsule outline:
+    /// only light the material itself spills into the page —
+    /// a wide, heavily blurred wash in the style's glow
+    /// colour plus a soft ground-contact pool under the
+    /// played length. Both are ellipses (never rectangles,
+    /// so no straight edge anywhere), both are faint, and
+    /// both now fade inside the canvas bleed instead of
+    /// being cut at the 24pt track bounds, so the bar sits
+    /// IN the background light rather than on a strip of it.
+    /// (`top`/`bottom`/`tube` are retained only so the ten
+    /// call sites keep naming their old stage colours.)
     private func drawBackdrop(_ context: GraphicsContext,
                               top: Color, bottom: Color,
                               glow: Color, energy: Double,
@@ -2491,15 +2542,15 @@ struct DancingWaveformBars: View {
         var wash = ctx
         wash.addFilter(.blur(radius: 9))
         wash.fill(Path(ellipseIn: CGRect(
-                    x: -width * 0.04, y: 12 - 13,
-                    width: width * 1.08, height: 26)),
-                  with: .color(glow.opacity(0.10 + energy * 0.08)))
+                    x: width * 0.03, y: 12 - 16,
+                    width: width * 0.94, height: 32)),
+                  with: .color(glow.opacity(0.07 + energy * 0.06)))
         var pool = ctx
         pool.addFilter(.blur(radius: 5))
         pool.fill(Path(ellipseIn: CGRect(
-                    x: -6, y: 15,
-                    width: max(headX, 12) + 12, height: 9)),
-                  with: .color(glow.opacity(0.16 + energy * 0.14)))
+                    x: -4, y: 14.5,
+                    width: max(headX, 12) + 8, height: 11)),
+                  with: .color(glow.opacity(0.12 + energy * 0.10)))
         return ctx
     }
 
@@ -2515,16 +2566,76 @@ struct DancingWaveformBars: View {
             style: StrokeStyle(lineWidth: 0.7))
     }
 
-    /// Soft radial glow blob.
+    /// Soft radial glow blob: alpha reaches zero exactly at
+    /// the rim, and the radius is capped at 15 so that rim
+    /// always lands inside the canvas bleed even when the
+    /// head sits on the track's first or last point. The old
+    /// solid disc + blur still carried visible alpha where
+    /// the 24pt canvas sliced it, drawing a straight cut
+    /// through every head halo.
     private func glowBlob(_ ctx: GraphicsContext,
                           center: CGPoint, radius: CGFloat,
                           color: Color, alpha: Double) {
-        var glow = ctx
-        glow.addFilter(.blur(radius: radius * 0.55))
-        glow.fill(Path(ellipseIn: CGRect(
-                     x: center.x - radius, y: center.y - radius,
-                     width: radius * 2, height: radius * 2)),
-                  with: .color(color.opacity(alpha)))
+        let r = min(radius, 15)
+        ctx.fill(Path(ellipseIn: CGRect(
+                     x: center.x - r, y: center.y - r,
+                     width: r * 2, height: r * 2)),
+                 with: .radialGradient(
+                    Gradient(stops: [
+                        .init(color: color.opacity(
+                                min(alpha * 1.15, 0.85)),
+                              location: 0),
+                        .init(color: color.opacity(alpha * 0.42),
+                              location: 0.55),
+                        .init(color: color.opacity(0),
+                              location: 1)]),
+                    center: center,
+                    startRadius: 0, endRadius: r))
+    }
+
+    /// Feather a bottom-filled style （流光织锦 silk, 墨金千山
+    /// ranges, 日月星辰 mountains) into the page: those fills
+    /// close along the track's bottom edge and start/end
+    /// with vertical cuts at x = 0 / width, which read as a
+    /// framed band once the canvas no longer clips them.
+    /// Erase progressively toward the bottom and both ends
+    /// (destination-out gradient) right after drawing the
+    /// fills, before ridge lines, particles and the head, so
+    /// only the fill body dissolves — its lit edge and head
+    /// stay crisp.
+    private func featherFillEdges(_ ctx: GraphicsContext,
+                                  bottomFrom: CGFloat) {
+        var bottom = ctx
+        bottom.blendMode = .destinationOut
+        bottom.fill(Path(CGRect(
+                        x: -canvasBleedX, y: bottomFrom,
+                        width: width + canvasBleedX * 2,
+                        height: 25 - bottomFrom)),
+                    with: .linearGradient(
+                        Gradient(colors: [.clear, .black]),
+                        startPoint: CGPoint(x: 0, y: bottomFrom),
+                        endPoint: CGPoint(x: 0, y: 25)))
+        var left = ctx
+        left.blendMode = .destinationOut
+        left.fill(Path(CGRect(
+                        x: -canvasBleedX, y: -canvasBleedY,
+                        width: canvasBleedX + 7,
+                        height: 24 + canvasBleedY * 2)),
+                  with: .linearGradient(
+                        Gradient(colors: [.black, .clear]),
+                        startPoint: CGPoint(x: -canvasBleedX, y: 0),
+                        endPoint: CGPoint(x: 7, y: 0)))
+        var right = ctx
+        right.blendMode = .destinationOut
+        right.fill(Path(CGRect(
+                        x: width - 7, y: -canvasBleedY,
+                        width: canvasBleedX + 7,
+                        height: 24 + canvasBleedY * 2)),
+                   with: .linearGradient(
+                        Gradient(colors: [.clear, .black]),
+                        startPoint: CGPoint(x: width - 7, y: 0),
+                        endPoint: CGPoint(
+                            x: width + canvasBleedX, y: 0)))
     }
 
     /// Four-point star sparkle with a bright core.
@@ -2628,6 +2739,9 @@ struct DancingWaveformBars: View {
         let count = values.count
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.05, green: 0.05, blue: 0.14),
@@ -2722,7 +2836,9 @@ struct DancingWaveformBars: View {
                     arm: 6 + CGFloat(energy) * 3,
                     color: .white, alpha: 0.9)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -2737,6 +2853,9 @@ struct DancingWaveformBars: View {
         let count = values.count
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.03, green: 0.05, blue: 0.12),
@@ -2847,7 +2966,9 @@ struct DancingWaveformBars: View {
                         width: 4.4, height: 4.4)),
                      with: .color(.white))
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -2861,6 +2982,9 @@ struct DancingWaveformBars: View {
         let energy = bounceEnergy(position: position)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.03, green: 0.07, blue: 0.16),
@@ -2908,6 +3032,7 @@ struct DancingWaveformBars: View {
                     startPoint: .zero,
                     endPoint: CGPoint(x: width, y: 24)))
             }
+            featherFillEdges(ctx, bottomFrom: 16)
             // Flowing light travelling along the silk surface.
             if !reduceMotion && headX > 10 {
                 let flowU = (clock * 0.11)
@@ -2973,7 +3098,9 @@ struct DancingWaveformBars: View {
                     arm: 6.5 + CGFloat(energy) * 2.5,
                     color: .white, alpha: 0.85)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -2987,6 +3114,9 @@ struct DancingWaveformBars: View {
         let energy = bounceEnergy(position: position)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.02, green: 0.06, blue: 0.12),
@@ -3087,7 +3217,9 @@ struct DancingWaveformBars: View {
                     arm: 7 + CGFloat(energy) * 3,
                     color: .white, alpha: 0.9)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3102,6 +3234,9 @@ struct DancingWaveformBars: View {
         let count = values.count
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.09, green: 0.07, blue: 0.04),
@@ -3203,7 +3338,9 @@ struct DancingWaveformBars: View {
                     color: Color(red: 1, green: 0.90, blue: 0.62),
                     alpha: 0.9)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3218,6 +3355,9 @@ struct DancingWaveformBars: View {
         let count = values.count
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.04, green: 0.04, blue: 0.13),
@@ -3376,7 +3516,9 @@ struct DancingWaveformBars: View {
                         width: 5.2, height: 5.2)),
                      with: .color(.white))
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3390,6 +3532,9 @@ struct DancingWaveformBars: View {
         let energy = bounceEnergy(position: position)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.07, green: 0.03, blue: 0.13),
@@ -3511,7 +3656,9 @@ struct DancingWaveformBars: View {
                     arm: 7.5 + CGFloat(energy) * 3,
                     color: .white, alpha: 0.92)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3525,6 +3672,9 @@ struct DancingWaveformBars: View {
         let energy = bounceEnergy(position: position)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.06, green: 0.07, blue: 0.09),
@@ -3596,6 +3746,7 @@ struct DancingWaveformBars: View {
                         .opacity(0.10)]),
                 startPoint: .zero,
                 endPoint: CGPoint(x: 0, y: 24)))
+            featherFillEdges(ctx, bottomFrom: 16.5)
             // Gold ridge line with bloom.
             let ridge = levelCurve(values, amplitude: 9.5,
                                    lift: 1.2, energy: energy)
@@ -3651,7 +3802,9 @@ struct DancingWaveformBars: View {
                     color: Color(red: 1, green: 0.90, blue: 0.62),
                     alpha: 0.9)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3666,6 +3819,9 @@ struct DancingWaveformBars: View {
         let count = values.count
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.04, green: 0.09, blue: 0.16),
@@ -3783,7 +3939,9 @@ struct DancingWaveformBars: View {
                     arm: 8 + CGFloat(energy) * 3,
                     color: .white, alpha: 0.92)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3883,6 +4041,9 @@ struct DancingWaveformBars: View {
             saturation: 0.52, brightness: 0.92)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             // Caustic rainbow light pooled under the tube.
             if headU > 0.02 {
                 var caustic = context
@@ -4002,8 +4163,13 @@ struct DancingWaveformBars: View {
                     Path(ellipseIn: CGRect(
                         x: pearl.x - haloR, y: pearl.y - haloR,
                         width: haloR * 2, height: haloR * 2)),
-                    with: .color(headColor.opacity(
-                        0.18 + energy * 0.16)))
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            headColor.opacity(
+                                0.20 + energy * 0.16),
+                            headColor.opacity(0)]),
+                        center: pearl,
+                        startRadius: 0, endRadius: haloR))
                 context.fill(
                     Path(ellipseIn: CGRect(
                         x: pearl.x - 4, y: pearl.y - 4,
@@ -4020,7 +4186,9 @@ struct DancingWaveformBars: View {
                     with: .color(.white.opacity(0.95)))
             }
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -4040,6 +4208,9 @@ struct DancingWaveformBars: View {
         let pearl = Color(red: 0.90, green: 0.93, blue: 0.99)
         return ZStack(alignment: .topLeading) {
         Canvas { context, _ in
+            var context = context
+            context.translateBy(x: canvasBleedX,
+                                y: canvasBleedY)
             let ctx = drawBackdrop(
                 context,
                 top: Color(red: 0.045, green: 0.055, blue: 0.14),
@@ -4137,14 +4308,21 @@ struct DancingWaveformBars: View {
                 }
             }
             // Dawn pool travelling with the sun + horizon glow.
+            // It fades out over the first/last 12% of the song:
+            // a 116pt-wide ellipse centred on a sun sitting at
+            // a track end was sliced by the canvas side edge
+            // into a vertical cut in the page padding.
+            let dawnFade = min(max(
+                min(headU, 1 - headU) / 0.12, 0), 1)
             var dawn = ctx
             dawn.addFilter(.blur(radius: 6 + energy * 2.5))
             dawn.fill(Path(ellipseIn: CGRect(
-                         x: headX - 58, y: -9, width: 116,
-                         height: 42)),
+                         x: headX - 40, y: -5, width: 80,
+                         height: 34)),
                       with: .color(Color(red: 0.98, green: 0.62,
                                          blue: 0.32)
-                          .opacity(0.16 + energy * 0.09)))
+                          .opacity((0.14 + energy * 0.07)
+                                   * dawnFade)))
             // Ecliptic thread: champagne played, dotted silver
             // ahead, comet dust trailing the sun.
             func arcY(_ u: Double) -> CGFloat {
@@ -4271,6 +4449,7 @@ struct DancingWaveformBars: View {
                              width: width + 40, height: 7)),
                           with: .color(pearl.opacity(0.10)))
 
+            featherFillEdges(ctx, bottomFrom: 18.5)
             // MARK: Moon — destination, waxing with progress
             let moonC = CGPoint(x: width - 12, y: 12)
             let moonR: CGFloat = isDragging ? 8.8 : 8.1
@@ -4548,7 +4727,9 @@ struct DancingWaveformBars: View {
                     arm: 5.2 + CGFloat(energy) * 2,
                     color: .white, alpha: 0.55)
         }
-        .frame(width: width, height: 24)
+        .frame(width: width + canvasBleedX * 2,
+               height: 24 + canvasBleedY * 2)
+        .offset(x: -canvasBleedX, y: -canvasBleedY)
         chorusMarker(values: values)
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -4601,26 +4782,14 @@ struct DancingWaveformBars: View {
             }
         }
         .frame(width: width, height: 24, alignment: .topLeading)
-        // Feather every edge into the page: without this the
-        // 24pt canvas bound is a hard horizontal cut through
-        // glows and bar tips — the sticker-strip edge. The
-        // burst overlay stays unmasked so it can bloom out.
-        .mask {
-            LinearGradient(stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.06),
-                .init(color: .black, location: 0.94),
-                .init(color: .clear, location: 1)],
-                startPoint: .top, endPoint: .bottom)
-        }
-        .mask {
-            LinearGradient(stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.018),
-                .init(color: .black, location: 0.982),
-                .init(color: .clear, location: 1)],
-                startPoint: .leading, endPoint: .trailing)
-        }
+        // No mask and no clip: the old feather masks confined
+        // every style to this exact 24pt strip (fading only
+        // the last 1.44pt), which is what framed the bar in
+        // a hard-edged band. Styles now draw into a bleed
+        // canvas and their light fades out in the page
+        // background; layout stays width x 24 and the
+        // overflow is draw-only.
+        .allowsHitTesting(false)
         .overlay(alignment: .topLeading) {
             chorusBurst(values: values)
         }
@@ -4826,10 +4995,10 @@ struct IMusicScrubber: View {
                     // until then (morphing over when they land),
                     // heights bouncing with the live spectrum.
                     // No plain-bar phase.
-                    Capsule()
-                        .fill(playerTheme.gradient.opacity(0.30))
-                        .frame(width: max(24, width * progress), height: 24)
-                        .blur(radius: 10)
+                    // No capsule glow behind the waveform: a
+                    // 24pt-tall flat-topped capsule read as a
+                    // band framing the played length, and every
+                    // style already spills its own played glow.
                     DancingWaveformBars(
                         width: width, progress: progress,
                         position: position,

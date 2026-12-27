@@ -105,7 +105,7 @@ final class PlatformMusicAPI {
         catalog.songs[id] = Self.preferredPlaybackMetadata(cached: catalog.songs[id], incoming: song)
         persist()
         var artists = [ArtistRef(id: 0, name: song.artists)]
-        var album = AlbumRef(id: 0, name: song.album, picUrl: song.coverURL?.absoluteString ?? "")
+        var album = AlbumRef(id: 0, name: song.album, picUrl: song.coverURL?.absoluteString)
         if provider == .kugou {
             (artists, album) = Self.kugouReferences(song)
         } else if provider == .qq {
@@ -222,8 +222,15 @@ final class PlatformMusicAPI {
         guard let song = catalog.songs[id], source(song.source) == provider else { throw MusicProviderError.missingTrack }
         return song
     }
+    /// A track already registered in the shared catalog, whatever platform
+    /// is active. Browsing another account's playlist resolves its tracks
+    /// this way without switching the active platform.
+    func registeredTrack(id: Int) throws -> Track {
+        guard let song = catalog.songs[id] else { throw MusicProviderError.missingTrack }
+        return try register(song)
+    }
     func tracks(_ songs: [ProviderSong]) throws -> [Track] { try songs.map(register) }
-    func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false) throws -> PlaylistSummary {
+    func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false, creator: (userId: Int, nickname: String)? = nil) throws -> PlaylistSummary {
         let kind = item.qishui?.radio != nil || item.isQQRadio == true ? "radio" : (chart ? "chart" : "playlist")
         let id = Self.identifier(provider: source(item.source), kind: kind, value: item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
         var metadata = item
@@ -236,7 +243,9 @@ final class PlatformMusicAPI {
         var object: [String: Any] = ["id": id, "name": item.name, "coverImgUrl": item.coverURL?.absoluteString ?? "",
             "trackCount": item.trackCount, "specialType": liked ? 5 : 0]
         object["subscribed"] = item.isSubscribed ?? false
-        if (item.isOwned ?? owned), let profile = AccountStore.shared.profile {
+        if let creator {
+            object["creator"] = ["userId": creator.userId, "nickname": creator.nickname]
+        } else if (item.isOwned ?? owned), let profile = AccountStore.shared.profile {
             object["creator"] = ["userId": profile.userId, "nickname": profile.nickname]
         }
         return try Self.decode(PlaylistSummary.self, object)
@@ -342,35 +351,68 @@ final class PlatformMusicAPI {
         return ["我喜欢", "我的喜欢", "我喜欢的音乐", "喜欢的音乐"].contains(item.name)
     }
     func playlistDetail(id: Int) async throws -> NeteaseAPI.PlaylistDetailResponse {
+        try await playlistDetail(id: id, browseOwner: nil, summary: nil)
+    }
+
+    /// With `browseOwner`, the playlist belongs to another saved account:
+    /// it is loaded with that account's credentials on isolated API
+    /// instances, so the active account's session and playback are never
+    /// touched. `summary` is the row the user tapped, which already knows
+    /// the liked/subscribed state for that account.
+    func playlistDetail(id: Int, browseOwner: MusicAccount?, summary: PlaylistSummary?) async throws -> NeteaseAPI.PlaylistDetailResponse {
+        let browsing = browseOwner != nil && browseOwner?.id != MusicAccountManager.shared.currentID
+        let effectiveProvider = browsing ? browseOwner!.provider : provider
+        let ownerUserID = browsing ? browseOwner!.userID
+            : (effectiveProvider == .qq ? QQMusicAuth.shared.uin
+               : effectiveProvider == .kugou ? KugouMusicAuth.shared.userId
+               : effectiveProvider == .qishui ? QishuiMusicAPI.shared.userID
+               : BodianMusicAPI.shared.userID)
+        // Isolated per-account API instances for browsing; the shared
+        // singletons (and the playing account) stay exactly as they are.
+        let qqAPI: QQMusicAPI
+        let kugouAPI: KugouMusicAPI
+        let qishuiAPI: QishuiMusicAPI
+        let bodianAPI: BodianMusicAPI
+        if browsing, let owner = browseOwner {
+            let qqAuth = QQMusicAuth(persistsSession: false)
+            qqAuth.importCookies(owner.credentials, nickname: owner.nickname)
+            qqAPI = QQMusicAPI(configuration: .ephemeral, authentication: qqAuth)
+            kugouAPI = KugouMusicAPI(playlistCredentials: owner.credentials)
+            qishuiAPI = QishuiMusicAPI()
+            if owner.provider == .qishui { try qishuiAPI.restore(owner.credentials) }
+            bodianAPI = BodianMusicAPI(deviceID: BodianMusicAPI.shared.deviceID)
+            if owner.provider == .bodian { try bodianAPI.restore(owner.credentials) }
+        } else {
+            qqAPI = .shared; kugouAPI = .shared; qishuiAPI = .shared; bodianAPI = .shared
+        }
         let ticket = MusicProviderContext.shared.ticket
         await prepareCatalog()
-        try MusicProviderContext.shared.check(ticket)
-        guard var item = catalog.playlists[id], source(item.source) == provider else { throw MusicProviderError.missingTrack }
+        if !browsing { try MusicProviderContext.shared.check(ticket) }
+        guard var item = catalog.playlists[id], source(item.source) == effectiveProvider else { throw MusicProviderError.missingTrack }
         // Recover collections completed by the server even if an older client
         // reported a failure afterwards. Public and account list IDs differ.
-        if provider == .kugou, !catalog.charts.contains(id),
-           item.ownerID != KugouMusicAuth.shared.userId,
-           catalog.playlists.values.contains(where: { $0.source == .kugou && $0.isSubscribed == true && $0.ownerID == KugouMusicAuth.shared.userId }),
-           let resolved = try? await KugouMusicAPI.shared.collectionSource(item) {
-            try MusicProviderContext.shared.check(ticket)
+        if effectiveProvider == .kugou, !catalog.charts.contains(id),
+           item.ownerID != ownerUserID,
+           catalog.playlists.values.contains(where: { $0.source == .kugou && $0.isSubscribed == true && $0.ownerID == ownerUserID }),
+           let resolved = try? await kugouAPI.collectionSource(item) {
+            if !browsing { try MusicProviderContext.shared.check(ticket) }
             item = resolved
             item.isSubscribed = collectedKugouPlaylist(for: resolved) != nil
         }
         let songs: [ProviderSong]
         var feed: QishuiFeedState?
         if item.isQQRadio == true {
-            songs = try await QQMusicAPI.shared.radioSongs(id: item.id)
+            songs = try await qqAPI.radioSongs(id: item.id)
         } else if isQishuiChart(id) {
-            songs = try await QishuiMusicAPI.shared.chartEntries(id: item.id).map(\.song)
-        } else if provider == .qishui {
+            songs = try await qishuiAPI.chartEntries(id: item.id).map(\.song)
+        } else if effectiveProvider == .qishui {
             guard let reference = item.qishui else { throw MusicProviderError.missingTrack }
             if let radio = reference.radio {
-                let api = QishuiMusicAPI.shared
-                let page = try await api.feedPage(api.feedState(.radio(id: reference.playlistID, radio)))
+                let page = try await qishuiAPI.feedPage(qishuiAPI.feedState(.radio(id: reference.playlistID, radio)))
                 songs = page.songs
                 feed = page.state
             } else {
-                let response = try await QishuiMusicAPI.shared.playlistDetail(reference)
+                let response = try await qishuiAPI.playlistDetail(reference)
                 songs = response.songs
                 if var metadata = response.playlist, !metadata.name.isEmpty {
                     metadata.coverURL = metadata.coverURL ?? item.coverURL
@@ -378,19 +420,20 @@ final class PlatformMusicAPI {
                     if metadata.qishui?.type == 0 { metadata.qishui = reference }
                     item = metadata
                 }
-                item.isSubscribed = AccountStore.shared.subscribedPlaylists.contains { $0.id == id }
+                item.isSubscribed = browsing ? (summary?.subscribed ?? item.isSubscribed ?? false)
+                    : AccountStore.shared.subscribedPlaylists.contains { $0.id == id }
             }
-        } else if provider == .bodian {
+        } else if effectiveProvider == .bodian {
             guard let reference = item.bodian else { throw MusicProviderError.missingTrack }
             if let index = reference.aiIndex {
-                let detail = try await BodianMusicAPI.shared.aiPlaylist(index: index, passRecName: reference.passRecName ?? "")
+                let detail = try await bodianAPI.aiPlaylist(index: index, passRecName: reference.passRecName ?? "")
                 songs = detail.songs
                 if !detail.title.isEmpty { item.name = detail.title }
                 if item.coverURL == nil { item.coverURL = detail.songs.first?.coverURL }
             } else if reference.isChart == true {
-                songs = try await BodianMusicAPI.shared.chartSongs(reference.playlistID)
+                songs = try await bodianAPI.chartSongs(reference.playlistID)
             } else {
-            let response = try await BodianMusicAPI.shared.playlistDetail(reference)
+            let response = try await bodianAPI.playlistDetail(reference)
             songs = response.songs
             if var metadata = response.playlist, !metadata.name.isEmpty {
                 metadata.bodian = reference
@@ -399,28 +442,42 @@ final class PlatformMusicAPI {
                 metadata.isOwned = item.isOwned
                 item = metadata
             }
-            item.isSubscribed = AccountStore.shared.subscribedPlaylists.contains { $0.id == id }
+            item.isSubscribed = browsing ? (summary?.subscribed ?? item.isSubscribed ?? false)
+                : AccountStore.shared.subscribedPlaylists.contains { $0.id == id }
             }
         } else if catalog.charts.contains(id) {
-            songs = try await (provider == .qq ? QQMusicAPI.shared.topListSongs(topid: item.id, limit: 100) : KugouMusicAPI.shared.rankSongs(rankID: item.id))
+            songs = try await (effectiveProvider == .qq ? qqAPI.topListSongs(topid: item.id, limit: 100) : kugouAPI.rankSongs(rankID: item.id))
         } else {
-            songs = try await (provider == .qq ? QQMusicAPI.shared.playlistSongs(listID: item.id,
-                ownedDirectoryID: item.ownerID == QQMusicAuth.shared.uin ? item.qqDirectoryID : nil) : KugouMusicAPI.shared.playlistSongs(playlist: item))
+            songs = try await (effectiveProvider == .qq ? qqAPI.playlistSongs(listID: item.id,
+                ownedDirectoryID: item.ownerID == ownerUserID ? item.qqDirectoryID : nil) : kugouAPI.playlistSongs(playlist: item))
         }
-        if provider == .qq, QQMusicAuth.shared.isLoggedIn, !catalog.charts.contains(id), item.isQQRadio != true, item.id > 0, item.isOwned != true,
-           let subscribed = try? await QQMusicAPI.shared.playlistSubscribed(id: item.id) {
+        if !browsing, effectiveProvider == .qq, QQMusicAuth.shared.isLoggedIn, !catalog.charts.contains(id), item.isQQRadio != true, item.id > 0, item.isOwned != true,
+           let subscribed = try? await qqAPI.playlistSubscribed(id: item.id) {
             item.isSubscribed = subscribed
         }
-        try MusicProviderContext.shared.check(ticket)
+        if browsing, let summary { item.isSubscribed = summary.subscribed }
+        if !browsing { try MusicProviderContext.shared.check(ticket) }
         let mapped = try tracks(songs)
-        let liked = provider == .qishui || provider == .bodian ? isFavoritesPlaylist(item) : item.id == QQMusicAPI.qqLikedPlaylistID
+        let liked = summary?.isLikedSongsList
+            ?? (effectiveProvider == .qishui || effectiveProvider == .bodian ? isFavoritesPlaylist(item) : item.id == QQMusicAPI.qqLikedPlaylistID)
         let owned: Bool
-        switch provider {
-        case .qishui: owned = QishuiMusicAPI.shared.isLoggedIn && (liked || item.ownerID == QishuiMusicAPI.shared.userID)
-        case .bodian: owned = BodianMusicAPI.shared.isLoggedIn && (liked || item.ownerID == BodianMusicAPI.shared.userID)
-        default: owned = item.id == QQMusicAPI.qqLikedPlaylistID
+        if browsing {
+            owned = liked || item.isOwned == true || item.ownerID == ownerUserID
+        } else {
+            switch effectiveProvider {
+            case .qishui: owned = qishuiAPI.isLoggedIn && (liked || item.ownerID == qishuiAPI.userID)
+            case .bodian: owned = bodianAPI.isLoggedIn && (liked || item.ownerID == bodianAPI.userID)
+            default: owned = item.id == QQMusicAPI.qqLikedPlaylistID
+            }
         }
-        var detail = PlaylistDetail(summary: try playlist(item, owned: owned, liked: liked, chart: isQishuiChart(id)))
+        // While browsing, the creator is the playlist's owner account, not
+        // whoever is currently active. The hashed id matches the profile id
+        // that account gets once it becomes active.
+        let creator: (userId: Int, nickname: String)? = browsing && owned
+            ? (Self.identifier(provider: effectiveProvider, kind: "account", value: ownerUserID),
+               browseOwner?.nickname ?? "")
+            : nil
+        var detail = PlaylistDetail(summary: try playlist(item, owned: owned, liked: liked, chart: isQishuiChart(id), creator: creator))
         detail.qishuiFeed = feed
         detail.tracks = mapped
         detail.trackIds = mapped.map { TrackIDRef(id: $0.id) }

@@ -204,7 +204,7 @@ struct MusicAccountsSection: View {
             if let item = pendingAccount {
                 pendingAccount = nil
                 if item.id != manager.currentID {
-                    Task { await perform { try await manager.select(item) } }
+                    Task { await perform { try await manager.select(item, preservePlayback: true) } }
                 }
             } else if let provider = pendingGuest {
                 pendingGuest = nil
@@ -508,7 +508,7 @@ struct MusicAccountsSection: View {
     private func requestSwitch(to item: MusicAccount) {
         guard item.id != manager.currentID else { return }
         if manager.isSwitching { pendingAccount = item; pendingGuest = nil; return }
-        Task { await perform { try await manager.select(item) } }
+        Task { await perform { try await manager.select(item, preservePlayback: true) } }
     }
     private func requestGuest(_ provider: MusicProvider) {
         guard !manager.isBrowsingAsGuest(provider) else { return }
