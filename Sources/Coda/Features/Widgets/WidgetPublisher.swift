@@ -135,7 +135,11 @@ enum WidgetPublisher {
         let lines = isTrackChange ? [] : (player.lyrics?.lines ?? [])
         let active = lines.lastIndex { $0.time <= position }
         let currentLine = active.flatMap { lines.indices.contains($0) ? lines[$0].text : nil }
+        // Before the first line (intro) the next line is the
+        // first one; `active` is nil there and the widget used
+        // to show no upcoming lyric at all until line one hit.
         let nextLine = active.flatMap { lines.indices.contains($0 + 1) ? lines[$0 + 1].text : nil }
+            ?? lines.first?.text
         // Pre-schedule upcoming lines so the widget timeline advances
         // lyrics on its own between app writes.
         var upcoming: [WidgetUpcomingLyric] = []

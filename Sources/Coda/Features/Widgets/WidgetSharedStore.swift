@@ -98,6 +98,15 @@ enum WidgetSharedStore {
     private static let snapshotFileName = "widget-now-playing.json"
     private static let artworkFileName = "widget-artwork.jpg"
     private static let styleFileName = "widget-poster-style.txt"
+    /// Legacy MV still-frame files written by 1.3.4 development
+    /// builds (widget MV was dropped before release): clearing
+    /// removes the old slots so they never linger in the
+    /// container. Nothing writes or reads them any more.
+    private static let legacyMVFrameCount = 6
+
+    private static func legacyMVFrameFileName(_ index: Int) -> String {
+        "widget-mvframe-\(index).jpg"
+    }
 
     // MARK: - Group discovery
 
@@ -250,6 +259,13 @@ enum WidgetSharedStore {
                 } else if clearArtwork {
                     try? FileManager.default.removeItem(
                         at: container.appendingPathComponent(artworkFileName))
+                    // Drop any legacy MV frame files an earlier
+                    // build left in the container.
+                    for index in 0..<legacyMVFrameCount {
+                        try? FileManager.default.removeItem(
+                            at: container.appendingPathComponent(
+                                legacyMVFrameFileName(index)))
+                    }
                 }
                 try data.write(
                     to: container.appendingPathComponent(snapshotFileName),
@@ -303,9 +319,11 @@ enum WidgetSharedStore {
         return next
     }
 
-    /// Snapshot + artwork for the widget. Nil when the shared container is
-    /// unavailable or nothing has been written yet (placeholder state).
-    static func read() -> (snapshot: WidgetNowPlayingSnapshot, artworkData: Data?)? {
+    /// Snapshot + artwork for the widget. Nil when the shared
+    /// container is unavailable or nothing has been written yet
+    /// (placeholder state).
+    static func read() -> (snapshot: WidgetNowPlayingSnapshot,
+                           artworkData: Data?)? {
         // Newest snapshot across every candidate container wins;
         // a stale copy in a remapped group must never shadow the
         // container the app is actually writing to.

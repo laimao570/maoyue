@@ -107,7 +107,7 @@ struct ThemeSettingsSection: View {
         } header: {
             Text("皮肤与主题")
         } footer: {
-            Text("皮肤只换封面的装裱方式，官方动态封面、官方 MV 与动态歌词封面照常工作。桌面图标图案不变，只换底色；Meowlody 蓝是默认图标。")
+            Text("皮肤只换封面的装裱方式，官方动态封面与官方 MV 照常工作。桌面图标图案不变，只换底色；Meowlody 蓝是默认图标。")
         }
     }
 

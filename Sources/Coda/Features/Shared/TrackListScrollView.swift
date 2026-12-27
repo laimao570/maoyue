@@ -181,6 +181,12 @@ struct MusicTrackPanel: View {
     var recommendationContext: RecommendationContext?
     var onRecommendationReduced: ((Track, Track) -> Void)?
     var trailingText: ((Track) -> String?)?
+    /// Overrides row-tap playback (browsing another account's playlist:
+    /// playing is what switches the account).
+    var onPlayTrack: ((Track) -> Void)?
+    /// Read-only rows while browsing another account: no like, download,
+    /// queue or cross-account navigation actions.
+    var isBrowseOnly = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.musicLibraryContentWidth) private var contentWidth
     @ScaledMetric(relativeTo: .body) private var compactRowHeight: CGFloat = Theme.Layout.trackRowHeight
@@ -210,7 +216,9 @@ struct MusicTrackPanel: View {
                       trailingText: trailingText,
                       onLastTrackAppear: horizontalLayout == nil ? onLastTrackAppear : nil,
                       selection: selection,
-                      horizontalLayout: horizontalLayout)
+                      horizontalLayout: horizontalLayout,
+                      onPlayTrack: onPlayTrack,
+                      isBrowseOnly: isBrowseOnly)
     }
 
     private var horizontalShelf: some View {

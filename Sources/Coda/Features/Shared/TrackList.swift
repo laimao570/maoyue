@@ -72,6 +72,9 @@ struct TrackRow: View {
     var onRemoved: (() -> Void)?
     var onRecommendationReduced: ((Track) -> Void)?
     var onDeleteFromCloud: ((Track) -> Void)?
+    /// Browsing another account's playlist: play only, no actions that
+    /// would act on the active account or jump to its platform's pages.
+    var isBrowseOnly = false
     let onPlay: () -> Void
 
     private let player = PlayerService.shared
@@ -97,7 +100,8 @@ struct TrackRow: View {
          highlightsTopRanks: Bool = false, showsDuration: Bool = true, showsTrailingActions: Bool = true, showsLikeButton: Bool = true, showsAlbumSubtitle: Bool = false,
          chartRank: Int? = nil, previousChartRank: Int? = nil, chartGrowthRatio: Double? = nil,
          trailingText: String? = nil, removableFromPlaylistID: Int? = nil, onRemoved: (() -> Void)? = nil,
-         onRecommendationReduced: ((Track) -> Void)? = nil, onDeleteFromCloud: ((Track) -> Void)? = nil, onPlay: @escaping () -> Void) {
+         onRecommendationReduced: ((Track) -> Void)? = nil, onDeleteFromCloud: ((Track) -> Void)? = nil,
+         isBrowseOnly: Bool = false, onPlay: @escaping () -> Void) {
         self.chartGrowthRatio = chartGrowthRatio
         self.chartRank = chartRank
         self.previousChartRank = previousChartRank
@@ -115,6 +119,7 @@ struct TrackRow: View {
         self.removableFromPlaylistID = removableFromPlaylistID
         self.onRemoved = onRemoved
         self.onRecommendationReduced = onRecommendationReduced
+        self.isBrowseOnly = isBrowseOnly
         self.onPlay = onPlay
         _downloadState = ObservedObject(wrappedValue: DownloadManager.shared.trackState(for: track.id))
     }
@@ -376,14 +381,18 @@ struct TrackRow: View {
         HStack(spacing: 8) {
             #if os(macOS)
             // A saved track already keeps the button visible through its own state.
+            if !isBrowseOnly {
             TrackDownloadButton(track: track, isVisible: isHovering)
                 // Keep download confirmation and in-flight button state bound
                 // to their original song without replacing the whole row.
                 .id(track.id)
+            }
             #else
+            if !isBrowseOnly {
             TrackDownloadButton(track: track, isVisible: false)
+            }
             #endif
-            if showsLikeButton && account.provider.supportsFavoriteChanges {
+            if !isBrowseOnly, showsLikeButton && account.provider.supportsFavoriteChanges {
                 let liked = account.isLiked(track.id)
                 PlayerHeartIcon(liked: liked, size: 18)
                     .frame(width: 24, height: 24)
@@ -486,21 +495,23 @@ struct TrackRow: View {
     @ViewBuilder
     private var contextMenuItems: some View {
         Button("播放") { onPlay() }
+        if !isBrowseOnly {
         TrackDownloadActions(track: track)
         Button("下一首播放") {
             player.addToPlayNext(track)
         }
         Divider()
-        if account.provider == .qq {
+        }
+        if !isBrowseOnly, account.provider == .qq {
             Button("歌曲相关内容") { openDestination(.qqBrowse(.songRelated(track.id))) }
         }
         let liked = account.isLiked(track.id)
-        if account.provider.supportsFavoriteChanges {
+        if !isBrowseOnly, account.provider.supportsFavoriteChanges {
         Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
             Task { await account.toggleLike(trackID: track.id) }
         }
         }
-        if account.provider.supports(.playlistTrackAddition) {
+        if !isBrowseOnly, account.provider.supports(.playlistTrackAddition) {
         Button("收藏到歌单…") {
             #if os(macOS)
             AddToPlaylistPresenter.shared.track = track
@@ -509,10 +520,10 @@ struct TrackRow: View {
             #endif
         }
         }
-        if let onDeleteFromCloud {
+        if !isBrowseOnly, let onDeleteFromCloud {
             Button("从云盘中删除", role: .destructive) { onDeleteFromCloud(track) }
         }
-        if let pid = removableFromPlaylistID {
+        if !isBrowseOnly, let pid = removableFromPlaylistID {
             Button("从歌单中删除", role: .destructive) {
                 Task {
                     do {
@@ -545,6 +556,7 @@ struct TrackRow: View {
             .disabled(isReducingRecommendation)
         }
         #endif
+        if !isBrowseOnly {
         Divider()
         if track.album.id != 0 {
             Button("查看专辑") {
@@ -560,6 +572,7 @@ struct TrackRow: View {
         Button("复制链接") {
             Platform.copyToPasteboard(string: "https://music.163.com/#/song?id=\(track.id)")
             ToastCenter.shared.show(String(localized: "链接已复制"))
+        }
         }
         if let url = track.musicShareURL {
             ShareLink(item: url) {
@@ -795,6 +808,8 @@ struct TrackListView: View {
     var selection: Binding<Set<Int>>?
     var layout: Layout = .stack
     var horizontalLayout: HorizontalLayout?
+    var onPlayTrack: ((Track) -> Void)?
+    var isBrowseOnly = false
 
     // Playback state belongs to TrackRow; the list only starts playback.
     private let player = PlayerService.shared
@@ -867,10 +882,15 @@ struct TrackListView: View {
             onRecommendationReduced: recommendationContext == nil || recommendationHandler == nil
                 ? nil
                 : { replacement in recommendationHandler?(track, replacement) },
-            onDeleteFromCloud: onDeleteFromCloud
+            onDeleteFromCloud: onDeleteFromCloud,
+            isBrowseOnly: isBrowseOnly
         ) {
-            player.play(tracks: tracks, source: source, startAt: track,
-                        context: context)
+            if let onPlayTrack {
+                onPlayTrack(track)
+            } else {
+                player.play(tracks: tracks, source: source, startAt: track,
+                            context: context)
+            }
         }
         return VStack(spacing: 0) {
             if let selection {
