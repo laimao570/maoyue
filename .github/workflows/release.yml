@@ -18,7 +18,7 @@ env:
   # use the ASCII ASSET_PREFIX; the .app inside the IPA keeps its
   # internal target name (Heartbeat.app) with display name 猫乐.
   APP_NAME: Meowlody
-  ASSET_PREFIX: meowlody
+  ASSET_PREFIX: Meowlody
 
 jobs:
   release:
