@@ -461,7 +461,7 @@ struct SettingsView: View {
         // half-width / simplified forms (搜「ＷＩＤＧＥＴ」或「鎖屏」也能找到).
         let mutable = NSMutableString(string: text)
         CFStringTransform(mutable, nil, kCFStringTransformFullwidthHalfwidth, false)
-        CFStringTransform(mutable, nil, CFStringTransform(rawValue: "Hant-Hans"), false)
+        CFStringTransform(mutable, nil, "Hant-Hans" as CFString, false)
         return (mutable as String).lowercased()
             .filter { !$0.isWhitespace && !$0.isPunctuation }
     }
