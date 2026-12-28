@@ -763,13 +763,16 @@ struct PlaylistDetailView: View {
     /// played. The switch replaces the current track synchronously, so
     /// the mini player goes straight to the new song and never empties.
     private func playFromBrowse(tracks: [Track], startAt track: Track?, detail: PlaylistDetail) {
-        guard let owner = browseOwner else {
-            ToastCenter.shared.show(String(localized: "账号已不存在，请重新登录"))
-            return
-        }
         guard !tracks.isEmpty else { return }
         let source = detail.playSource
         let context = PlayContext.playlist(id: playlistID, name: detail.name)
+        // Owner gone: the player still switches to the song's platform
+        // automatically (saved account there, else guest) instead of
+        // asking the user to switch or log in first.
+        guard let owner = browseOwner else {
+            player.play(tracks: tracks, source: source, startAt: track, context: context)
+            return
+        }
         Task {
             do {
                 try await accountManager.select(owner) {

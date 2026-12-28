@@ -89,10 +89,8 @@ extension NeteaseAPI {
     /// Finds the same song in the current platform's catalog and returns
     /// that platform's track. Falls back to the NetEase track when the
     /// current platform has no convincing match — the caller shows which
-    /// platform the track belongs to, and the player refuses to play a
-    /// NetEase track while another platform is active (its usual
-    /// "请先切换到歌曲所属的音乐平台" guard), so the fallback is only ever
-    /// displayed, never silently played from the wrong platform.
+    /// platform the track belongs to; playing it switches to that
+    /// platform's account automatically.
     static func resolveToCurrentPlatform(
         _ neteaseTrack: Track
     ) async -> (track: Track, provider: MusicProvider) {

@@ -869,12 +869,14 @@ final class PlayerService: ObservableObject {
               context: PlayContext? = nil, startPosition: TimeInterval = 0) {
         guard !tracks.isEmpty else { return }
         contextLoadRequest += 1
-        let provider = MusicProviderContext.shared.current
-        guard tracks.allSatisfy({ $0.isLocalSourceTrack || ($0.platformSong?.source.rawValue ?? "netease") == provider.rawValue }) else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            return
-        }
-        universalOwnerByIdentity = [:]
+        // Any platform's songs may start here: startPlaying switches to the
+        // song's platform account automatically (guest if none is saved),
+        // so a mixed or other-platform queue never asks the user to switch.
+        universalOwnerByIdentity = Dictionary(
+            tracks.compactMap { track -> (String, String)? in
+                guard let owner = Self.savedOwner(for: track) else { return nil }
+                return (track.playbackIdentityKey, owner.id)
+            }, uniquingKeysWith: { first, _ in first })
         tracks.forEach { PlatformMusicAPI.shared.restore($0) }
         if let context { recordRecent(context) }
         isFMMode = false
@@ -956,17 +958,27 @@ final class PlayerService: ObservableObject {
             || (track.platformSong?.source.rawValue ?? "netease")
                 == MusicProviderContext.shared.current.rawValue
     }
-    /// Universal-queue songs are always playable: startPlaying switches
-    /// to the owning account silently instead of asking the user.
-    private func canPlay(_ track: Track) -> Bool {
-        isCurrentProvider(track) || universalOwnerByIdentity[track.playbackIdentityKey] != nil
+    /// The saved account that should play this song: the current account
+    /// when it is on the song's platform, otherwise the first saved
+    /// account on that platform. Nil means guest playback on that platform.
+    private static func savedOwner(for track: Track) -> MusicAccount? {
+        guard !track.isLocalSourceTrack else { return nil }
+        let provider = track.platformSong?.source ?? .netease
+        let manager = MusicAccountManager.shared
+        if let currentID = manager.currentID,
+           let current = manager.accounts.first(where: { $0.id == currentID }),
+           current.provider == provider {
+            return current
+        }
+        return manager.accounts.first { $0.provider == provider }
     }
 
+    /// Every song is playable from wherever the user taps it: startPlaying
+    /// switches to the song's platform account silently (or guest on that
+    /// platform) instead of asking the user to switch first.
+    private func canPlay(_ track: Track) -> Bool { true }
+
     func playTrack(_ track: Track) {
-        guard canPlay(track) else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            return
-        }
         if let idx = activeQueue.firstIndex(where: { $0 == track })
             ?? activeQueue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
@@ -1125,10 +1137,6 @@ final class PlayerService: ObservableObject {
             queueCount: activeQueue.count, currentIndex: currentIndex,
             isFM: isFMMode, repeatMode: repeatMode),
               activeQueue.indices.contains(idx) else { return }
-        guard canPlay(activeQueue[idx]) else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            return
-        }
         currentIndex = idx
         startPlaying(activeQueue[idx])
     }
@@ -1554,10 +1562,6 @@ final class PlayerService: ObservableObject {
 
     /// Jump to a track in the upcoming list (queue panel click).
     func jumpTo(_ track: Track) {
-        guard canPlay(track) else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            return
-        }
         if let nextIdx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.removeSubrange(0...nextIdx)
             startPlaying(track)
@@ -1594,10 +1598,6 @@ final class PlayerService: ObservableObject {
     /// the listener clicked rather than its first occurrence.
     func jumpToUpcoming(at index: Int, matching trackID: Int) {
         guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
-        guard canPlay(selected.track) else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            return
-        }
         switch selected.origin {
         case .inserted(let offset):
             playNextList.removeSubrange(0...offset)
@@ -1754,20 +1754,8 @@ final class PlayerService: ObservableObject {
             offlineHasCandidates: usesOfflineQueue && !nextCandidates().isEmpty,
             repeatMode: repeatMode, qishuiFeed: source.qishuiFeed,
             isLoadingQishuiFeed: isLoadingQishuiFeed)
-        // Platform precheck before any mutation (see canPlay).
-        let stepTarget: Track? = switch step {
-        case .playNext: playNextList.first
-        case .queue(let idx): activeQueue.indices.contains(idx) ? activeQueue[idx] : nil
-        default: nil
-        }
-        if let stepTarget, !canPlay(stepTarget) {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
-            if !userInitiated {
-                isPlaying = false
-                NowPlayingManager.shared.updateElapsed(progress, rate: 0)
-            }
-            return
-        }
+        // No platform precheck: a next song from another platform switches
+        // accounts automatically in startPlaying instead of stopping here.
         // Manual skip reuses the preloaded next deck when it is ready
         // for exactly this step: no cold resolve, no re-buffer. The
         // outgoing scrobble settles here (completeCrossfade expects it
@@ -2686,14 +2674,15 @@ final class PlayerService: ObservableObject {
 
     private func startPlaying(_ track: Track,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
-        if !isCurrentProvider(track),
-           let ownerID = universalOwnerByIdentity[track.playbackIdentityKey] {
-            // Cross-platform continuation: switch to the song's account
-            // in the background (playback preserved), then play. No toast.
-            guard let owner = MusicAccountManager.shared.accounts.first(where: { $0.id == ownerID }) else {
-                ToastCenter.shared.show(String(localized: "账号已不存在，请重新登录"))
-                return
-            }
+        if !isCurrentProvider(track) {
+            // Other-platform song: switch to its platform in the background
+            // (the queue's owning account when known, else a saved account
+            // on that platform, else guest there), then play. The user is
+            // never asked to switch platforms first.
+            let provider = track.platformSong?.source ?? .netease
+            let owner = universalOwnerByIdentity[track.playbackIdentityKey]
+                .flatMap { ownerID in MusicAccountManager.shared.accounts.first { $0.id == ownerID } }
+                ?? Self.savedOwner(for: track)
             universalSwitchGeneration += 1
             let generation = universalSwitchGeneration
             currentTrack = track
@@ -2702,8 +2691,18 @@ final class PlayerService: ObservableObject {
             isPlaying = true
             isBuffering = true
             Task {
+                // A switch already in flight makes select/browse return
+                // without switching; wait it out instead of recursing.
+                while MusicAccountManager.shared.isSwitching {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard generation == universalSwitchGeneration else { return }
+                }
                 do {
-                    try await MusicAccountManager.shared.select(owner, preservePlayback: true)
+                    if let owner {
+                        try await MusicAccountManager.shared.select(owner, preservePlayback: true)
+                    } else {
+                        try await MusicAccountManager.shared.browseAsGuest(provider, preservePlayback: true)
+                    }
                 } catch {
                     if generation == universalSwitchGeneration {
                         isBuffering = false
@@ -2715,10 +2714,6 @@ final class PlayerService: ObservableObject {
                       currentTrack?.playbackIdentityKey == track.playbackIdentityKey else { return }
                 startPlaying(track, localLease: localLease, resumeAt: resumeAt)
             }
-            return
-        }
-        guard canPlay(track) else {
-            ToastCenter.shared.show("请先切换到歌曲所属的音乐平台")
             return
         }
         seekResumeOverride = nil

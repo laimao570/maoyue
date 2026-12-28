@@ -254,7 +254,7 @@ final class MusicAccountManager: ObservableObject {
     /// Browses a platform signed out. Accounts stay in the saved list and can be
     /// switched back to; only this device's local session for the platform is
     /// cleared, and nothing is revoked on the server.
-    func browseAsGuest(_ provider: MusicProvider) async throws {
+    func browseAsGuest(_ provider: MusicProvider, preservePlayback: Bool = false) async throws {
         guard !isSwitching, !isBrowsingAsGuest(provider) else { return }
         try rememberCurrent()
         try preserveInactiveSession(of: provider)
@@ -269,7 +269,7 @@ final class MusicAccountManager: ObservableObject {
         case .bodian: try BodianMusicAPI.shared.logout()
         case .kugou: KugouMusicAuth.shared.logout()
         }
-        await activate(provider)
+        await activate(provider, preservePlayback: preservePlayback)
     }
 
     /// A platform that is not active may still hold a session; keep it switchable
@@ -307,7 +307,16 @@ final class MusicAccountManager: ObservableObject {
     /// current track in the same runloop, so the mini player never
     /// disappears while switching accounts to play.
     func select(_ item: MusicAccount, preservePlayback: Bool = false, afterSwitch: (() -> Void)? = nil) async throws {
-        guard !isSwitching, item.id != currentID else { return }
+        guard !isSwitching else { return }
+        if item.id == currentID {
+            // The account is active but the provider context points elsewhere
+            // (e.g. guest browsing): activate its platform so playback of its
+            // songs can proceed instead of bouncing off a mismatch guard.
+            if MusicProviderContext.shared.current != item.provider {
+                await activate(item.provider, preservePlayback: preservePlayback, afterSwitch: afterSwitch)
+            }
+            return
+        }
         try rememberCurrent()
         isSwitching = true
         defer { isSwitching = false }

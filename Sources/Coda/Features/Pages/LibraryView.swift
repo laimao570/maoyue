@@ -37,6 +37,13 @@ struct LibraryView: View {
     /// instead; Kugou / Bodian have no verified follow/fan API, so this
     /// stays nil and the header shows the playlist count only.
     @State private var socialStats: ProfileSocialStats?
+    /// Continuous centre of the account arc carousel, in account
+    /// index units (fractional while dragging). Nil until first
+    /// layout, when it snaps to the selected account.
+    @State private var carouselPosition: Double?
+    @State private var carouselDragStart: Double?
+    @State private var carouselDidDrag = false
+    @State private var carouselHapticIndex: Int?
     @StateObject private var profileDetail = PanelResource<NeteaseAPI.UserDetailResponse?>(nil)
 
     var phoneLayout = PhonePageLayout()
@@ -474,13 +481,14 @@ struct LibraryView: View {
     }
 
     private func platformBadge(_ provider: MusicProvider, size: CGFloat) -> some View {
-        let (text, color): (String, Color) = switch provider {
-        case .netease: ("云", Color(red: 0.85, green: 0.10, blue: 0.10))
-        case .qq: ("Q", Color(red: 0.10, green: 0.75, blue: 0.35))
-        case .kugou: ("K", Color(red: 0.10, green: 0.45, blue: 0.95))
-        case .qishui: ("汽", Color(red: 0.95, green: 0.45, blue: 0.10))
-        case .bodian: ("波", Color(red: 0.55, green: 0.30, blue: 0.90))
+        let text: String = switch provider {
+        case .netease: "云"
+        case .qq: "Q"
+        case .kugou: "K"
+        case .qishui: "汽"
+        case .bodian: "波"
         }
+        let color = platformColor(provider)
         return Text(text)
             .font(.system(size: size * 0.52, weight: .bold))
             .foregroundStyle(.white)
@@ -491,108 +499,55 @@ struct LibraryView: View {
 
     private var homeAccountHeader: some View {
         VStack(spacing: 10) {
-            // All logged-in accounts: the main (selected) account
-            // sits in the centre, the others two to its left and
-            // two to its right (more scroll horizontally). Tap
-            // any avatar and it glides to the centre, bigger,
-            // while the old main account steps aside.
-            GeometryReader { geo in
-            ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 6) {
-                ForEach(Array(centeredHomeAccounts.enumerated()), id: \.element.id) { index, item in
-                    let selected = item.id == accountManager.currentID
-                    // 3D ring: distance from the centre account
-                    // drives size, Y-axis perspective and the arc,
-                    // so the row reads as avatars around a ring
-                    // with the main account front and centre.
-                    let centre = centeredHomeAccounts.firstIndex {
-                        $0.id == accountManager.currentID
-                    } ?? centeredHomeAccounts.count / 2
-                    let offsetFromCentre = index - centre
-                    let depth = min(abs(offsetFromCentre), 3)
-                    let avatarSize: CGFloat = 84
-                    let ringAngle = Double(offsetFromCentre) * 0.62
-                    let ringScale = 0.52 + 0.48 * max(0, cos(ringAngle))
-                    Button {
-                        guard !selected else { return }
-                        Task {
-                            do { try await accountManager.select(item, preservePlayback: true) }
-                            catch { ToastCenter.shared.show(error.localizedDescription) }
-                        }
-                    } label: {
-                        VStack(spacing: 6) {
-                            ZStack(alignment: .bottomTrailing) {
-                                CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
-                                    Image(systemName: "person.crop.circle.fill")
-                                        .resizable()
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(width: avatarSize, height: avatarSize)
-                                .clipShape(Circle())
-                                platformBadge(item.provider, size: 24)
-                                    .offset(x: 2, y: 2)
-                            }
-                            Text(item.provider.name)
-                                .font(selected ? .subheadline.weight(.bold) : .subheadline)
-                                .foregroundStyle(selected ? .primary : .secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    // Perspective: side avatars turn toward the
-                    // centre, sink slightly along the arc and
-                    // fade with depth; the main one stays flat,
-                    // raised and in front.
-                    .rotation3DEffect(
-                        .degrees(-ringAngle * 42),
-                        axis: (x: 0, y: 1, z: 0),
-                        anchor: .center,
-                        perspective: 0.55)
-                    .scaleEffect(ringScale)
-                    .offset(x: CGFloat(sin(ringAngle)) * -18,
-                            y: CGFloat(1 - cos(ringAngle)) * 34)
-                    .opacity(0.62 + 0.38 * max(0, cos(ringAngle)))
-                    .brightness(-0.14 * (1 - max(0, cos(ringAngle))))
-                    .zIndex(Double(10 - depth))
-                    .id(item.id)
-                    .accessibilityLabel("\(item.provider.name) \(item.nickname)\(selected ? "，当前账号" : "，点按切换")")
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(minWidth: geo.size.width)
-            }
-            .onAppear {
-                if let id = accountManager.currentID {
-                    proxy.scrollTo(id, anchor: .center)
-                }
-            }
-            .onChange(of: accountManager.currentID) { id in
-                if let id {
-                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
-                        proxy.scrollTo(id, anchor: .center)
-                    }
-                }
-            }
-            }
-            }
-            .frame(height: 148)
-            .animation(.spring(response: 0.55, dampingFraction: 0.82),
-                       value: accountManager.currentID)
-
+            // 3D elliptical orbit carousel: every logged-in account
+            // rides one continuous rotation angle (see carouselArc).
+            // Tapping or dragging rotates it; switching never stops
+            // playback and never touches playlists.
+            carouselArc
             if let selected = selectedHomeAccount {
-                Text(selected.nickname)
-                    .font(.title2.weight(.bold))
-                    .lineLimit(1)
-                Text(profileMetadata)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(platformColor(selected.provider))
+                        .frame(width: 7, height: 7)
+                    Text(selected.provider.name)
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(1)
+                }
+                // Light glass info card echoing the ambient glow.
+                VStack(spacing: 3) {
+                    Text(selected.nickname)
+                        .font(.title2.weight(.bold))
+                        .lineLimit(1)
+                    Text(profileMetadata)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(platformColor(selected.provider).opacity(0.14), lineWidth: 1))
+                .shadow(color: platformColor(selected.provider).opacity(0.12), radius: 14, y: 6)
+                .padding(.horizontal, 16)
             }
             profileActions
                 .padding(.horizontal, 16)
         }
         .padding(.top, 8)
+        .background(alignment: .top) {
+            // Soft radial ambient glow in the current platform's
+            // colour, cross-fading on switch.
+            if let selected = selectedHomeAccount {
+                RadialGradient(
+                    colors: [platformColor(selected.provider).opacity(0.18), .clear],
+                    center: .top, startRadius: 10, endRadius: 300)
+                .frame(height: 320)
+                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 0.45), value: accountManager.currentID)
+            }
+        }
         .onAppear { cacheCurrentPlaylists() }
         .onChange(of: account.libraryRevision) { _ in cacheCurrentPlaylists() }
         // NetEase library refreshes and playlist creation update
@@ -603,6 +558,239 @@ struct LibraryView: View {
         .onChange(of: account.likedArtists) { _ in cacheCurrentCollections() }
         .onChange(of: accountManager.currentID) { _ in cacheCurrentPlaylists() }
         .onChange(of: accountManager.accounts.map(\.id)) { _ in cacheCurrentPlaylists() }
+    }
+
+
+    // MARK: - 3D elliptical orbit carousel
+
+    /// Platform brand colours driving the badge, ambient glow,
+    /// orbit arc and indicator.
+    private func platformColor(_ provider: MusicProvider) -> Color {
+        switch provider {
+        case .netease: Color(red: 0.902, green: 0.000, blue: 0.149)   // #e60026
+        case .qq: Color(red: 0.071, green: 0.718, blue: 0.420)        // #12b76a
+        case .qishui: Color(red: 0.976, green: 0.451, blue: 0.086)    // #f97316
+        case .kugou: Color(red: 0.055, green: 0.647, blue: 0.914)     // #0ea5e9
+        case .bodian: Color(red: 0.545, green: 0.361, blue: 0.965)    // #8b5cf6
+        }
+    }
+
+    /// Signed circular distance from `position` to account `index`,
+    /// in account slots; the shortest arc, so taps never spin the
+    /// long way round.
+    private func carouselDelta(index: Int, position: Double, count: Int) -> Double {
+        guard count > 0 else { return 0 }
+        var delta = (Double(index) - position).truncatingRemainder(dividingBy: Double(count))
+        if delta > Double(count) / 2 { delta -= Double(count) }
+        if delta < -Double(count) / 2 { delta += Double(count) }
+        return delta
+    }
+
+    private var carouselSelectedIndex: Int {
+        accountManager.accounts.firstIndex { $0.id == accountManager.currentID } ?? 0
+    }
+
+    private func carouselSelect(position target: Double) {
+        let count = accountManager.accounts.count
+        guard count > 0 else { return }
+        let index = ((Int(target.rounded()) % count) + count) % count
+        let item = accountManager.accounts[index]
+        guard item.id != accountManager.currentID else { return }
+        Task {
+            do { try await accountManager.select(item, preservePlayback: true) }
+            catch { ToastCenter.shared.show(error.localizedDescription) }
+        }
+    }
+
+    /// Rotates the orbit to `target` (nearest equivalent slot) with
+    /// a lightly damped spring and switches account without
+    /// stopping playback.
+    private func carouselGlide(to target: Double) {
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.72)) {
+            carouselPosition = target
+        }
+        carouselSelect(position: target)
+    }
+
+    /// True 3D elliptical orbit. One continuous rotation angle
+    /// drives everything: with five accounts the step is 72°
+    /// (2π/5); theta = normalize(i·step + currentAngle) in
+    /// [-π, π], depth = (cosθ + 1)/2 (1 front-centre, 0 far back).
+    /// Position, scale, opacity, blur, saturation, badge fade and
+    /// z-order all derive from depth, so rear avatars pass behind
+    /// and come back round instead of overlapping flatly.
+    private var carouselArc: some View {
+        let accounts = accountManager.accounts
+        let count = max(accounts.count, 1)
+        let step = 2 * Double.pi / Double(count)
+        let position = carouselPosition ?? Double(carouselSelectedIndex)
+        // currentAngle: rotating the orbit by one slot per index.
+        let currentAngle = -position * step
+        let ry = 40.0
+        return GeometryReader { geo in
+            // Rx adapts to width so side avatars never clip.
+            let rx = min(118.0, max(64.0, Double(geo.size.width) / 2 - 48))
+            ZStack {
+                // Perspective ellipse track + coloured glow arc.
+                Ellipse()
+                    .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
+                    .foregroundStyle(.secondary.opacity(0.38))
+                    .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
+                    .offset(y: 44)
+                if let selected = selectedHomeAccount {
+                    Ellipse()
+                        .trim(from: 0.14, to: 0.36)
+                        .stroke(platformColor(selected.provider).opacity(0.55),
+                                style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .blur(radius: 1)
+                        .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
+                        .offset(y: 44)
+                        .animation(.easeInOut(duration: 0.45), value: accountManager.currentID)
+                }
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, item in
+                    let raw = Double(index) * step + currentAngle
+                    let theta = atan2(sin(raw), cos(raw))          // [-π, π]
+                    let depth = (cos(theta) + 1) / 2               // 1 front, 0 back
+                    let x = rx * sin(theta)
+                    let y = -ry * (1 - cos(theta)) * 0.85 + 10 * cos(theta)
+                    let scale = 0.48 + 0.52 * pow(depth, 1.18)
+                    let opacity = 0.45 + 0.55 * pow(depth, 1.25)
+                    let badgeOpacity = 0.35 + 0.65 * depth
+                    let focus = max(0, (depth - 0.92) / 0.08)      // foreground only
+                    ZStack(alignment: .bottomTrailing) {
+                        CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable()
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 108, height: 108)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle().stroke(Color.white.opacity(0.9 * focus), lineWidth: 1.5))
+                        .shadow(color: platformColor(item.provider).opacity(0.45 * focus),
+                                radius: 14 * focus, y: 6 * focus)
+                        .background(alignment: .bottom) {
+                            // Elliptical contact shadow under the hero.
+                            Ellipse()
+                                .fill(Color.black.opacity(0.18 * focus))
+                                .frame(width: 64, height: 12)
+                                .blur(radius: 4)
+                                .offset(y: 10)
+                        }
+                        // All badges stay; side and rear ones only
+                        // shrink and fade with depth, never vanish.
+                        platformBadge(item.provider, size: 24)
+                            .scaleEffect(0.75 + 0.25 * depth)
+                            .opacity(badgeOpacity)
+                            .offset(x: 2, y: 2)
+                    }
+                    .saturation(0.35 + 0.65 * depth)
+                    .blur(radius: (1 - depth) * 2.8)
+                    .opacity(opacity)
+                    .scaleEffect(scale)
+                    // Perspective 0.13 ≈ CSS perspective:820px for a
+                    // 108pt avatar (108/820). The old 0.35 was ~310px,
+                    // far too strong: it trapezoid-squashed every
+                    // side avatar flat. At 0.13 the 20° side tilt
+                    // stays gentle and avatars keep their round shape.
+                    .rotation3DEffect(
+                        .degrees(-sin(theta) * 20),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: .center,
+                        perspective: 0.13)
+                    .offset(x: x, y: y + 14)
+                    .zIndex(Double(Int((depth * 100).rounded())))
+                    .onTapGesture {
+                        // Drags over 8pt shield the tap (see gesture).
+                        guard !carouselDidDrag else { return }
+                        let delta = carouselDelta(index: index, position: position, count: count)
+                        guard abs(delta) > 0.01 else { return }
+                        carouselGlide(to: position + delta)   // shortest arc
+                    }
+                    .accessibilityLabel("\(item.provider.name) \(item.nickname)\(depth > 0.92 ? "，当前账号" : "，点按切换")")
+                }
+                // Indicator: active dot expands into a capsule.
+                HStack(spacing: 6) {
+                    ForEach(Array(accounts.enumerated()), id: \.element.id) { index, item in
+                        let active = item.id == accountManager.currentID
+                        Capsule()
+                            .fill(active ? platformColor(item.provider) : Color.secondary.opacity(0.35))
+                            .frame(width: active ? 18 : 6, height: 6)
+                            .animation(.spring(response: 0.4, dampingFraction: 0.8),
+                                       value: accountManager.currentID)
+                            .onTapGesture {
+                                let delta = carouselDelta(index: index, position: position, count: count)
+                                guard abs(delta) > 0.01 else { return }
+                                carouselGlide(to: position + delta)
+                            }
+                            .accessibilityLabel("切换到\(item.provider.name)")
+                    }
+                }
+                .offset(y: 100)
+                .zIndex(200)
+            }
+            .frame(width: geo.size.width, height: 212)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        guard accounts.count > 1 else { return }
+                        if carouselDragStart == nil {
+                            carouselDragStart = position
+                            carouselHapticIndex = Int(position.rounded())
+                        }
+                        // Direction lock: mostly-vertical touches
+                        // belong to the page scroll.
+                        guard abs(value.translation.width) >= abs(value.translation.height) * 0.7
+                                || carouselDidDrag else { return }
+                        carouselDidDrag = true
+                        let start = carouselDragStart ?? position
+                        // Finger tracks the orbit 1:1 at the front:
+                        // one slot of arc ≈ Rx·step points of travel.
+                        carouselPosition = start - Double(value.translation.width) / (rx * step)
+                        #if os(iOS)
+                        let nearest = Int((carouselPosition ?? position).rounded())
+                        if nearest != carouselHapticIndex {
+                            carouselHapticIndex = nearest
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+                        }
+                        #endif
+                    }
+                    .onEnded { value in
+                        let start = carouselDragStart ?? position
+                        carouselDragStart = nil
+                        carouselHapticIndex = nil
+                        guard carouselDidDrag else { return }
+                        // Spring-damped snap to the nearest platform,
+                        // momentum capped at two slots per swipe.
+                        let projected = start - Double(value.predictedEndTranslation.width) / (rx * step)
+                        let steps = max(-2.0, min(2.0, (projected - start).rounded()))
+                        carouselGlide(to: start.rounded() + steps)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            carouselDidDrag = false
+                        }
+                    }
+            )
+        }
+        .frame(height: 196)
+        .onAppear {
+            if carouselPosition == nil {
+                carouselPosition = Double(carouselSelectedIndex)
+            }
+        }
+        .onChange(of: accountManager.currentID) { _ in
+            // External switch (settings, login): rotate to the new
+            // account's nearest slot instead of jumping. Our own
+            // swipe already sits on that slot, so this is a no-op.
+            guard carouselDragStart == nil, let current = carouselPosition else { return }
+            let delta = carouselDelta(index: carouselSelectedIndex,
+                                      position: current, count: count)
+            if abs(delta) > 0.01 {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.72)) {
+                    carouselPosition = current + delta
+                }
+            }
+        }
     }
 
     private func homePlaylistShelf(_ playlists: [PlaylistSummary], owner: MusicAccount) -> some View {
