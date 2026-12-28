@@ -118,6 +118,7 @@ enum WidgetPublisher {
                         forceCritical: Bool = false,
                         seekPending: Bool = false,
                         continuationReload: Bool = false) {
+        ensureSeekBridge()
         guard let track = player.currentTrack else {
             lastPublishedSignature = nil
             lastPublishedProgress = nil
@@ -222,7 +223,11 @@ enum WidgetPublisher {
         let signature = "\(trackKey)|\(player.isPlaying)|\(currentLine ?? "")|"
             + "\(upcoming.count)|\(Int(upcoming.first?.date.timeIntervalSince1970 ?? 0))|"
             + "\(nextForSignature.map { "\($0.id)|\($0.name)" } ?? "")|"
-            + "\(artworkReadyKey == trackKey)"
+            + "\(artworkReadyKey == trackKey)|"
+            // Duration becoming known after the track-change
+            // snapshot (some platforms report 0 at first) must
+            // republish, or the widget progress bar stays gone.
+            + "\(Int(player.duration))|\(lines.count)"
         if !critical, signature == lastPublishedSignature,
            contentPending == lastContentPending,
            let last = lastPublishedProgress {
@@ -378,6 +383,87 @@ enum WidgetPublisher {
         }
     }
 
+    // MARK: - Widget tap-to-seek
+
+    private static var seekBridgeReady = false
+    private static var applyingWidgetSeek = false
+
+    /// Registers the app-process handler for the medium widget's
+    /// progress-bar taps and the Darwin observer for the
+    /// cold-launch command-file fallback, then consumes any
+    /// command left before the player was up. Called from every
+    /// publish; the registration itself runs once.
+    private static func ensureSeekBridge() {
+        if #available(iOS 17.0, *) {
+            if !seekBridgeReady {
+                seekBridgeReady = true
+                WidgetSeekBridge.register { fraction, trackID in
+                    applyWidgetSeek(fraction: fraction, trackID: trackID)
+                }
+                WidgetSeekBridge.registerPlayback { action in
+                    applyWidgetPlayback(action: action)
+                }
+                CFNotificationCenterAddObserver(
+                    CFNotificationCenterGetDarwinNotifyCenter(), nil,
+                    { _, _, _, _, _ in
+                        Task { @MainActor in
+                            WidgetPublisher.consumePendingSeekCommand()
+                            WidgetPublisher.consumePendingPlaybackCommand()
+                        }
+                    },
+                    WidgetSharedStore.seekCommandNotification as CFString,
+                    nil, .deliverImmediately)
+                // A command left by a cold-launch tap before the
+                // player was up. Later commands arrive through
+                // the handler or the Darwin observer, so this
+                // consume runs once, not on every publish.
+                consumePendingSeekCommand()
+                consumePendingPlaybackCommand()
+            }
+        }
+    }
+
+    private static func consumePendingSeekCommand() {
+        guard !applyingWidgetSeek,
+              let command = WidgetSharedStore.consumeSeekCommand()
+        else { return }
+        applyWidgetSeek(fraction: command.fraction, trackID: command.trackID)
+    }
+
+    private static func applyWidgetSeek(fraction: Double, trackID: Int?) {
+        let player = PlayerService.shared
+        guard let track = player.currentTrack,
+              trackID == nil || track.id == trackID else { return }
+        let duration = player.duration > 0 ? player.duration : track.duration
+        guard duration > 0 else { return }
+        applyingWidgetSeek = true
+        defer { applyingWidgetSeek = false }
+        // seek() republishes the widget timeline from the target
+        // (forceCritical + seekPending), so lyric and progress
+        // follow the tap without extra reloads here.
+        player.seek(to: min(max(fraction, 0), 1) * duration)
+    }
+
+    private static func consumePendingPlaybackCommand() {
+        guard let command = WidgetSharedStore.consumePlaybackCommand()
+        else { return }
+        applyWidgetPlayback(action: command.action)
+    }
+
+    /// Medium widget invisible zones: left previous, center
+    /// play/pause, right next. Publishing follows from the
+    /// player's own track/play-state changes.
+    private static func applyWidgetPlayback(action: String) {
+        let player = PlayerService.shared
+        guard player.currentTrack != nil else { return }
+        switch action {
+        case "previous": player.previous()
+        case "next": player.next()
+        case "toggle": player.togglePlayPause()
+        default: break
+        }
+    }
+
     private static func scheduleContinuation(upcoming: [WidgetUpcomingLyric],
                                              totalLines: Int, scheduledThrough: Int,
                                              isPlaying: Bool) {
@@ -451,35 +537,43 @@ enum WidgetPublisher {
         artworkTask?.cancel()
         artworkReadyKey = nil
         artworkPendingTrackID = track.id
-        guard let url = CoverFallbackResolver.ownCoverURLString(track)?.resizedImageURL(384) else {
-            artworkPendingTrackID = nil
-            // Clear contentPending in the snapshot; leaving it set
-            // made the provider re-read on a short policy for up
-            // to two minutes, burning refresh budget for a cover
-            // that will never arrive.
-            publish(player: PlayerService.shared)
-            return
-        }
         artworkTask = Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  !Task.isCancelled,
-                  lastTrackKey == track.playbackIdentityKey,
-                  // Bounded decode: some platform covers ignore the
-                  // requested 512px and arrive at original size;
-                  // UIImage(data:) would decode all of it just to
-                  // re-encode a widget thumbnail.
-                  let image = Self.thumbnail(data, maxSide: 384),
-                  let jpeg = image.jpegData(compressionQuality: 0.85)
-            else {
-                if artworkPendingTrackID == track.id {
-                    artworkPendingTrackID = nil
-                    if lastTrackKey == track.playbackIdentityKey {
-                        publish(player: PlayerService.shared)
-                    }
+            // Own cover first, else the same strict cross-platform
+            // completion the player page/list use. The widget used
+            // to try only the track's own fields, so songs with no
+            // own cover (e.g. some Qishui tracks) sat on the
+            // music-note placeholder forever even though the app
+            // had already completed their cover elsewhere.
+            var jpeg: Data?
+            for attempt in 0..<2 {
+                if attempt > 0 {
+                    try? await Task.sleep(for: .seconds(3))
                 }
+                guard !Task.isCancelled,
+                      lastTrackKey == track.playbackIdentityKey else { return }
+                guard let url = await CoverFallbackResolver
+                    .resolvedCoverURLString(for: track)?.resizedImageURL(384)
+                else { continue }
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      // Bounded decode: some platform covers ignore
+                      // the requested size and arrive at original
+                      // size; UIImage(data:) would decode all of it
+                      // just to re-encode a widget thumbnail.
+                      let image = Self.thumbnail(data, maxSide: 384)
+                else { continue }
+                jpeg = image.jpegData(compressionQuality: 0.85)
+                if jpeg != nil { break }
+            }
+            guard !Task.isCancelled,
+                  lastTrackKey == track.playbackIdentityKey else { return }
+            if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }
+            guard let jpeg else {
+                // No cover anywhere / download failed twice: clear
+                // contentPending so the provider stops re-reading;
+                // the placeholder is then honest, not stale.
+                publish(player: PlayerService.shared)
                 return
             }
-            if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }
             // Store the artwork file only — writing the captured
             // snapshot back would rewind lyric/progress to seconds
             // ago if the widget reloaded in between. The fresh

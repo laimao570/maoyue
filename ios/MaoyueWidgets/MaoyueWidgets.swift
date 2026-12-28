@@ -178,9 +178,14 @@ struct MaoyueWidgetView: View {
         entry.artworkData.flatMap(UIImage.init(data:))
     }
 
+    /// Big-poster style is small-widget only. The medium （大号）
+    /// widget never switches to the poster on tap — its cover tap
+    /// opens the app like the rest of the widget, and its progress
+    /// bar is for seeking. A poster flag left on by the small
+    /// widget is simply ignored here.
     private var isPoster: Bool {
         entry.posterStyle
-            && (family == .systemSmall || family == .systemMedium)
+            && family == .systemSmall
             && artwork != nil
     }
 
@@ -194,13 +199,14 @@ struct MaoyueWidgetView: View {
             case .accessoryInline:
                 Text(inlineText)
             case .systemMedium:
-                if isPoster { poster } else { homeMedium }
+                homeMedium
             default:
                 if isPoster { poster } else { homeSmall }
             }
         }
         .modifier(WidgetBackground(family: family, artwork: artwork))
         .overlay { coverTapZone }
+        .overlay { mediumControlZones }
     }
 
     /// Big-poster style: artwork fills the whole widget edge to
@@ -240,14 +246,17 @@ struct MaoyueWidgetView: View {
         .clipped()
     }
 
-    /// Tapping the cover area toggles normal/poster style in the
-    /// background (iOS 17+ interactive widgets); taps elsewhere
-    /// keep opening the app. Normal style: the cover thumbnail's
-    /// corner. Poster style: the artwork area above the text scrim.
-    /// Lock-screen accessory families stay tap-to-open only.
+    /// Tapping the SMALL widget's cover area toggles normal/poster
+    /// style in the background (iOS 17+ interactive widgets); taps
+    /// elsewhere keep opening the app. Normal style: the cover
+    /// thumbnail's corner. Poster style: the artwork area above
+    /// the text scrim. The medium （大号） widget has no poster tap
+    /// zone at all — tapping it opens the app, and only its
+    /// progress-bar taps seek. Lock-screen accessory families
+    /// stay tap-to-open only.
     @ViewBuilder
     private var coverTapZone: some View {
-        if family == .systemSmall || family == .systemMedium,
+        if family == .systemSmall,
            #available(iOSApplicationExtension 17.0, *) {
             GeometryReader { geo in
                 VStack(spacing: 0) {
@@ -257,16 +266,50 @@ struct MaoyueWidgetView: View {
                         }
                         .buttonStyle(.plain)
                         .frame(
-                            width: isPoster ? geo.size.width
-                                : (family == .systemMedium ? 140 : 96),
-                            height: isPoster ? geo.size.height * 0.68
-                                : (family == .systemMedium ? geo.size.height : 96))
+                            width: isPoster ? geo.size.width : 96,
+                            height: isPoster ? geo.size.height * 0.68 : 96)
                         Spacer(minLength: 0)
                     }
                     Spacer(minLength: 0)
                 }
             }
         }
+    }
+
+    /// Medium （大号） invisible control zones, no icons: left
+    /// side previous track, center play/pause, right side next
+    /// track. They cover only the cover/lyrics area above the
+    /// seek bar, so progress-bar taps still seek and are never
+    /// swallowed by a zone. iOS 16 has no interactive widgets;
+    /// there a tap opens the app as before.
+    @ViewBuilder
+    private var mediumControlZones: some View {
+        if family == .systemMedium,
+           #available(iOSApplicationExtension 17.0, *) {
+            GeometryReader { geo in
+                let zoneHeight = snapshot.duration > 0
+                    ? max(geo.size.height - 64, 0)
+                    : geo.size.height
+                HStack(spacing: 0) {
+                    zoneButton(action: "previous")
+                        .frame(width: geo.size.width * 0.375)
+                    zoneButton(action: "toggle")
+                        .frame(width: geo.size.width * 0.25)
+                    zoneButton(action: "next")
+                        .frame(width: geo.size.width * 0.375)
+                }
+                .frame(height: zoneHeight)
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+        }
+    }
+
+    @available(iOSApplicationExtension 17.0, *)
+    private func zoneButton(action: String) -> some View {
+        Button(intent: MaoyueWidgetPlaybackIntent(action: action)) {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func nextLyricText(_ next: String) -> String {
@@ -357,41 +400,109 @@ struct MaoyueWidgetView: View {
         .padding(16)
     }
 
+    /// Medium （大号） widget: cover + title/artist/lyrics on top,
+    /// a full-width tap-to-seek progress bar along the bottom.
+    /// The bar used to be a display-only `ProgressView` squeezed
+    /// into the text column, so tapping it did nothing (or opened
+    /// the app). It now looks like one continuous bar; invisible
+    /// tap zones underneath map the tap position to a seek.
     private var homeMedium: some View {
-        HStack(spacing: 14) {
-            coverImage(size: 104)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(snapshot.artist ?? "")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(1)
-                Text(snapshot.hasTrack
-                     ? (snapshot.lyricLine ?? "")
-                     : "播放歌曲后这里同步歌词")
-                    .font(.callout)
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                if let next = snapshot.nextLyricLine, snapshot.hasTrack {
-                    Text(nextLyricText(next))
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                coverImage(size: 92)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
+                        .font(.headline)
+                        .foregroundStyle(.white)
                         .lineLimit(1)
+                    Text(snapshot.artist ?? "")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
+                    Text(snapshot.hasTrack
+                         ? (snapshot.lyricLine ?? snapshot.nextLyricLine
+                            ?? snapshot.artist ?? "")
+                         : "播放歌曲后这里同步歌词")
+                        .font(.callout)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    // Next line stays in its original spot under
+                    // the current lyric, small text, no time
+                    // prefix, left edge aligned with the line
+                    // above it.
+                    if snapshot.hasTrack, snapshot.lyricLine != nil,
+                       let next = snapshot.nextLyricLine {
+                        Text(next)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 Spacer(minLength: 0)
-                if snapshot.duration > 0 {
-                    ProgressView(value: min(max(progressFraction, 0), 1))
-                        .tint(.white)
-                }
             }
-            Spacer(minLength: 0)
+            if snapshot.hasTrack {
+                seekBar
+            }
         }
         // Same inset the system content margins used to provide,
         // now that they are disabled for the full-bleed poster.
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// One continuous, unbroken bar (track + filled portion +
+    /// playhead knob) — no visible segments or gaps. WidgetKit
+    /// buttons cannot report the exact tap coordinate, so 100
+    /// invisible, gapless tap zones sit on top of the bar and
+    /// each seeks to its own center (1% steps, ~3 seconds on a
+    /// five-minute song): tap where you want to jump to and it
+    /// lands there. iOS 16 has no interactive widgets, so it
+    /// keeps the display-only bar and a tap opens the app.
+    @ViewBuilder
+    private var seekBar: some View {
+        VStack(spacing: 2) {
+            if #available(iOSApplicationExtension 17.0, *) {
+                GeometryReader { geo in
+                    let fraction = min(max(progressFraction, 0), 1)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.32))
+                            .frame(height: 5)
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(5, geo.size.width * fraction),
+                                   height: 5)
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 11, height: 11)
+                            .offset(x: min(max(geo.size.width * fraction - 5.5, 0),
+                                           max(geo.size.width - 11, 0)))
+                        HStack(spacing: 0) {
+                            ForEach(0..<100, id: \.self) { index in
+                                let center = (Double(index) + 0.5) / 100
+                                Button(intent: MaoyueWidgetSeekIntent(
+                                    fraction: center,
+                                    trackID: snapshot.trackID)) {
+                                    Color.clear
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 26)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(height: 26)
+                }
+                .frame(height: 26)
+            } else {
+                ProgressView(value: min(max(progressFraction, 0), 1))
+                    .tint(.white)
+                    .frame(height: 26)
+            }
+        }
     }
 
     @ViewBuilder

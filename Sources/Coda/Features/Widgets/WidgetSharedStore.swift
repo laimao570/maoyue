@@ -88,7 +88,32 @@ struct WidgetNowPlayingSnapshot: Codable, Hashable {
     }
 }
 
+/// A tap-to-seek command from the medium widget's progress bar.
+/// The seek intent normally runs in the app process
+/// (`AudioPlaybackIntent`) and applies directly; this file is the
+/// fallback for a cold launch where the player has not registered
+/// its handler yet. The app consumes it on the next publish and
+/// drops it when stale or for another track, so a command written
+/// while the app was suspended never seeks unexpectedly later.
+struct WidgetSeekCommand: Codable, Hashable {
+    /// Target position as a fraction of the track, 0...1.
+    var fraction: Double
+    var trackID: Int?
+    var issuedAt: Date
+}
+
+/// Cold-launch fallback for the medium widget's invisible
+/// previous / play-pause / next tap zones, same contract as
+/// `WidgetSeekCommand`: consumed once, dropped when stale.
+struct WidgetPlaybackCommand: Codable, Hashable {
+    var action: String
+    var issuedAt: Date
+}
+
 enum WidgetSharedStore {
+    /// Darwin notification posted after writing a seek command so a
+    /// running app applies it immediately.
+    static let seekCommandNotification = "com.maoyue.app.widget-seek"
     /// The group baked into both targets' entitlements. Re-signing tools
     /// read this declaration to know a group must be provisioned, even when
     /// they end up granting a different identifier (see header).
@@ -98,6 +123,8 @@ enum WidgetSharedStore {
     private static let snapshotFileName = "widget-now-playing.json"
     private static let artworkFileName = "widget-artwork.jpg"
     private static let styleFileName = "widget-poster-style.txt"
+    private static let seekCommandFileName = "widget-seek-command.json"
+    private static let playbackCommandFileName = "widget-playback-command.json"
     /// Legacy MV still-frame files written by 1.3.4 development
     /// builds (widget MV was dropped before release): clearing
     /// removes the old slots so they never linger in the
@@ -317,6 +344,81 @@ enum WidgetSharedStore {
                 atomically: true, encoding: .utf8)
         }
         return next
+    }
+
+    // MARK: - Seek command fallback
+
+    @discardableResult
+    static func writeSeekCommand(_ command: WidgetSeekCommand) -> Bool {
+        guard let data = try? JSONEncoder().encode(command) else { return false }
+        var wrote = false
+        for container in writableContainerURLs() {
+            if (try? data.write(
+                to: container.appendingPathComponent(seekCommandFileName),
+                options: .atomic)) != nil { wrote = true }
+        }
+        if wrote {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(seekCommandNotification as CFString),
+                nil, nil, true)
+        }
+        return wrote
+    }
+
+    /// Reads and clears the newest pending seek command. Returns
+    /// nil when none is pending or it is older than `maxAge`
+    /// (a stale command must never move playback later).
+    static func consumeSeekCommand(maxAge: TimeInterval = 15) -> WidgetSeekCommand? {
+        var best: WidgetSeekCommand?
+        for container in readableContainerURLs() {
+            let url = container.appendingPathComponent(seekCommandFileName)
+            if let data = try? Data(contentsOf: url),
+               let command = try? JSONDecoder().decode(
+                   WidgetSeekCommand.self, from: data),
+               best == nil || command.issuedAt > best!.issuedAt {
+                best = command
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let best,
+              Date().timeIntervalSince(best.issuedAt) <= maxAge else { return nil }
+        return best
+    }
+
+    @discardableResult
+    static func writePlaybackCommand(_ command: WidgetPlaybackCommand) -> Bool {
+        guard let data = try? JSONEncoder().encode(command) else { return false }
+        var wrote = false
+        for container in writableContainerURLs() {
+            if (try? data.write(
+                to: container.appendingPathComponent(playbackCommandFileName),
+                options: .atomic)) != nil { wrote = true }
+        }
+        if wrote {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(seekCommandNotification as CFString),
+                nil, nil, true)
+        }
+        return wrote
+    }
+
+    static func consumePlaybackCommand(maxAge: TimeInterval = 15) -> WidgetPlaybackCommand? {
+        var best: WidgetPlaybackCommand?
+        for container in readableContainerURLs() {
+            let url = container.appendingPathComponent(playbackCommandFileName)
+            if let data = try? Data(contentsOf: url),
+               let command = try? JSONDecoder().decode(
+                   WidgetPlaybackCommand.self, from: data),
+               best == nil || command.issuedAt > best!.issuedAt {
+                best = command
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let best,
+              Date().timeIntervalSince(best.issuedAt) <= maxAge else { return nil }
+        return best
     }
 
     /// Snapshot + artwork for the widget. Nil when the shared

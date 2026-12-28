@@ -51,6 +51,16 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.3.8", date: "2026-12-28", sections: [
+            Section(kind: .fixed, items: [
+                "进度条高潮点和标记点调正：七版圆心都对准轨道中线，不再歪上歪下。",
+                "大号小组件修好：连续进度条点哪跳哪，点击不换大海报，封面和歌词不再丢。",
+            ]),
+            Section(kind: .improved, items: [
+                "设置搜索更快更准：拼音首字母、繁体全角、错别字都能找，最对的结果排最前。",
+                "大号小组件左点上一曲、右点下一曲、中间暂停，不加图标；去掉时间，下一句小字左移和上一句对齐。",
+            ]),
+        ]),
         Entry(version: "1.3.7", date: "2026-12-28", sections: [
             Section(kind: .fixed, items: [
                 "进度条去掉突兀竖线，融入各主题；小组件歌词同步；封面补齐。",

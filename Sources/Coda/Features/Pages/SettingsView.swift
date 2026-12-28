@@ -342,9 +342,40 @@ struct SettingsView: View {
         let subtitle: String
         let section: String
         let page: SettingsPage?
+        // Precomputed once when the index is built: searching used to
+        // re-normalize and re-run pinyin transforms for every entry on
+        // every keystroke.
+        let normalizedTitle: String
+        let normalizedSubtitle: String
+        let normalizedSection: String
+        let titlePinyin: String
+        let titleInitials: String
+        let subtitlePinyin: String
+        let subtitleInitials: String
+        let subtitleWords: [String]
+
+        init(title: String, subtitle: String, section: String, page: SettingsPage?) {
+            self.title = title
+            self.subtitle = subtitle
+            self.section = section
+            self.page = page
+            normalizedTitle = SettingsView.settingsSearchNormalize(title)
+            normalizedSubtitle = SettingsView.settingsSearchNormalize(subtitle)
+            normalizedSection = SettingsView.settingsSearchNormalize(section)
+            titlePinyin = SettingsView.settingsSearchPinyin(title)
+            titleInitials = SettingsView.settingsSearchInitials(title)
+            subtitlePinyin = SettingsView.settingsSearchPinyin(subtitle)
+            subtitleInitials = SettingsView.settingsSearchInitials(subtitle)
+            subtitleWords = subtitle.split(whereSeparator: { $0.isWhitespace })
+                .map { SettingsView.settingsSearchNormalize(String($0)) }
+        }
     }
 
-    private var settingsSearchIndex: [SettingsSearchEntry] {
+    private var settingsSearchIndex: [SettingsSearchEntry] { Self.settingsSearchCachedIndex }
+
+    private static let settingsSearchCachedIndex: [SettingsSearchEntry] = buildSettingsSearchIndex()
+
+    private static func buildSettingsSearchIndex() -> [SettingsSearchEntry] {
         // Every entry must land somewhere real: rows in this form expand
         // their section, rows in a sub-page open that sub-page. Entries
         // for settings that live outside Settings （睡眠定时/歌词翻译 in
@@ -425,12 +456,18 @@ struct SettingsView: View {
         ["全屏", "大海报"],
     ]
 
-    private func settingsSearchNormalize(_ text: String) -> String {
-        text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+    private static func settingsSearchNormalize(_ text: String) -> String {
+        // Full-width latin/digits and traditional characters match their
+        // half-width / simplified forms (搜「ＷＩＤＧＥＴ」或「鎖屏」也能找到).
+        let mutable = NSMutableString(string: text)
+        CFStringTransform(mutable, nil, kCFStringTransformFullwidthHalfwidth, false)
+        CFStringTransform(mutable, nil, CFStringTransform(rawValue: "Hant-Hans"), false)
+        return (mutable as String).lowercased()
+            .filter { !$0.isWhitespace && !$0.isPunctuation }
     }
 
     /// 全拼（去声调去空格），如「锁屏」→ "suoping"。
-    private func settingsSearchPinyin(_ text: String) -> String {
+    private static func settingsSearchPinyin(_ text: String) -> String {
         let mutable = NSMutableString(string: text)
         CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
         CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
@@ -438,7 +475,7 @@ struct SettingsView: View {
     }
 
     /// 拼音首字母，如「锁屏大海报」→ "spdhb"。
-    private func settingsSearchInitials(_ text: String) -> String {
+    private static func settingsSearchInitials(_ text: String) -> String {
         text.map { char in
             let mutable = NSMutableString(string: String(char))
             CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
@@ -447,7 +484,7 @@ struct SettingsView: View {
         }.joined()
     }
 
-    private func settingsSearchIsSubsequence(_ needle: String, of haystack: String) -> Bool {
+    private static func settingsSearchIsSubsequence(_ needle: String, of haystack: String) -> Bool {
         var iterator = haystack.makeIterator()
         for char in needle {
             var found = false
@@ -459,7 +496,7 @@ struct SettingsView: View {
         return true
     }
 
-    private func settingsSearchEditDistance(_ a: String, _ b: String) -> Int {
+    private static func settingsSearchEditDistance(_ a: String, _ b: String) -> Int {
         let aChars = Array(a), bChars = Array(b)
         if abs(aChars.count - bChars.count) > 2 { return 99 }
         var previous = Array(0...bChars.count)
@@ -476,48 +513,56 @@ struct SettingsView: View {
         return previous[bChars.count]
     }
 
-    /// 单个词对一条设置的得分；0 = 不匹配。标题优先于解释，解释优先于分组。
+    /// 单个词对一条设置的得分；0 = 不匹配。标题优先于解释，解释优先于分组；
+    /// 同档内靠前命中、标题越短分越高，排序更贴合直觉。
     private func settingsSearchScore(term: String, entry: SettingsSearchEntry) -> Int {
-        let query = settingsSearchNormalize(term)
+        let query = Self.settingsSearchNormalize(term)
         guard !query.isEmpty else { return 0 }
-        let title = settingsSearchNormalize(entry.title)
-        let subtitle = settingsSearchNormalize(entry.subtitle)
-        let section = settingsSearchNormalize(entry.section)
-        if title == query { return 100 }
-        if title.contains(query) { return 80 }
+        let title = entry.normalizedTitle
+        let subtitle = entry.normalizedSubtitle
+        if title == query { return 1000 }
+        if title.hasPrefix(query) { return 920 - min(title.count, 40) }
+        if let range = title.range(of: query) {
+            let offset = title.distance(from: title.startIndex, to: range.lowerBound)
+            return 840 - min(offset * 4, 60) - min(title.count, 30)
+        }
         let isLatin = query.allSatisfy { $0.isASCII && $0.isLetter }
         if isLatin {
-            if settingsSearchPinyin(entry.title).contains(query) { return 70 }
-            if settingsSearchInitials(entry.title).contains(query) { return 65 }
+            if entry.titlePinyin.hasPrefix(query) { return 760 }
+            if entry.titlePinyin.contains(query) { return 720 }
+            if entry.titleInitials.hasPrefix(query) { return 700 }
+            if entry.titleInitials.contains(query) { return 660 }
         }
-        // 同义词：搜「息屏」也能找到「锁屏」，搜「息屏大海报」这类
-        // 复合词把同义词替换进去再比（「锁屏大海报」）。
+        // 同义词：搜「息屏」也能找到「锁屏」，复合词替换后再比。
+        // 单字同义词（岛）只在整词相等时用，避免到处误命中。
         for group in Self.settingsSynonyms {
             for word in group {
-                let normalized = settingsSearchNormalize(word)
-                guard query.contains(normalized) else { continue }
+                let normalized = Self.settingsSearchNormalize(word)
+                guard normalized.count > 1 || query == normalized,
+                      query.contains(normalized) else { continue }
                 for synonym in group {
                     let replaced = query.replacingOccurrences(
-                        of: normalized, with: settingsSearchNormalize(synonym))
-                    if title.contains(replaced) { return 60 }
-                    if subtitle.contains(replaced) { return 48 }
+                        of: normalized, with: Self.settingsSearchNormalize(synonym))
+                    if title.contains(replaced) { return 620 }
+                    if subtitle.contains(replaced) { return 500 }
                 }
             }
         }
-        if subtitle.contains(query) { return 50 }
-        if isLatin, settingsSearchPinyin(entry.subtitle).contains(query)
-            || settingsSearchInitials(entry.subtitle).contains(query) { return 45 }
-        if section.contains(query) { return 40 }
-        if query.count >= 2, settingsSearchIsSubsequence(query, of: title) { return 35 }
-        // 错别字容错：和标题、或解释里的单个词差一两个字也算。
-        // 解释是空格分隔的词表，整串比长度差太多永远匹配不上。
-        let tolerance = query.count >= 4 ? 2 : 1
-        let words = [title] + entry.subtitle.split(whereSeparator: { $0.isWhitespace })
-            .map { settingsSearchNormalize(String($0)) }
-        for candidate in words where abs(candidate.count - query.count) <= tolerance {
-            if settingsSearchEditDistance(query, candidate) <= tolerance { return 30 }
+        if subtitle.hasPrefix(query) || entry.subtitleWords.contains(query) { return 560 }
+        if subtitle.contains(query) { return 520 }
+        if isLatin {
+            if entry.subtitlePinyin.contains(query) { return 460 }
+            if entry.subtitleInitials.contains(query) { return 440 }
         }
-        if query.count >= 2, settingsSearchIsSubsequence(query, of: subtitle) { return 25 }
+        if entry.normalizedSection.contains(query) { return 400 }
+        if query.count >= 2, Self.settingsSearchIsSubsequence(query, of: title) { return 340 }
+        // 错别字容错：只比长度接近的词，差一两个字也算。
+        let tolerance = query.count >= 4 ? 2 : 1
+        for candidate in [title] + entry.subtitleWords
+        where abs(candidate.count - query.count) <= tolerance {
+            if Self.settingsSearchEditDistance(query, candidate) <= tolerance { return 300 }
+        }
+        if query.count >= 3, Self.settingsSearchIsSubsequence(query, of: subtitle) { return 240 }
         return 0
     }
 
@@ -532,9 +577,15 @@ struct SettingsView: View {
                     guard score > 0 else { return nil }
                     total += score
                 }
+                // Whole phrase (spaces removed) matching the title beats
+                // the same words scattered across title/subtitle.
+                if terms.count > 1 {
+                    total += settingsSearchScore(term: terms.joined(), entry: entry) / 2
+                }
                 return (entry, total, index)
             }
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+            .prefix(20)
             .map(\.entry)
     }
 

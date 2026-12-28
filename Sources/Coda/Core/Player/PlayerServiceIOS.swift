@@ -3631,6 +3631,11 @@ final class PlayerService: ObservableObject {
                     self.resolvedLyricsSource = interim.source
                     self.applyLyricsTiming(for: interim.source)
                     self.updateLyricsCursor(at: self.livePlaybackTime)
+                    // Lyrics landing must reach the widget now:
+                    // without this publish the widget stayed on
+                    // the track-change snapshot (no lyric line,
+                    // stale progress) until an unrelated publish.
+                    WidgetPublisher.publish(player: self)
                 }
             })
             guard !Task.isCancelled, lyricsRequestID == requestID,
@@ -3640,6 +3645,7 @@ final class PlayerService: ObservableObject {
             resolvedLyricsSource = selection.source
             applyLyricsTiming(for: selection.source)
             updateLyricsCursor(at: livePlaybackTime)
+            WidgetPublisher.publish(player: self)
             if let scope, SettingsManager.shared.enableAudioCache || DownloadManager.shared.isDownloaded(trackID: track.id) {
                 await OfflineMetadataStore.shared.keepPlaybackData(track: track, scope: scope)
             }
@@ -3647,6 +3653,10 @@ final class PlayerService: ObservableObject {
             guard !Task.isCancelled, lyricsRequestID == requestID,
                   generation == resolveGeneration, currentTrack?.id == track.id else { return }
             lyricsLoadFailed = lyrics == nil
+            // Clear the widget's content-pending state even when
+            // lyrics failed, so it stops re-reading and shows the
+            // current progress instead of a stale snapshot.
+            WidgetPublisher.publish(player: self)
             // Keep the displayed lyrics and their selection if a replacement fails.
             if lyrics != nil { lyricsSource.save(for: track) }
             if let message = source.failureToast(for: error, userInitiated: userInitiated, keptLyrics: !(lyrics?.isEmpty ?? true)) {

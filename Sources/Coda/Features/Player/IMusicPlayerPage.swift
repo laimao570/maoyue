@@ -1956,7 +1956,8 @@ struct DancingWaveformBars: View {
                 case .chorusSegments:
                     // 分段交界的金色星点，和副歌标签同色。
                     Image(systemName:"star.fill").font(.system(size:11,weight:.bold)).foregroundStyle(Color(red:1,green:0.78,blue:0.37))
-                        .shadow(color:Color(red:1,green:0.70,blue:0.28).opacity(0.6),radius:4).offset(x:x-5.5,y:6)
+                        .frame(width:12,height:12)
+                        .shadow(color:Color(red:1,green:0.70,blue:0.28).opacity(0.6),radius:4).offset(x:x-6,y:6)
                 case .auroraGlow:
                     // 极光条里的青绿光晕珠，融进光带。
                     Circle().fill(LinearGradient(colors:[.white,Color(red:0.40,green:0.97,blue:0.75)],startPoint:.topLeading,endPoint:.bottomTrailing))
@@ -2914,73 +2915,74 @@ struct DancingWaveformBars: View {
     // MARK: - 洋洋哥哥五套新版（流体胶囊/动态声波/律动波浪/高潮分段/光晕极光条）
     private func fluidCapsule(values:[Double])->some View{
         let h:CGFloat=isDragging ? 16:8; let e=bounceEnergy(position:position)
-        return ZStack(alignment:.leading){
-            Capsule().fill(.white.opacity(0.16)).frame(width:width,height:h)
+        // 统一几何：容器 topLeading，轨道/标记/进度头圆心全在 y=12 中线。
+        return ZStack(alignment:.topLeading){
+            Capsule().fill(.white.opacity(0.16)).frame(width:width,height:h).offset(y:12-h/2)
             Capsule().fill(LinearGradient(colors:[Color(red:1,green:0.72,blue:0.51),Color(red:1,green:0.37,blue:0.61)],startPoint:.leading,endPoint:.trailing))
-                .frame(width:max(h,headX),height:h)
+                .frame(width:max(h,headX),height:h).offset(y:12-h/2)
                 .overlay(alignment:.top){Capsule().fill(.white.opacity(0.42)).frame(height:max(1.5,h*0.32)).padding(.horizontal,6).padding(.top,1.5)}
                 .shadow(color:Color(red:1,green:0.45,blue:0.63).opacity(0.25+e*0.3),radius:5+e*5)
             chorusMarker(values:values)
-        }.frame(width:width,height:24,alignment:.leading)
+        }.frame(width:width,height:24,alignment:.topLeading)
     }
     private func acousticWaveform(values:[Double])->some View{
         let e=bounceEnergy(position:position)
-        return ZStack(alignment:.leading){
-            HStack(spacing:2){ForEach(values.indices,id:\.self){i in
+        return ZStack(alignment:.topLeading){
+            HStack(alignment:.center,spacing:2){ForEach(values.indices,id:\.self){i in
                 let u=slotFraction(i,values.count); let near=abs(u-progress)<0.028
                 Capsule().fill(played(i,values.count) ? (near ? .white:Color(red:0.43*(1-u)+0.29*u,green:0.69*(1-u)+0.92*u,blue:1)) : .white.opacity(0.24))
                     .frame(height:max(4,min(24,values[i]*20*(1+e*0.2)))).frame(maxWidth:.infinity)
             }}.frame(width:width,height:24)
             Circle().fill(.white).frame(width:11,height:11).shadow(color:.cyan.opacity(0.65),radius:4).offset(x:min(max(headX-5.5,0),width-11),y:6.5)
             chorusMarker(values:values)
-        }.frame(width:width,height:24,alignment:.leading)
+        }.frame(width:width,height:24,alignment:.topLeading)
     }
     private func harmonicWave(values:[Double])->some View{
         let e=bounceEnergy(position:position)
-        return ZStack(alignment:.leading){
-            Capsule().fill(.white.opacity(0.24)).frame(width:width,height:3.5).offset(y:10)
+        return ZStack(alignment:.topLeading){
+            Capsule().fill(.white.opacity(0.24)).frame(width:width,height:3.5).offset(y:12-3.5/2)
             Path{p in let end=headX; guard end>1 else{return}; var x:CGFloat=0
                 while x<=end{let y=12+sin(x*0.082-CGFloat(motionPhase*6.8))*(2+CGFloat(e)*5)*min(1,x/18)*min(1,(end-x)/18)
                     if x==0{p.move(to:CGPoint(x:x,y:y))}else{p.addLine(to:CGPoint(x:x,y:y))}; x+=2.5}}
                 .stroke(Color(red:0.78,green:0.67,blue:1),style:StrokeStyle(lineWidth:4,lineCap:.round))
                 .shadow(color:Color(red:0.68,green:0.52,blue:1).opacity(0.55),radius:5)
             Circle().fill(.white).frame(width:isDragging ? 16:12,height:isDragging ? 16:12)
-                .shadow(color:Color(red:0.72,green:0.58,blue:1).opacity(0.8),radius:6).offset(x:min(max(headX-6,0),width-12),y:6)
+                .shadow(color:Color(red:0.72,green:0.58,blue:1).opacity(0.8),radius:6).offset(x:min(max(headX-(isDragging ? 8:6),0),width-(isDragging ? 16:12)),y:isDragging ? 4:6)
             chorusMarker(values:values)
-        }.frame(width:width,height:24,alignment:.leading)
+        }.frame(width:width,height:24,alignment:.topLeading)
     }
     private func chorusSegments(values:[Double])->some View{
         // 真实副歌点才分段标注；无数据单段无标签，不造假曲式。
         let cf=chorusFraction.map{min(max($0,0),1)}
-        return ZStack(alignment:.leading){
+        return ZStack(alignment:.topLeading){
             if let cf{
-                Capsule().fill(.white.opacity(0.16)).frame(width:max(4,width*cf-3),height:8).offset(y:12)
-                Capsule().fill(Color(red:1,green:0.78,blue:0.37).opacity(0.30)).frame(width:max(4,width*(1-cf)-3),height:10).offset(x:width*cf+3,y:11)
-                Capsule().fill(.white.opacity(0.92)).frame(width:max(0,min(headX,width*cf-3)),height:8).offset(y:12)
+                Capsule().fill(.white.opacity(0.16)).frame(width:max(4,width*cf-3),height:8).offset(y:8)
+                Capsule().fill(Color(red:1,green:0.78,blue:0.37).opacity(0.30)).frame(width:max(4,width*(1-cf)-3),height:10).offset(x:width*cf+3,y:7)
+                Capsule().fill(.white.opacity(0.92)).frame(width:max(0,min(headX,width*cf-3)),height:8).offset(y:8)
                 if progress>cf{Capsule().fill(LinearGradient(colors:[Color(red:1,green:0.70,blue:0.28),Color(red:1,green:0.50,blue:0.34)],startPoint:.leading,endPoint:.trailing))
-                    .frame(width:max(0,headX-width*cf-3),height:10).offset(x:width*cf+3,y:11)}
+                    .frame(width:max(0,headX-width*cf-3),height:10).offset(x:width*cf+3,y:7)}
                 Text("副歌 ★").font(.system(size:10,weight:.semibold)).foregroundStyle(Color(red:1,green:0.83,blue:0.46))
                     .offset(x:min(width*cf+3,width-44),y:-2)
             }else{
-                Capsule().fill(.white.opacity(0.16)).frame(width:width,height:8).offset(y:12)
-                Capsule().fill(.white.opacity(0.92)).frame(width:max(8,headX),height:8).offset(y:12)
+                Capsule().fill(.white.opacity(0.16)).frame(width:width,height:8).offset(y:8)
+                Capsule().fill(.white.opacity(0.92)).frame(width:max(8,headX),height:8).offset(y:8)
             }
             Circle().fill(.white).overlay(Circle().stroke(Color(red:1,green:0.68,blue:0.27),lineWidth:2))
                 .frame(width:12,height:12).shadow(color:Color(red:1,green:0.76,blue:0.36).opacity(0.5),radius:4)
-                .offset(x:min(max(headX-6,0),width-12),y:10)
+                .offset(x:min(max(headX-6,0),width-12),y:6)
             chorusMarker(values:values)
-        }.frame(width:width,height:24,alignment:.leading)
+        }.frame(width:width,height:24,alignment:.topLeading)
     }
     private func auroraGlow(values:[Double])->some View{
         let e=bounceEnergy(position:position); let h:CGFloat=isDragging ? 7:3.5
-        return ZStack(alignment:.leading){
-            Capsule().fill(.white.opacity(0.2)).frame(width:width,height:h).offset(y:10)
+        return ZStack(alignment:.topLeading){
+            Capsule().fill(.white.opacity(0.2)).frame(width:width,height:h).offset(y:12-h/2)
             Capsule().fill(LinearGradient(colors:[Color(red:0.32,green:0.69,blue:1),Color(red:0.40,green:0.97,blue:0.75)],startPoint:.leading,endPoint:.trailing))
-                .frame(width:max(h,headX),height:h).shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.45+e*0.3),radius:6+e*4).offset(y:10)
+                .frame(width:max(h,headX),height:h).shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.45+e*0.3),radius:6+e*4).offset(y:12-h/2)
             Circle().fill(.white).frame(width:isDragging ? 16:12,height:isDragging ? 16:12)
-                .shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.85),radius:5).offset(x:min(max(headX-6,0),width-12),y:6)
+                .shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.85),radius:5).offset(x:min(max(headX-(isDragging ? 8:6),0),width-(isDragging ? 16:12)),y:isDragging ? 4:6)
             chorusMarker(values:values)
-        }.frame(width:width,height:24,alignment:.leading)
+        }.frame(width:width,height:24,alignment:.topLeading)
     }
 
     /// Waveform across the scrubber width in the chosen style,
