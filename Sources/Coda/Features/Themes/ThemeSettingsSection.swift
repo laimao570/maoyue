@@ -87,7 +87,7 @@ struct ThemeSettingsSection: View {
                         .accessibilityLabel(item.title)
                     }
                 }
-                Text("当前：\(theme.title)。主题色会染播放页背景、播放按钮、收藏星、音质徽标、音量条和底部入口，切换立刻可见。")
+                Text("当前：\(theme.title)。主题色是全软件主色：按钮、链接、选中态、设置图标、底栏和播放页一起变，切换立刻可见。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

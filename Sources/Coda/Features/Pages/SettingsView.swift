@@ -388,7 +388,7 @@ struct SettingsView: View {
             .init(title: "进度条样式", subtitle: "鎏金一线 日月星辰 流体胶囊 动态声波 律动波浪 高潮分段 光晕极光条 律动 高潮点", section: "外观、歌词与交互", page: nil),
             .init(title: "官方源", subtitle: "自定义音源 会员 试听", section: "音源、存储与系统", page: nil),
             .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台 竞速", section: "音源、存储与系统", page: nil),
-            .init(title: "歌曲缓存", subtitle: "缓存上限 存储空间 清理", section: "音源、存储与系统", page: nil),
+            .init(title: "歌曲缓存", subtitle: "缓存上限 存储空间 清理 预加载 Wi-Fi", section: "音源、存储与系统", page: nil),
             .init(title: "账号管理", subtitle: "添加账号 导出 导入 切换账号 会员", section: "账号管理", page: nil),
             .init(title: "检查更新", subtitle: "新版本 升级 更新公告 本版更新内容", section: "关于", page: .about),
         ]

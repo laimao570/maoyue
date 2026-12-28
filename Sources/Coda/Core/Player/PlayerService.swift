@@ -332,6 +332,7 @@ final class PlayerService: ObservableObject {
     }
 
     private var prefetchTask: Task<Void, Never>?
+    private var queuePreloadTask: Task<Void, Never>?
     private var prefetchedNext: PrefetchedNext? { didSet { publishCacheFilesInUse() } }
     private var pendingTransitionTrack: Track?
     /// The plan the engine is currently holding, kept so the stem pre-render
@@ -2000,6 +2001,7 @@ final class PlayerService: ObservableObject {
                 nil, stage: .deferred("AutoMix order is still choosing"))
             return
         }
+        scheduleQueuePreload()
         prefetchTask?.cancel()
         let target = autoAdvanceTarget()
         if let armed = pendingTransitionTrack {
@@ -2064,6 +2066,28 @@ final class PlayerService: ObservableObject {
                 unblockSource: resolved.unblockSource?.displayName,
                 externalQualityTitle: resolved.unblockSource?.title, analysis: analysis)
             self.armTransitionIfReady()
+        }
+    }
+
+    /// 借鉴 Antunes 的队列预加载: sequentially cache upcoming tracks
+    /// beyond the immediate next (which schedulePrefetch arms), up to the
+    /// user's 1...10 setting. Wi-Fi only by default.
+    private func scheduleQueuePreload() {
+        queuePreloadTask?.cancel()
+        let count = min(max(UserDefaults.standard.object(forKey: SettingsManager.Keys.preloadCount) as? Int ?? 3, 1), 10)
+        let wifiOnly = UserDefaults.standard.object(forKey: SettingsManager.Keys.preloadWiFiOnly) as? Bool ?? true
+        guard count > 1 else { return }
+        if wifiOnly, SettingsManager.shared.isCellularData { return }
+        let targets = Array(upcomingTracks.dropFirst().prefix(count - 1))
+        guard !targets.isEmpty else { return }
+        let generation = resolveGeneration
+        queuePreloadTask = Task { [weak self] in
+            for target in targets {
+                guard let self, !Task.isCancelled, generation == self.resolveGeneration else { return }
+                if wifiOnly, SettingsManager.shared.isCellularData { return }
+                guard let resolved = await self.resolveForPrefetch(target), !resolved.url.isFileURL else { continue }
+                _ = try? await EngineAudioCache.shared.download(from: resolved.url, key: resolved.key)
+            }
         }
     }
 

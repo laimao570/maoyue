@@ -110,7 +110,7 @@ struct CoverFlowView: View {
                             .font(.headline)
                             .padding(.horizontal, 22)
                             .padding(.vertical, 10)
-                            .background(Color(red: 0.102, green: 0.431, blue: 0.878),
+                            .background(Theme.accent,
                                         in: Capsule())
                             .foregroundStyle(.white)
                     }
@@ -128,11 +128,11 @@ struct CoverFlowView: View {
         VStack(spacing: 0) {
             CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(1024)) {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Color(red: 0.102, green: 0.431, blue: 0.878).opacity(0.18))
+                    .fill(Theme.accent.opacity(0.18))
                     .overlay {
                         Image(systemName: "music.note")
                             .font(.system(size: 44, weight: .light))
-                            .foregroundStyle(Color(red: 0.102, green: 0.431, blue: 0.878))
+                            .foregroundStyle(Theme.accent)
                     }
             }
             .aspectRatio(1, contentMode: .fit)

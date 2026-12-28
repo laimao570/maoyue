@@ -32,6 +32,11 @@ final class AudioSpectrum {
     /// kick, bass line, voice and cymbals each move their own element.
     nonisolated static let backgroundBandCount = 6
 
+    /// Fine log-spaced bands for the capsule spectrum in the
+    /// 动态声波 progress style (借鉴 apple-like-waves 的胶囊频谱形态；
+    /// 本地实现，数据来自下方同一条 PCM→FFT 链路）。
+    nonisolated static let capsuleBandCount = 36
+
     #if os(macOS)
     /// One store for the life of the process: the engine's tap is installed
     /// once on a mixer that never goes away, so — unlike a per-item player tap —
@@ -98,6 +103,12 @@ final class AudioSpectrum {
         return store.level(at: Self.bandCount + index)
     }
 
+
+    /// Latest capsule-spectrum level (0...1) for one log band.
+    nonisolated func capsuleLevel(at index: Int) -> Float {
+        guard index >= 0, index < Self.capsuleBandCount else { return 0 }
+        return store.level(at: Self.bandCount + Self.backgroundBandCount + index)
+    }
 
     func takeOnsets() -> SpectrumOnsetMailbox.Peaks {
         store.onsets.take(now: ProcessInfo.processInfo.systemUptime)
@@ -256,7 +267,7 @@ private final class SpectrumStore: @unchecked Sendable {
     private let windowLoDB: UnsafeMutablePointer<Float>
 
     /// Bar bands first, then the background bands. Onsets come from the bar bands.
-    private static let totalBands = AudioSpectrum.bandCount + AudioSpectrum.backgroundBandCount
+    private static let totalBands = AudioSpectrum.bandCount + AudioSpectrum.backgroundBandCount + AudioSpectrum.capsuleBandCount
 
     init() {
         let n = Self.fftSize
@@ -289,7 +300,7 @@ private final class SpectrumStore: @unchecked Sendable {
             let band = Self.bandEdges[i]
             let binWidth = Float(44_100) / Float(n)
             binLo[i] = Int32(max(1, Int(band.low / binWidth)))
-            binHi[i] = Int32(min(Self.binCount - 1, Int(band.high / binWidth)))
+            binHi[i] = Int32(max(Int(binLo[i]), min(Self.binCount - 1, Int(band.high / binWidth))))
             windowHiDB[i] = band.ceilingDB
             windowLoDB[i] = band.floorDB
         }
@@ -381,7 +392,7 @@ private final class SpectrumStore: @unchecked Sendable {
         for i in 0..<Self.totalBands {
             let band = Self.bandEdges[i]
             binLo[i] = Int32(max(1, Int(band.low / binWidth)))
-            binHi[i] = Int32(min(Self.binCount - 1, Int(band.high / binWidth)))
+            binHi[i] = Int32(max(Int(binLo[i]), min(Self.binCount - 1, Int(band.high / binWidth))))
             windowHiDB[i] = band.ceilingDB
             windowLoDB[i] = band.floorDB
         }
@@ -413,7 +424,20 @@ private final class SpectrumStore: @unchecked Sendable {
         (800, 2_000, -60, -34),
         (2_000, 5_000, -68, -44),
         (5_000, 12_000, -76, -54),
-    ]
+    ] + capsuleBandEdges
+
+    /// 36 log-spaced capsule bands, 40Hz...16kHz, dB windows
+    /// interpolated from the calibrated background windows.
+    private static let capsuleBandEdges: [(low: Float, high: Float, floorDB: Float, ceilingDB: Float)] = {
+        let count = AudioSpectrum.capsuleBandCount
+        let lo = logf(40), hi = logf(16_000)
+        return (0..<count).map { i in
+            let a = expf(lo + (hi - lo) * Float(i) / Float(count))
+            let b = expf(lo + (hi - lo) * Float(i + 1) / Float(count))
+            let t = Float(i) / Float(max(count - 1, 1))
+            return (a, b, -44 - 32 * t, -18 - 36 * t)
+        }
+    }()
 
     /// Envelope time constants in seconds: rise fast so transients register,
     /// fall slowly so the bars read as motion rather than flicker. A slow release

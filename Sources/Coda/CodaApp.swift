@@ -11,6 +11,8 @@ public struct CodaApp: App {
     @StateObject private var toasts = ToastCenter.shared
     @StateObject private var shortcuts = ShortcutManager.shared
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var colorThemeRaw = PlayerColorTheme.classicBlue.rawValue
 
     public init() {}
 

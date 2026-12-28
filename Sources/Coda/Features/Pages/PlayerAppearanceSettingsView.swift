@@ -148,7 +148,7 @@ struct PlayerAppearanceSettingsView: View {
                 Text("决定竖屏播放器何时阻止自动锁屏；横屏天际歌词使用独立设置。")
             }
         }
-        .tint(Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255))
+        .tint(Theme.accent)
         .navigationTitle(String(localized: "播放器界面"))
         .onAppear {
             let apple = MotionCoverStore.shared.lastDiagnostic
@@ -204,7 +204,7 @@ struct PlayerAppearanceSettingsView: View {
                 HStack(spacing: 4) {
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255))
+                            .foregroundStyle(Theme.accent)
                     }
                     Text(style.title).font(.subheadline.weight(selected ? .semibold : .regular))
                 }
@@ -214,10 +214,10 @@ struct PlayerAppearanceSettingsView: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity)
-            .background(selected ? Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255).opacity(0.12) : Color.secondary.opacity(0.08),
+            .background(selected ? Theme.accent.opacity(0.12) : Color.secondary.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(selected ? Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255) : .clear, lineWidth: 2))
+                .stroke(selected ? Theme.accent : .clear, lineWidth: 2))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("背景样式：\(style.title)")

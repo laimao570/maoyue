@@ -206,7 +206,6 @@ struct MaoyueWidgetView: View {
         }
         .modifier(WidgetBackground(family: family, artwork: artwork))
         .overlay { coverTapZone }
-        .overlay { mediumControlZones }
     }
 
     /// Big-poster style: artwork fills the whole widget edge to
@@ -274,42 +273,6 @@ struct MaoyueWidgetView: View {
                 }
             }
         }
-    }
-
-    /// Medium （大号） invisible control zones, no icons: left
-    /// side previous track, center play/pause, right side next
-    /// track. They cover only the cover/lyrics area above the
-    /// seek bar, so progress-bar taps still seek and are never
-    /// swallowed by a zone. iOS 16 has no interactive widgets;
-    /// there a tap opens the app as before.
-    @ViewBuilder
-    private var mediumControlZones: some View {
-        if family == .systemMedium,
-           #available(iOSApplicationExtension 17.0, *) {
-            GeometryReader { geo in
-                let zoneHeight = snapshot.duration > 0
-                    ? max(geo.size.height - 64, 0)
-                    : geo.size.height
-                HStack(spacing: 0) {
-                    zoneButton(action: "previous")
-                        .frame(width: geo.size.width * 0.375)
-                    zoneButton(action: "toggle")
-                        .frame(width: geo.size.width * 0.25)
-                    zoneButton(action: "next")
-                        .frame(width: geo.size.width * 0.375)
-                }
-                .frame(height: zoneHeight)
-                .frame(maxHeight: .infinity, alignment: .top)
-            }
-        }
-    }
-
-    @available(iOSApplicationExtension 17.0, *)
-    private func zoneButton(action: String) -> some View {
-        Button(intent: MaoyueWidgetPlaybackIntent(action: action)) {
-            Color.clear.contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private func nextLyricText(_ next: String) -> String {

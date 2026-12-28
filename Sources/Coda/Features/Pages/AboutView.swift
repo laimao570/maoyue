@@ -117,7 +117,7 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                 Text("Meowlody 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
                 Text("基于 Heartbeat 二次开发，保留其部分功能，感谢原作者。")
                 Text("当前功能：五平台聚合、我的歌单二级菜单按账号分类与全部歌单总和、官方动态封面与锁屏小封面、七种进度条跟手拖动、设置搜索。")
-                Text("致谢借鉴：Coda、kumone、MeloX、AudioStreaming、Beans-Music 等开源项目，许可证见「开源许可与致谢」。")
+                Text("致谢借鉴：Coda、kumone、MeloX、AudioStreaming、Beans-Music、apple-like-waves（胶囊频谱）、Miulu（跨平台自建歌单）等开源项目，许可证见「开源许可与致谢」。")
                 Text("Meowlody 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
             }
         }

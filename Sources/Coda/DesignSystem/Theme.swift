@@ -2,9 +2,15 @@ import SwiftUI
 
 /// Design tokens: color, radius, spacing, layout metrics.
 enum Theme {
-    /// Cat-series blue, matching the app icon base color.
-    static let accent = Color(red: 0.102, green: 0.431, blue: 0.878) // #1A6EE0
-    static let accentDeep = Color(red: 0.055, green: 0.322, blue: 0.702) // #0E52B3
+    /// App-wide primary colour: follows the user's 主题色 choice
+    /// (default Meowlody 蓝 #1A6EE0). Every button / link / selected
+    /// state / settings icon that reads `Theme.accent` (or the root
+    /// `.tint`) changes together when the theme is switched; the
+    /// app root observes the persisted key so the tree re-renders.
+    /// 曜石白 uses its graphite settings variant here so it stays
+    /// visible on light surfaces.
+    static var accent: Color { PlayerColorTheme.current.settingsAccent }
+    static var accentDeep: Color { PlayerColorTheme.current.deep }
 
     /// Shared translucent surface for the iPad navigation and playback bars.
     static let barMaterial: Material = .regular
@@ -32,10 +38,12 @@ enum Theme {
         static let cover = Color(red: 0.43, green: 0.43, blue: 0.45)
     }
 
-    static let accentGradient = LinearGradient(
-        colors: [Color(red: 0.243, green: 0.561, blue: 0.949), accentDeep],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-    )
+    static var accentGradient: LinearGradient {
+        LinearGradient(
+            colors: [PlayerColorTheme.current.secondary, accentDeep],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+    }
 
     enum Radius {
         static let badge: CGFloat = 6

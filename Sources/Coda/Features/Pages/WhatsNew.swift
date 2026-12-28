@@ -51,6 +51,20 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.3.9", date: "2026-12-28", sections: [
+            Section(kind: .fixed, items: [
+                "主题色全软件统一：按钮、链接、选中态、设置图标、底栏一起变。",
+                "大号小组件去掉切歌暂停点按，保留连续进度条跳转。",
+            ]),
+            Section(kind: .improved, items: [
+                "头像真3D环绕：主账号居中最大，两侧透视转开，外圈不加东西。",
+                "动态声波变胶囊频谱，跟真实声音弹簧跳动，暂停平滑收住。",
+            ]),
+            Section(kind: .added, items: [
+                "跨平台自建歌单：各平台歌混着加，自己排序改名删歌。",
+                "预加载1到10首可选，仅Wi-Fi默认开，省流量切歌快。",
+            ]),
+        ]),
         Entry(version: "1.3.8", date: "2026-12-28", sections: [
             Section(kind: .fixed, items: [
                 "进度条高潮点和标记点调正：七版圆心都对准轨道中线，不再歪上歪下。",

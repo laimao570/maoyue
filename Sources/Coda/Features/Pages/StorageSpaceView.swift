@@ -43,6 +43,15 @@ struct SongCacheControls: View {
                 .pickerStyle(.menu)
                 .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
             }
+            HStack(spacing: 12) {
+                SettingsRowLabel(icon: "forward.fill", title: "预加载歌曲", subtitle: nil)
+                Spacer(minLength: 8)
+                Stepper("\(settings.preloadCount) 首", value: $settings.preloadCount, in: 1...10)
+                    .fixedSize()
+            }
+            SettingsToggleRow(icon: "wifi", title: "仅 Wi-Fi 预加载",
+                              subtitle: nil,
+                              isOn: $settings.preloadWiFiOnly)
         }
         #endif
     }

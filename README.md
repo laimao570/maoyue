@@ -82,5 +82,8 @@ Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开�
 | [MeloX](https://github.com/youshen2/MeloX) | 逐字歌词 |
 | [AudioStreaming](https://github.com/dimitris-c/AudioStreaming) | 流式播放 |
 | [Beans-Music](https://github.com/XIaodou0416/Beans-Music) | QQ·酷狗接口 |
+| [apple-like-waves](https://github.com/kmgcc/apple-like-waves) | 胶囊频谱（动态声波） |
+| [Antunes](https://github.com/Anyu1014/Antunes) | 借鉴队列预加载 |
+| [Miulu](https://github.com/sari3l/Miulu) | 跨平台自建歌单 |
 
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。

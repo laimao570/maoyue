@@ -67,8 +67,7 @@ struct LyricPosterView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(Color(red: 0x1A / 255, green: 0x6E / 255,
-                                      blue: 0xE0 / 255).opacity(0.92),
+                    .background(Theme.accent.opacity(0.92),
                                 in: Capsule())
                 }
             }
@@ -134,7 +133,7 @@ struct LyricPosterSheet: View {
                         .font(.headline)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 12)
-                        .background(Color(red: 0x1A / 255, green: 0x6E / 255, blue: 0xE0 / 255),
+                        .background(Theme.accent,
                                     in: Capsule())
                         .foregroundStyle(.white)
                 }

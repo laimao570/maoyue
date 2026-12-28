@@ -36,6 +36,9 @@ struct AddToPlaylistContent: View {
     @FocusState private var isNameFocused: Bool
     @State private var isSaving = false
     @State private var included: Set<Int> = []
+    @ObservedObject private var crossStore = CrossPlaylistStore.shared
+    @State private var crossNewName = ""
+    @State private var showsCrossCreate = false
 
     private var foreground: Color { isPlayerPanel ? .white : .primary }
     private var secondaryForeground: Color { isPlayerPanel ? .white.opacity(0.6) : .secondary }
@@ -95,6 +98,7 @@ struct AddToPlaylistContent: View {
 
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 0) {
+                    crossPlaylistRows
                     creationRow
                     Divider().overlay(separator)
                     ForEach(playlists) { playlist in
@@ -121,6 +125,108 @@ struct AddToPlaylistContent: View {
         .overlay { if isSaving { ProgressView().tint(foreground) } }
         .task(id: account.authenticatedAccountID) { await loadMembership() }
         .onDisappear { isNameFocused = false }
+    }
+
+    /// 跨平台自建歌单（借鉴 Miulu）：任意平台的歌都能加，
+    /// 不用登录、不用先切到那个平台。
+    @ViewBuilder
+    private var crossPlaylistRows: some View {
+        HStack {
+            Text("跨平台自建歌单")
+                .font(Theme.Typography.secondary.weight(.semibold))
+                .foregroundStyle(secondaryForeground)
+            Spacer()
+            Text("五平台混着加")
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(secondaryForeground)
+        }
+        .padding(.vertical, Theme.Spacing.control)
+
+        ForEach(crossStore.playlists) { playlist in
+            let contains = tracks.allSatisfy { crossStore.contains($0, in: playlist.id) }
+            Button {
+                if contains {
+                    ToastCenter.shared.show("歌单已包含这首歌")
+                    onClose()
+                } else {
+                    saveCross(to: playlist)
+                }
+            } label: {
+                HStack(spacing: Theme.Spacing.component) {
+                    CrossPlaylistCover(playlist: playlist, size: 48)
+                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                        Text(playlist.name).font(Theme.Typography.body.weight(.semibold))
+                        Text(playlist.subtitle)
+                            .font(Theme.Typography.secondary).foregroundStyle(secondaryForeground)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if contains {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 25))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                .padding(.vertical, Theme.Spacing.control)
+                .contentShape(Rectangle())
+            }
+            Divider().overlay(separator)
+        }
+
+        if showsCrossCreate {
+            HStack(spacing: Theme.Spacing.component) {
+                TextField("跨平台歌单名称", text: $crossNewName)
+                    .foregroundStyle(foreground)
+                    .tint(foreground)
+                    .font(Theme.Typography.body.weight(.semibold))
+                    .textFieldStyle(.plain)
+                    .onSubmit { saveCrossNew() }
+                Button("创建并加入") { saveCrossNew() }
+                    .font(Theme.Typography.body.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .disabled(crossNewName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(.vertical, Theme.Spacing.control)
+        } else {
+            Button {
+                showsCrossCreate = true
+            } label: {
+                HStack(spacing: Theme.Spacing.component) {
+                    Image(systemName: "plus.rectangle.on.rectangle")
+                        .font(.system(size: 20, weight: .medium))
+                        .frame(width: 48, height: 48)
+                        .modifier(PlaylistControlSurface(isPlayerPanel: isPlayerPanel,
+                            playerFill: Theme.accent.opacity(0.13),
+                            shape: RoundedRectangle(cornerRadius: 10), interactive: true))
+                    Text("新建跨平台歌单并加入")
+                        .font(Theme.Typography.body.weight(.semibold))
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .foregroundStyle(Theme.accent)
+            .padding(.vertical, Theme.Spacing.control)
+        }
+        Divider().overlay(separator)
+    }
+
+    private func saveCross(to playlist: CrossPlaylist) {
+        let added = crossStore.add(
+            tracks: tracks,
+            ownerID: MusicAccountManager.shared.currentID ?? "",
+            provider: account.provider,
+            to: playlist.id)
+        ToastCenter.shared.show(added > 0 ? "已加入「\(playlist.name)」" : "歌单已包含这首歌")
+        onClose()
+    }
+
+    private func saveCrossNew() {
+        let name = crossNewName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let playlist = crossStore.create(name: name)
+        crossNewName = ""
+        showsCrossCreate = false
+        saveCross(to: playlist)
     }
 
     private var creationRow: some View {

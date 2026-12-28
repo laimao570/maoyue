@@ -126,7 +126,7 @@ struct ListeningReportView: View {
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(0..<24, id: \.self) { hour in
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Color(red: 0.102, green: 0.431, blue: 0.878)
+                        .fill(Theme.accent
                             .opacity(summary.hourSeconds[hour] > 0 ? 0.9 : 0.15))
                         .frame(height: max(3, 56 * summary.hourSeconds[hour] / peak))
                         .frame(maxWidth: .infinity)
@@ -205,7 +205,7 @@ struct ListeningHeatmap: View {
     private static let weeks = 15
 
     static func color(level: Int) -> Color {
-        let blue = Color(red: 0.102, green: 0.431, blue: 0.878) // #1A6EE0
+        let blue = Theme.accent // #1A6EE0
         switch level {
         case 0: return Color.primary.opacity(0.07)
         case 1: return blue.opacity(0.25)

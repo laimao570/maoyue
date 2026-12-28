@@ -764,6 +764,11 @@ public struct IOSMainWindow: View {
     @State private var pendingPlayerDestination: (() -> Void)?
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
+    /// Observing the 主题色 key at the root: switching it re-renders
+    /// the whole tree, so `Theme.accent` / root tint update app-wide
+    /// (buttons, links, selected states, settings icons) at once.
+    @AppStorage(PlayerAppearanceKeys.colorTheme)
+    private var colorThemeRaw = PlayerColorTheme.classicBlue.rawValue
 
     /// The app's intended scheme, read on this ancestor so the search-active
     /// tab environment can't invert it (#31).

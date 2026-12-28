@@ -1742,6 +1742,10 @@ struct DancingWaveformBars: View {
     /// untappable source and pause all hold the bar still instead
     /// of dancing to a clock with no sound behind it.
     @State private var motionPhase: Double = 0
+    /// Capsule spectrum spring state （借鉴 apple-like-waves 的阻尼弹簧胶囊；本地实现）。
+    @State private var capsuleHeights: [Double] = Array(repeating: 0, count: AudioSpectrum.capsuleBandCount)
+    @State private var capsuleVelocities: [Double] = Array(repeating: 0, count: AudioSpectrum.capsuleBandCount)
+    @State private var lastCapsulePosition: TimeInterval?
     @State private var lastMotionPosition: TimeInterval?
 
     /// Whether measured peaks for the current track are in hand.
@@ -2925,17 +2929,42 @@ struct DancingWaveformBars: View {
             chorusMarker(values:values)
         }.frame(width:width,height:24,alignment:.topLeading)
     }
+    /// 动态声波：胶囊频谱（借鉴 apple-like-waves）。每根胶囊对应一个
+    /// 对数频段，高度只来自真实 PCM→FFT 的 AudioSpectrum.capsuleLevel；
+    /// 无 PCM/静音/暂停时弹簧落回圆点，绝不假动。已播段着色、未播段
+    /// 暗淡，进度头与高潮点圆心仍在 y=12 中线。
     private func acousticWaveform(values:[Double])->some View{
-        let e=bounceEnergy(position:position)
+        let count=AudioSpectrum.capsuleBandCount
+        let spacing=max(2,(width-CGFloat(count)*4)/CGFloat(max(count-1,1)))
         return ZStack(alignment:.topLeading){
-            HStack(alignment:.center,spacing:2){ForEach(values.indices,id:\.self){i in
-                let u=slotFraction(i,values.count); let near=abs(u-progress)<0.028
-                Capsule().fill(played(i,values.count) ? (near ? .white:Color(red:0.43*(1-u)+0.29*u,green:0.69*(1-u)+0.92*u,blue:1)) : .white.opacity(0.24))
-                    .frame(height:max(4,min(24,values[i]*20*(1+e*0.2)))).frame(maxWidth:.infinity)
+            HStack(alignment:.center,spacing:spacing){ForEach(0..<count,id:\.self){i in
+                let u=slotFraction(i,count); let near=abs(u-progress)<0.028
+                let level=capsuleHeights.indices.contains(i) ? capsuleHeights[i] : 0
+                Capsule().fill(played(i,count) ? (near ? .white:Color(red:0.43*(1-u)+0.29*u,green:0.69*(1-u)+0.92*u,blue:1)) : .white.opacity(0.24))
+                    .frame(width:4,height:max(4,min(24,4+level*20)))
             }}.frame(width:width,height:24)
             Circle().fill(.white).frame(width:11,height:11).shadow(color:.cyan.opacity(0.65),radius:4).offset(x:min(max(headX-5.5,0),width-11),y:6.5)
             chorusMarker(values:values)
         }.frame(width:width,height:24,alignment:.topLeading)
+    }
+    /// Damped-spring step toward the live PCM band levels.
+    private func advanceCapsules(dt rawDt:Double){
+        guard settings.progressBarStyle == .acousticWaveform else{return}
+        let dt=min(max(rawDt,0),0.05)
+        guard dt>0 else{return}
+        let spectrum=AudioSpectrum.shared
+        let live=player.isPlaying && !reduceMotion && spectrum.tapState == .tapped && spectrum.isLive
+        var heights=capsuleHeights; var velocities=capsuleVelocities
+        if heights.count != AudioSpectrum.capsuleBandCount{heights=Array(repeating:0,count:AudioSpectrum.capsuleBandCount);velocities=heights}
+        // ~0.325s characteristic spring, critically damped-ish.
+        let stiffness=380.0, damping=34.0
+        for i in heights.indices{
+            let raw=live ? Double(spectrum.capsuleLevel(at:i)) : 0
+            let target=raw<0.02 ? 0 : pow(min(max((raw-0.18)/0.72,0),1),1.15)
+            let accel=stiffness*(target-heights[i])-damping*velocities[i]
+            velocities[i]+=accel*dt; heights[i]=min(max(heights[i]+velocities[i]*dt,0),1.08)
+        }
+        capsuleHeights=heights; capsuleVelocities=velocities
     }
     private func harmonicWave(values:[Double])->some View{
         let e=bounceEnergy(position:position)
@@ -3006,7 +3035,7 @@ struct DancingWaveformBars: View {
             case .fluidCapsule, .harmonicWave, .chorusSegments, .auroraGlow:
                 return 56
             case .acousticWaveform:
-                return 68
+                return AudioSpectrum.capsuleBandCount
             }
         }()
         let values = barValues(count: count)
@@ -3043,6 +3072,13 @@ struct DancingWaveformBars: View {
             guard let start = chorusBurstStart else { return }
             try? await Task.sleep(for: .milliseconds(1250))
             if chorusBurstStart == start { chorusBurstStart = nil }
+        }
+        .task(id: settings.progressBarStyle) {
+            guard settings.progressBarStyle == .acousticWaveform else { return }
+            while !Task.isCancelled {
+                advanceCapsules(dt: 1.0 / 60.0)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25),
                    value: style)

@@ -72,6 +72,27 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Darker companion for gradients / pressed states, app-wide.
+    var deep: Color {
+        switch self {
+        case .classicBlue: Color(red: 0.055, green: 0.322, blue: 0.702) // #0E52B3
+        case .coralRed: Color(red: 0.780, green: 0.165, blue: 0.180)
+        case .deepTeal: Color(red: 0.024, green: 0.431, blue: 0.380)
+        case .violet: Color(red: 0.341, green: 0.208, blue: 0.851)
+        case .amberGold: Color(red: 0.761, green: 0.459, blue: 0.047)
+        case .rosePink: Color(red: 0.780, green: 0.243, blue: 0.478)
+        case .monochrome: Color(red: 0.200, green: 0.200, blue: 0.235)
+        }
+    }
+
+    /// Currently selected theme, read from the same persisted key the
+    /// settings picker writes. The app root observes that key via
+    /// `@AppStorage`, so switching re-renders the whole tree and every
+    /// `Theme.accent` call site picks the new colour up at once.
+    static var current: PlayerColorTheme {
+        PlayerColorTheme(rawValue: UserDefaults.standard.string(forKey: PlayerAppearanceKeys.colorTheme) ?? "") ?? .classicBlue
+    }
+
     /// Accent as used on light settings surfaces. 曜石白's accent
     /// is near-white for the dark player page and would vanish as
     /// settings text/borders, so settings use a graphite instead.

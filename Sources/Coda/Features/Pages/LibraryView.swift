@@ -225,6 +225,8 @@ struct LibraryView: View {
                     }
                 }
             }
+            // 跨平台自建歌单不绑账号，没登录也能建、也能加歌。
+            CrossPlaylistsSection()
             if account.hasAuthCookie || !accountManager.accounts.isEmpty {
                 // 我的歌单: level-1 entry styled exactly like 收藏的歌单
                 // below; tapping the header opens the secondary page with
@@ -492,14 +494,26 @@ struct LibraryView: View {
             // All logged-in accounts: the main (selected) account
             // sits in the centre, the others two to its left and
             // two to its right (more scroll horizontally). Tap
-            // any avatar and it glides to the centre, bigger with
-            // a red ring, while the old main account steps aside.
+            // any avatar and it glides to the centre, bigger,
+            // while the old main account steps aside.
             GeometryReader { geo in
             ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 20) {
-                ForEach(centeredHomeAccounts) { item in
+            HStack(alignment: .top, spacing: 6) {
+                ForEach(Array(centeredHomeAccounts.enumerated()), id: \.element.id) { index, item in
                     let selected = item.id == accountManager.currentID
+                    // 3D ring: distance from the centre account
+                    // drives size, Y-axis perspective and the arc,
+                    // so the row reads as avatars around a ring
+                    // with the main account front and centre.
+                    let centre = centeredHomeAccounts.firstIndex {
+                        $0.id == accountManager.currentID
+                    } ?? centeredHomeAccounts.count / 2
+                    let offsetFromCentre = index - centre
+                    let depth = min(abs(offsetFromCentre), 3)
+                    let avatarSize: CGFloat = 84
+                    let ringAngle = Double(offsetFromCentre) * 0.62
+                    let ringScale = 0.52 + 0.48 * max(0, cos(ringAngle))
                     Button {
                         guard !selected else { return }
                         Task {
@@ -514,12 +528,9 @@ struct LibraryView: View {
                                         .resizable()
                                         .foregroundStyle(.secondary)
                                 }
-                                .frame(width: selected ? 76 : 56, height: selected ? 76 : 56)
+                                .frame(width: avatarSize, height: avatarSize)
                                 .clipShape(Circle())
-                                .overlay(
-                                    Circle().stroke(selected ? Color.red : Color.clear, lineWidth: 3)
-                                )
-                                platformBadge(item.provider, size: selected ? 24 : 20)
+                                platformBadge(item.provider, size: 24)
                                     .offset(x: 2, y: 2)
                             }
                             Text(item.provider.name)
@@ -529,6 +540,21 @@ struct LibraryView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    // Perspective: side avatars turn toward the
+                    // centre, sink slightly along the arc and
+                    // fade with depth; the main one stays flat,
+                    // raised and in front.
+                    .rotation3DEffect(
+                        .degrees(-ringAngle * 42),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: .center,
+                        perspective: 0.55)
+                    .scaleEffect(ringScale)
+                    .offset(x: CGFloat(sin(ringAngle)) * -18,
+                            y: CGFloat(1 - cos(ringAngle)) * 34)
+                    .opacity(0.62 + 0.38 * max(0, cos(ringAngle)))
+                    .brightness(-0.14 * (1 - max(0, cos(ringAngle))))
+                    .zIndex(Double(10 - depth))
                     .id(item.id)
                     .accessibilityLabel("\(item.provider.name) \(item.nickname)\(selected ? "，当前账号" : "，点按切换")")
                 }
@@ -543,15 +569,15 @@ struct LibraryView: View {
             }
             .onChange(of: accountManager.currentID) { id in
                 if let id {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) {
                         proxy.scrollTo(id, anchor: .center)
                     }
                 }
             }
             }
             }
-            .frame(height: 118)
-            .animation(.spring(response: 0.35, dampingFraction: 0.85),
+            .frame(height: 148)
+            .animation(.spring(response: 0.55, dampingFraction: 0.82),
                        value: accountManager.currentID)
 
             if let selected = selectedHomeAccount {
@@ -618,7 +644,7 @@ struct LibraryView: View {
             VStack(spacing: 8) {
                 Image(systemName: systemImage)
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.102, green: 0.431, blue: 0.878))
+                    .foregroundStyle(Theme.accent)
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)

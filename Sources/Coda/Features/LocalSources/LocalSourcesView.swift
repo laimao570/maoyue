@@ -136,10 +136,10 @@ struct LocalSourcesView: View {
 
     private var placeholder: some View {
         RoundedRectangle(cornerRadius: 6)
-            .fill(Color(red: 0.102, green: 0.431, blue: 0.878).opacity(0.15))
+            .fill(Theme.accent.opacity(0.15))
             .overlay {
                 Image(systemName: "music.note")
-                    .foregroundStyle(Color(red: 0.102, green: 0.431, blue: 0.878))
+                    .foregroundStyle(Theme.accent)
             }
     }
 

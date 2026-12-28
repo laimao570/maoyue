@@ -257,6 +257,8 @@ final class SettingsManager: ObservableObject {
         static let twoFingerLongPressQuickPanel = "settings.twoFingerLongPressQuickPanelEnabled"
         /// Player progress-bar style (five switchable drawings).
         static let progressBarStyle = "settings.progressBarStyle"
+        static let preloadCount = "settings.preloadCount"
+        static let preloadWiFiOnly = "settings.preloadWiFiOnly"
     }
 
     @Published var audioQuality: AudioQuality {
@@ -631,6 +633,14 @@ final class SettingsManager: ObservableObject {
     }
     /// Player progress-bar style. Defaults to 鎏金一线; a stored style that no longer exists falls back
     /// to it too.
+    /// 借鉴 Antunes: how many upcoming tracks to preload ahead (1...10).
+    @Published var preloadCount: Int {
+        didSet { UserDefaults.standard.set(min(max(preloadCount,1),10), forKey: Keys.preloadCount) }
+    }
+    /// Only preload on Wi-Fi (default on, saves cellular data).
+    @Published var preloadWiFiOnly: Bool {
+        didSet { UserDefaults.standard.set(preloadWiFiOnly, forKey: Keys.preloadWiFiOnly) }
+    }
     @Published var progressBarStyle: ProgressBarStyle {
         didSet { UserDefaults.standard.set(progressBarStyle.rawValue, forKey: Keys.progressBarStyle) }
     }
@@ -709,6 +719,8 @@ final class SettingsManager: ObservableObject {
             defaults.object(forKey: Keys.bottomBarSyncedLyrics) as? Bool ?? false
         twoFingerLongPressQuickPanelEnabled =
             defaults.object(forKey: Keys.twoFingerLongPressQuickPanel) as? Bool ?? true
+        preloadCount = min(max(defaults.object(forKey: Keys.preloadCount) as? Int ?? 3, 1), 10)
+        preloadWiFiOnly = defaults.object(forKey: Keys.preloadWiFiOnly) as? Bool ?? true
         progressBarStyle = defaults.string(forKey: Keys.progressBarStyle)
             .flatMap(ProgressBarStyle.init(rawValue:)) ?? .gildedLine
     }
