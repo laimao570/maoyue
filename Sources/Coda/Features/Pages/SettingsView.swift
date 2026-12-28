@@ -596,7 +596,7 @@ struct SettingsView: View {
         var needles = terms
         for term in terms {
             for group in Self.settingsSynonyms
-            where group.contains(where: { settingsSearchNormalize($0) == settingsSearchNormalize(term) }) {
+            where group.contains(where: { Self.settingsSearchNormalize($0) == Self.settingsSearchNormalize(term) }) {
                 needles += group
             }
         }
