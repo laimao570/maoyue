@@ -141,6 +141,9 @@ struct SettingsView: View {
                     SettingsToggleRow(icon: "sparkles", title: "主界面环境背景",
                                       subtitle: "主界面背景随封面颜色变化。",
                                       isOn: $settings.showMainWindowAmbientBackground)
+                    #if os(iOS)
+                    SplashSettingsToggleRow()
+                    #endif
                     HStack(spacing: 12) {
                         SettingsRowLabel(icon: "waveform", title: "进度条样式",
                                          subtitle: "七版可选：鎏金一线、日月星辰、流体胶囊、动态声波、律动波浪、高潮分段、光晕极光条。律动、高潮点与拖动进度不变。")
@@ -385,6 +388,7 @@ struct SettingsView: View {
         var entries: [SettingsSearchEntry] = [
             .init(title: "主题模式", subtitle: "跟随系统 浅色 深色", section: "外观、歌词与交互", page: nil),
             .init(title: "主界面环境背景", subtitle: "背景随封面颜色变化", section: "外观、歌词与交互", page: nil),
+            .init(title: "开屏动画", subtitle: "启动 开屏 关闭 冷启动", section: "外观、歌词与交互", page: nil),
             .init(title: "进度条样式", subtitle: "鎏金一线 日月星辰 流体胶囊 动态声波 律动波浪 高潮分段 光晕极光条 律动 高潮点", section: "外观、歌词与交互", page: nil),
             .init(title: "官方源", subtitle: "自定义音源 会员 试听", section: "音源、存储与系统", page: nil),
             .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台 竞速", section: "音源、存储与系统", page: nil),
@@ -1337,6 +1341,18 @@ private struct SettingsAppearanceOverride: UIViewControllerRepresentable {
             current.overrideUserInterfaceStyle = style
             controller = current.parent
         }
+    }
+}
+#endif
+
+#if os(iOS)
+/// 开屏动画开关行（默认开，关掉后冷启动直接进首页）。
+private struct SplashSettingsToggleRow: View {
+    @AppStorage(MeowlodySplash.key) private var splashEnabled = true
+    var body: some View {
+        SettingsToggleRow(icon: "play.rectangle.on.rectangle", title: "开屏动画",
+                          subtitle: "冷启动时播放与 Meowdeo、Meowdrama 一致的开屏；关闭后直接进入首页。",
+                          isOn: $splashEnabled)
     }
 }
 #endif

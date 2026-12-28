@@ -51,6 +51,18 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.1", date: "2026-12-29", sections: [
+            Section(kind: .fixed, items: [
+                "「我的」页背景和主页一致，上面那条横线没了，整体不再偏下。",
+                "账号转盘能整圈丝滑转，停下时离正前方最近的平台落到中间，后面头像不压扁。",
+            ]),
+            Section(kind: .improved, items: [
+                "图标换断环版，右侧音符和另外两个应用一样大。",
+            ]),
+            Section(kind: .added, items: [
+                "开屏动画和另外两个应用统一，设置里可以关闭。",
+            ]),
+        ]),
         Entry(version: "1.4.0", date: "2026-12-28", sections: [
             Section(kind: .fixed, items: [
                 "点到别的平台的歌自动切换直接播，不再提示先切换平台。",

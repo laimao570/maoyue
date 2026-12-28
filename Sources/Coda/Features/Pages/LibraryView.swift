@@ -513,7 +513,7 @@ struct LibraryView: View {
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                 }
-                // Light glass info card echoing the ambient glow.
+                // Light glass info card.
                 VStack(spacing: 3) {
                     Text(selected.nickname)
                         .font(.title2.weight(.bold))
@@ -535,19 +535,6 @@ struct LibraryView: View {
             profileActions
                 .padding(.horizontal, 16)
         }
-        .padding(.top, 8)
-        .background(alignment: .top) {
-            // Soft radial ambient glow in the current platform's
-            // colour, cross-fading on switch.
-            if let selected = selectedHomeAccount {
-                RadialGradient(
-                    colors: [platformColor(selected.provider).opacity(0.18), .clear],
-                    center: .top, startRadius: 10, endRadius: 300)
-                .frame(height: 320)
-                .allowsHitTesting(false)
-                .animation(.easeInOut(duration: 0.45), value: accountManager.currentID)
-            }
-        }
         .onAppear { cacheCurrentPlaylists() }
         .onChange(of: account.libraryRevision) { _ in cacheCurrentPlaylists() }
         // NetEase library refreshes and playlist creation update
@@ -563,7 +550,7 @@ struct LibraryView: View {
 
     // MARK: - 3D elliptical orbit carousel
 
-    /// Platform brand colours driving the badge, ambient glow,
+    /// Platform brand colours driving the badge,
     /// orbit arc and indicator.
     private func platformColor(_ provider: MusicProvider) -> Color {
         switch provider {
@@ -606,7 +593,12 @@ struct LibraryView: View {
     /// a lightly damped spring and switches account without
     /// stopping playback.
     private func carouselGlide(to target: Double) {
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.72)) {
+        // Longer spins get a proportionally longer spring so a
+        // full-circle flick rolls round instead of whipping to a
+        // hard stop; damping stays high for a smooth settle.
+        let distance = abs(target - (carouselPosition ?? target))
+        let response = 0.45 + 0.14 * min(distance, 6)
+        withAnimation(.spring(response: response, dampingFraction: 0.86)) {
             carouselPosition = target
         }
         carouselSelect(position: target)
@@ -624,9 +616,7 @@ struct LibraryView: View {
         let count = max(accounts.count, 1)
         let step = 2 * Double.pi / Double(count)
         let position = carouselPosition ?? Double(carouselSelectedIndex)
-        // currentAngle: rotating the orbit by one slot per index.
-        let currentAngle = -position * step
-        let ry = 40.0
+        let ry = 32.0
         return GeometryReader { geo in
             // Rx adapts to width so side avatars never clip.
             let rx = min(118.0, max(64.0, Double(geo.size.width) / 2 - 48))
@@ -636,7 +626,7 @@ struct LibraryView: View {
                     .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
                     .foregroundStyle(.secondary.opacity(0.38))
                     .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
-                    .offset(y: 44)
+                    .offset(y: 32)
                 if let selected = selectedHomeAccount {
                     Ellipse()
                         .trim(from: 0.14, to: 0.36)
@@ -644,71 +634,24 @@ struct LibraryView: View {
                                 style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .blur(radius: 1)
                         .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
-                        .offset(y: 44)
+                        .offset(y: 32)
                         .animation(.easeInOut(duration: 0.45), value: accountManager.currentID)
                 }
-                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, item in
-                    let raw = Double(index) * step + currentAngle
-                    let theta = atan2(sin(raw), cos(raw))          // [-π, π]
-                    let depth = (cos(theta) + 1) / 2               // 1 front, 0 back
-                    let x = rx * sin(theta)
-                    let y = -ry * (1 - cos(theta)) * 0.85 + 10 * cos(theta)
-                    let scale = 0.48 + 0.52 * pow(depth, 1.18)
-                    let opacity = 0.45 + 0.55 * pow(depth, 1.25)
-                    let badgeOpacity = 0.35 + 0.65 * depth
-                    let focus = max(0, (depth - 0.92) / 0.08)      // foreground only
-                    ZStack(alignment: .bottomTrailing) {
-                        CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
-                            Image(systemName: "person.crop.circle.fill")
-                                .resizable()
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(width: 108, height: 108)
-                        .clipShape(Circle())
-                        .overlay(
-                            Circle().stroke(Color.white.opacity(0.9 * focus), lineWidth: 1.5))
-                        .shadow(color: platformColor(item.provider).opacity(0.45 * focus),
-                                radius: 14 * focus, y: 6 * focus)
-                        .background(alignment: .bottom) {
-                            // Elliptical contact shadow under the hero.
-                            Ellipse()
-                                .fill(Color.black.opacity(0.18 * focus))
-                                .frame(width: 64, height: 12)
-                                .blur(radius: 4)
-                                .offset(y: 10)
-                        }
-                        // All badges stay; side and rear ones only
-                        // shrink and fade with depth, never vanish.
-                        platformBadge(item.provider, size: 24)
-                            .scaleEffect(0.75 + 0.25 * depth)
-                            .opacity(badgeOpacity)
-                            .offset(x: 2, y: 2)
-                    }
-                    .saturation(0.35 + 0.65 * depth)
-                    .blur(radius: (1 - depth) * 2.8)
-                    .opacity(opacity)
-                    .scaleEffect(scale)
-                    // Perspective 0.13 ≈ CSS perspective:820px for a
-                    // 108pt avatar (108/820). The old 0.35 was ~310px,
-                    // far too strong: it trapezoid-squashed every
-                    // side avatar flat. At 0.13 the 20° side tilt
-                    // stays gentle and avatars keep their round shape.
-                    .rotation3DEffect(
-                        .degrees(-sin(theta) * 20),
-                        axis: (x: 0, y: 1, z: 0),
-                        anchor: .center,
-                        perspective: 0.13)
-                    .offset(x: x, y: y + 14)
-                    .zIndex(Double(Int((depth * 100).rounded())))
-                    .onTapGesture {
+                AccountOrbitStage(
+                    position: position,
+                    accounts: accounts,
+                    rx: rx,
+                    ry: ry,
+                    colorFor: platformColor,
+                    badgeFor: { provider, size in AnyView(platformBadge(provider, size: size)) },
+                    onTap: { index in
                         // Drags over 8pt shield the tap (see gesture).
                         guard !carouselDidDrag else { return }
                         let delta = carouselDelta(index: index, position: position, count: count)
                         guard abs(delta) > 0.01 else { return }
                         carouselGlide(to: position + delta)   // shortest arc
                     }
-                    .accessibilityLabel("\(item.provider.name) \(item.nickname)\(depth > 0.92 ? "，当前账号" : "，点按切换")")
-                }
+                )
                 // Indicator: active dot expands into a capsule.
                 HStack(spacing: 6) {
                     ForEach(Array(accounts.enumerated()), id: \.element.id) { index, item in
@@ -726,18 +669,26 @@ struct LibraryView: View {
                             .accessibilityLabel("切换到\(item.provider.name)")
                     }
                 }
-                .offset(y: 100)
+                .offset(y: 84)
                 .zIndex(200)
             }
-            .frame(width: geo.size.width, height: 212)
+            .frame(width: geo.size.width, height: 184)
             .contentShape(Rectangle())
             .simultaneousGesture(
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
                         guard accounts.count > 1 else { return }
                         if carouselDragStart == nil {
-                            carouselDragStart = position
-                            carouselHapticIndex = Int(position.rounded())
+                            // Wrap to the equivalent slot in [0, count):
+                            // identical layout, no visual jump, and the
+                            // position never grows without bound.
+                            var wrapped = position.truncatingRemainder(dividingBy: Double(count))
+                            if wrapped < 0 { wrapped += Double(count) }
+                            carouselDragStart = wrapped
+                            carouselHapticIndex = Int(wrapped.rounded())
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) { carouselPosition = wrapped }
                         }
                         // Direction lock: mostly-vertical touches
                         // belong to the page scroll.
@@ -761,18 +712,18 @@ struct LibraryView: View {
                         carouselDragStart = nil
                         carouselHapticIndex = nil
                         guard carouselDidDrag else { return }
-                        // Spring-damped snap to the nearest platform,
-                        // momentum capped at two slots per swipe.
+                        // No cap on momentum: a hard flick can spin
+                        // the orbit a full circle (or more) and it
+                        // wraps round; selection is modulo count.
                         let projected = start - Double(value.predictedEndTranslation.width) / (rx * step)
-                        let steps = max(-2.0, min(2.0, (projected - start).rounded()))
-                        carouselGlide(to: start.rounded() + steps)
+                        carouselGlide(to: projected.rounded())
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                             carouselDidDrag = false
                         }
                     }
             )
         }
-        .frame(height: 196)
+        .frame(height: 184)
         .onAppear {
             if carouselPosition == nil {
                 carouselPosition = Double(carouselSelectedIndex)
@@ -788,6 +739,84 @@ struct LibraryView: View {
             if abs(delta) > 0.01 {
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.72)) {
                     carouselPosition = current + delta
+                }
+            }
+        }
+    }
+
+    /// Orbit stage backed by `Animatable`: the spring interpolates
+    /// `position` itself and every frame recomputes sin/cos, so
+    /// avatars travel the real ellipse — round the back and back
+    /// to the front — instead of cutting straight chords between
+    /// slots (which felt like a capped, stop-start shuffle).
+    private struct AccountOrbitStage: View, Animatable {
+        var position: Double
+        let accounts: [MusicAccount]
+        let rx: Double
+        let ry: Double
+        let colorFor: (MusicProvider) -> Color
+        let badgeFor: (MusicProvider, CGFloat) -> AnyView
+        let onTap: (Int) -> Void
+
+        var animatableData: Double {
+            get { position }
+            set { position = newValue }
+        }
+
+        var body: some View {
+            let count = max(accounts.count, 1)
+            let step = 2 * Double.pi / Double(count)
+            let currentAngle = -position * step
+            ZStack {
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, item in
+                    let raw = Double(index) * step + currentAngle
+                    let theta = atan2(sin(raw), cos(raw))          // [-π, π]
+                    let depth = (cos(theta) + 1) / 2               // 1 front, 0 back
+                    let x = rx * sin(theta)
+                    let y = -ry * (1 - cos(theta)) * 0.85 + 10 * cos(theta)
+                    let scale = 0.48 + 0.52 * pow(depth, 1.18)
+                    let opacity = 0.45 + 0.55 * pow(depth, 1.25)
+                    let badgeOpacity = 0.35 + 0.65 * depth
+                    let focus = max(0, (depth - 0.92) / 0.08)      // foreground only
+                    ZStack(alignment: .bottomTrailing) {
+                        // Blur/desaturate only the image; badge stays crisp.
+                        CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable()
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 108, height: 108)
+                        .saturation(0.35 + 0.65 * depth)
+                        .blur(radius: (1 - depth) * 1.8)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle().stroke(Color.white.opacity(0.9 * focus), lineWidth: 1.5))
+                        .shadow(color: colorFor(item.provider).opacity(0.45 * focus),
+                                radius: 14 * focus, y: 6 * focus)
+                        .background(alignment: .bottom) {
+                            Ellipse()
+                                .fill(Color.black.opacity(0.18 * focus))
+                                .frame(width: 64, height: 12)
+                                .blur(radius: 4)
+                                .offset(y: 10)
+                        }
+                        // All badges stay; side/rear only shrink and fade.
+                        badgeFor(item.provider, 24)
+                            .scaleEffect(0.75 + 0.25 * depth)
+                            .opacity(badgeOpacity)
+                            .offset(x: 2, y: 2)
+                    }
+                    .opacity(opacity)
+                    .scaleEffect(scale)
+                    // No rotation3DEffect: the Y-axis tilt trapezoid-
+                    // squashed side/rear avatars flat. Depth reads
+                    // from scale, height, blur and fade only, so
+                    // every avatar stays a perfect circle all the
+                    // way round the back.
+                    .offset(x: x, y: y + 2)
+                    .zIndex(depth * 100)
+                    .onTapGesture { onTap(index) }
+                    .accessibilityLabel("\(item.provider.name) \(item.nickname)\(depth > 0.92 ? "，当前账号" : "，点按切换")")
                 }
             }
         }
