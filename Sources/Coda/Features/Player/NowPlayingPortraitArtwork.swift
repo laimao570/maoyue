@@ -56,7 +56,7 @@ struct NowPlayingPortraitArtwork: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .playerSkin(PlayerSkin(rawValue: skinRaw) ?? .classic,
                     isPlaying: isPlaying,
-                    accent: (PlayerColorTheme(rawValue: themeRaw) ?? .classicBlue).accent)
+                    accent: PlayerColorTheme.current.accent)
         .scaleEffect(bounceScale)
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowOffset)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isPlaying)

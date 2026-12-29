@@ -25,6 +25,8 @@ struct PlaylistHeader<Actions: View>: View {
     var artworkMenuContent: (() -> AnyView)? = nil
     /// Accessibility label for the artwork menu button.
     var artworkMenuAccessibilityLabel: String? = nil
+    /// 专辑页大封面海报：封面铺满上半屏（官方海报含歌手签名，不裁切）。
+    var posterStyle = false
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
@@ -47,9 +49,10 @@ struct PlaylistHeader<Actions: View>: View {
                 PlaylistDetailHero(artworkURL: artworkURL, title: title,
                                        subtitle: subtitle, avatarURL: avatarURL,
                                        metadataText: metadataText, isLoading: isLoading,
-                                       onArtworkTap: onArtworkTap,
-                                       artworkMenuContent: artworkMenuContent,
-                                       artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,
+                    onArtworkTap: onArtworkTap,
+                    artworkMenuContent: artworkMenuContent,
+                    artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,
+                    posterStyle: posterStyle,
                                        actions: actions)
             }
         }
@@ -123,6 +126,7 @@ struct PlaylistDetailHero<Actions: View>: View {
     var artworkMenuAccessibilityLabel: String? = nil
     /// Tappable metadata pieces; nil keeps the old single-line metadata text.
     var metadataSegments: [HeroMetadataSegment]? = nil
+    var posterStyle = false
     @ViewBuilder var actions: () -> Actions
 
     @State private var availableWidth: CGFloat = 320
@@ -144,7 +148,7 @@ struct PlaylistDetailHero<Actions: View>: View {
     private var phoneHero: some View {
         VStack(spacing: 0) {
             artworkButton
-                .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
+                .shadow(color: .black.opacity(posterStyle ? 0 : 0.18), radius: 18, y: 10)
 
             Group {
                 if isLoading {
@@ -180,7 +184,7 @@ struct PlaylistDetailHero<Actions: View>: View {
                             }
                         }
                     }
-                    .frame(width: 24, height: 24)
+                    .frame(width: posterStyle ? 40 : 24, height: posterStyle ? 40 : 24)
                     .clipShape(Circle())
                     .accessibilityHidden(true)
                 }
@@ -284,8 +288,29 @@ struct PlaylistDetailHero<Actions: View>: View {
     }
 
     private var artwork: some View {
+        // 海报式：整幅宽度、近方形铺满，底部渐隐进页面背景；
+        // 官方专辑海报上的歌手亲笔签名随原图完整保留，不另造签名。
+        if posterStyle {
+            return AnyView(
+                Group {
+                    if isLoading {
+                        SkeletonView(cornerRadius: 0)
+                    } else {
+                        CachedAsyncImage(url: artworkURL?.resizedImageURL(1536), animated: false)
+                    }
+                }
+                .frame(width: availableWidth, height: availableWidth * 0.98)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.35)],
+                                   startPoint: .center, endPoint: .bottom)
+                        .frame(height: availableWidth * 0.36)
+                        .allowsHitTesting(false)
+                }
+            )
+        }
         let size = artworkSize ?? min(availableWidth * 0.68, 300)
-        return Group {
+        return AnyView(Group {
             if isLoading {
                 // Size the skeleton itself, independently of an empty image's proposal.
                 SkeletonView(cornerRadius: circularArtwork ? size / 2 : 12)
@@ -296,6 +321,7 @@ struct PlaylistDetailHero<Actions: View>: View {
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: circularArtwork ? size / 2 : 12,
                                         style: .continuous))
+        )
     }
 }
 

@@ -967,10 +967,10 @@ final class PlayerService: ObservableObject {
         let manager = MusicAccountManager.shared
         if let currentID = manager.currentID,
            let current = manager.accounts.first(where: { $0.id == currentID }),
-           current.provider == provider {
+           current.provider.rawValue == provider.rawValue {
             return current
         }
-        return manager.accounts.first { $0.provider == provider }
+        return manager.accounts.first { $0.provider.rawValue == provider.rawValue }
     }
 
     /// Every song is playable from wherever the user taps it: startPlaying
@@ -2701,7 +2701,7 @@ final class PlayerService: ObservableObject {
                     if let owner {
                         try await MusicAccountManager.shared.select(owner, preservePlayback: true)
                     } else {
-                        try await MusicAccountManager.shared.browseAsGuest(provider, preservePlayback: true)
+                        try await MusicAccountManager.shared.browseAsGuest(MusicProvider(rawValue: provider.rawValue) ?? .netease, preservePlayback: true)
                     }
                 } catch {
                     if generation == universalSwitchGeneration {

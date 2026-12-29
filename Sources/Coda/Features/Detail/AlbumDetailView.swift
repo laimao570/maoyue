@@ -17,6 +17,7 @@ struct AlbumDetailView: View {
     @State private var filter = ""
     @State private var searchFocused = false
     @State private var isSubscribing = false
+    @State private var artistAvatarURL: String?
     @ObservedObject private var downloads = DownloadManager.shared
 
     private let player = PlayerService.shared
@@ -151,6 +152,11 @@ struct AlbumDetailView: View {
             guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
             album = response.album
             tracks = response.songs
+            // 专辑接口常不带歌手头像（画圈处灰色占位），去歌手页补本人头像。
+            if (response.album.artist?.picUrl ?? "").isEmpty, let artistID = response.album.artist?.id,
+               let artist = try? await NeteaseAPI.artist(id: artistID) {
+                if refreshGate.accepts(ticket) { artistAvatarURL = artist.artist.picUrl }
+            }
             if account.provider != .qq { isLoading = false }
             if account.provider == .qq { isSubscribed = account.likedAlbums.contains { $0.id == albumID } }
             if account.provider == .qishui, account.isLoggedIn {
@@ -180,10 +186,11 @@ struct AlbumDetailView: View {
         PlaylistHeader(
             artworkURL: album.picUrl, title: album.name,
             subtitle: album.artist?.name ?? String(localized: "专辑"),
-            avatarURL: album.artist?.picUrl,
+            avatarURL: artistAvatarURL ?? album.artist?.picUrl,
             metadataText: album.publishTime > 0 ? "\(tracks.count) 首歌曲 · \(totalDuration) · \(Formatters.date(fromMS: album.publishTime))" : "\(tracks.count) 首歌曲 · \(totalDuration)",
             filter: $filter, searchFocused: $searchFocused,
-            searchPlaceholder: String(localized: "在专辑中搜索")
+            searchPlaceholder: String(localized: "在专辑中搜索"),
+            posterStyle: true
         ) {
             PlaylistPrimaryActions(
                 isSaved: isSubscribed, canSave: account.provider.supports(.collectionAlbums) && account.isLoggedIn && !isLoading,

@@ -37,6 +37,7 @@ struct SettingsView: View {
         case localSources
         case coverFlow
         case customSources
+        case sourcePriority
         case about
         #if os(iOS)
         case playbackAudio
@@ -254,6 +255,8 @@ struct SettingsView: View {
                     }
                     navRow(.customSources, icon: "music.note.list",
                            title: "自定义音源", value: "\(customSources.sources.count) 个")
+                    navRow(.sourcePriority, icon: "arrow.up.arrow.down",
+                           title: "音源优先级与开关", value: nil)
                     SongCacheControls(automaticLimitMB: automaticCacheLimitMB)
                     navRow(.storage, icon: "internaldrive", title: "存储详情",
                            value: storageModel.snapshot.map {
@@ -321,6 +324,8 @@ struct SettingsView: View {
                 CoverFlowView()
             case .customSources:
                 CustomSourcesView()
+            case .sourcePriority:
+                SourcePriorityView()
             case .storage:
                 StorageSpaceDetailView(model: storageModel, pendingDeletion: $pendingStorageDeletion) {
                     openDestination(.downloaded)
@@ -424,6 +429,7 @@ struct SettingsView: View {
             .init(title: "听歌报告", subtitle: "听歌统计", section: "播放、音效与歌单", page: .listeningReport),
             .init(title: "本地与服务器", subtitle: "本地音乐 WebDAV", section: "播放、音效与歌单", page: .localSources),
             .init(title: "自定义音源", subtitle: "导入脚本 插件源 测速", section: "音源、存储与系统", page: .customSources),
+            .init(title: "音源优先级与开关", subtitle: "优先原属平台 官方 第三方 排序", section: "音源、存储与系统", page: .sourcePriority),
             .init(title: "存储详情", subtitle: "缓存 歌曲缓存 上限 清理", section: "音源、存储与系统", page: .storage),
             .init(title: "关于 Meowlody", subtitle: "版本 检查更新 致谢 许可证 更新公告", section: "关于", page: .about),
         ]

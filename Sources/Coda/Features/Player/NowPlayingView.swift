@@ -47,7 +47,7 @@ struct NowPlayingView: View {
     @AppStorage(PlayerAppearanceKeys.colorTheme)
     private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
     private var playerTheme: PlayerColorTheme {
-        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
+        PlayerColorTheme.current
     }
     #if os(macOS)
     @EnvironmentObject private var artworkStore: NowPlayingArtworkStore

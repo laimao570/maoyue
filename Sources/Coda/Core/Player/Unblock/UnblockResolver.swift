@@ -402,6 +402,7 @@ enum UnblockResolver {
     static func qualityOptions(for track: Track, source id: AudioSourceID) async -> [AudioQualityOption] {
         // A source the official-source switch turns off offers no tiers.
         if !id.isImported, !SettingsManager.officialSourceEnabled { return [] }
+        if let platform = id.platform, !SourcePriority.isPlatformEnabled(platform) { return [] }
         guard let source = (parallelSources + [qishuiSource]).first(where: { $0.id == id }) else { return [] }
         let options = (try? await source.qualityOptions(UnblockQuery(track: track))) ?? []
         return AudioQualityOption.unified(options)
@@ -452,8 +453,13 @@ enum UnblockResolver {
                 .map(\.element)
         }
         let custom = sources.filter { $0.id.isImported }
-        let cross = ranked(signedIn) + ranked(anonymous) + qishui
-        var ordered = SettingsManager.currentSourceChainOrder.customBeforeCross
+        // 音源优先级页的开关与混排顺序真接竞速：关掉的平台不参加，
+        // 跨平台按混排名次出发，自定义与跨平台谁先看混排第一个启用条目。
+        let cross = (ranked(signedIn) + ranked(anonymous) + qishui)
+            .filter { $0.id.platform.map(SourcePriority.isPlatformEnabled) ?? true }
+            .sorted { SourcePriority.rank(of: "platform:\($0.id.rawValue)") < SourcePriority.rank(of: "platform:\($1.id.rawValue)") }
+        let enabledCustomIDs = await MainActor.run { CustomSourceStore.shared.enabledSources.map(\.id) }
+        var ordered = SourcePriority.customBeforeCross(enabledCustomIDs: enabledCustomIDs)
             ? custom + cross
             : cross + custom
         if let remembered = await UnblockRaceMemory.shared.rememberedSource(query: query),
@@ -813,7 +819,8 @@ enum UnblockResolver {
         let remembered = await UnblockRaceMemory.shared.rememberedSource(query: query)
         let rememberedIsThirdParty = remembered.map { $0.sourceID == AudioSourceID.custom.rawValue
             || (AudioSourceID(rawValue: $0.sourceID).map { $0 != AudioSourceID(platform: query.origin) } ?? false) } ?? false
-        let officialFirst = SettingsManager.currentSourceChainOrder.officialFirst && !rememberedIsThirdParty
+        let enabledCustomIDs = await MainActor.run { CustomSourceStore.shared.enabledSources.map(\.id) }
+        let officialFirst = SourcePriority.officialFirst(enabledCustomIDs: enabledCustomIDs) && !rememberedIsThirdParty
 
         let result = await raceOfficialAgainstUnblock(
             track: track, query: query, quality: quality, excluding: excluded,

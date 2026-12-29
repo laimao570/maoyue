@@ -89,9 +89,10 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
     /// settings picker writes. The app root observes that key via
     /// `@AppStorage`, so switching re-renders the whole tree and every
     /// `Theme.accent` call site picks the new colour up at once.
-    static var current: PlayerColorTheme {
-        PlayerColorTheme(rawValue: UserDefaults.standard.string(forKey: PlayerAppearanceKeys.colorTheme) ?? "") ?? .classicBlue
-    }
+    /// Fixed since the colour picker was removed from settings
+    /// (2026-12-30): a previously stored red/orange choice must not
+    /// stick around with no way to change it back.
+    static var current: PlayerColorTheme { .classicBlue }
 
     /// Accent as used on light settings surfaces. 曜石白's accent
     /// is near-white for the dark player page and would vanish as
@@ -150,7 +151,7 @@ enum PlayerSkin: String, CaseIterable, Identifiable {
         switch self {
         case .classic: String(localized: "大尺寸圆角封面")
         case .vinyl: String(localized: "播放时唱片旋转，唱臂落下")
-        case .card: String(localized: "封面装裱在主题色卡片里")
+        case .card: String(localized: "封面装裱在冷调卡片里")
         }
     }
 }

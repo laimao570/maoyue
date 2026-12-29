@@ -44,14 +44,29 @@ enum IMusicHaptics {
     }
 }
 
+/// Fixed cold-light palette for the player page (2026-12-30 spec):
+/// red/orange theme tints are gone, the seven progress styles keep
+/// their own materials untouched.
+enum IMusicPlayerPalette {
+    static let highlight = Color(red: 0.957, green: 0.984, blue: 1.0) // #F4FBFF
+    static let secondary = Color.white.opacity(0.78)
+    static let transport = Color.white.opacity(0.82)
+    static let inactive = Color.white.opacity(0.48)
+    static let track = Color.white.opacity(0.18)
+    static let glow = Color(red: 0.494, green: 0.890, blue: 1.0) // #7EE3FF
+    static let glassStroke = Color.white.opacity(0.22)
+}
+
 /// Transport buttons in the player: a translucent circle swells behind the
 /// glyph while pressed and the glyph dips, like the system player.
 struct IMusicTransportButtonStyle: ButtonStyle {
     var highlightDiameter: CGFloat = 76
+    var pressedOpacity: Double = 1
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .opacity(configuration.isPressed ? pressedOpacity : 1)
             .background {
                 Circle()
                     .fill(.white.opacity(configuration.isPressed ? 0.16 : 0))
@@ -66,7 +81,7 @@ struct IMusicTransportButtonStyle: ButtonStyle {
 }
 
 extension ButtonStyle where Self == IMusicTransportButtonStyle {
-    static var imusicPlayerTransport: IMusicTransportButtonStyle { IMusicTransportButtonStyle() }
+    static var imusicPlayerTransport: IMusicTransportButtonStyle { IMusicTransportButtonStyle(pressedOpacity: 0.55) }
 }
 
 // MARK: - PlayerService adapters (iMusic API surface, backed by Coda)
@@ -318,11 +333,6 @@ struct IMusicPlayerPage: View {
     @EnvironmentObject private var settings: SettingsManager
     @AppStorage(PlayerAppearanceKeys.playerSkin)
     private var playerSkinRaw = PlayerSkin.classic.rawValue
-    @AppStorage(PlayerAppearanceKeys.colorTheme)
-    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
-    private var playerTheme: PlayerColorTheme {
-        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
-    }
     @StateObject private var motionFrameRate = IMusicFrameRateLease()
 
     let onOpenDestination: (Destination) -> Void
@@ -458,7 +468,6 @@ struct IMusicPlayerPage: View {
 
     private var backdrop: some View {
         artworkBackdrop
-            .overlay(playerTheme.backdropWash)
             .background(.black)
             .modifier(IMusicPlayerCardClip())
             .ignoresSafeArea()
@@ -565,7 +574,7 @@ struct IMusicPlayerPage: View {
         let deckVisible = queuePageVisible || !showLyricsOnMobile || lyricsControlsVisible
         let songPageChrome: CGFloat = isShortScreen ? 112 : 120
         let artworkSize = max(0, min(
-            size.width - 64,
+            size.width - 56,
             size.height - controlsHeight - songPageChrome,
             400
         ))
@@ -594,8 +603,8 @@ struct IMusicPlayerPage: View {
 
                             Spacer(minLength: isShortScreen ? 8 : 16)
                         }
-                        .padding(.horizontal, 32)
-                        .padding(.top, isShortScreen ? 18 : 22)
+                        .padding(.horizontal, 28)
+                        .padding(.top, isShortScreen ? 18 : 28)
                         .contentShape(Rectangle())
                         .modifier(IMusicNowPlayingDismissRequest())
                         .accessibilityElement(children: .contain)
@@ -622,8 +631,8 @@ struct IMusicPlayerPage: View {
                         identifier: (showLyricsOnMobile || queuePageVisible) ? "lyricsHeaderArtwork" : "nowPlayingArtworkImage",
                         anchorsCollapse: true
                     )
-                    .scaleEffect(rect.width > 120 && !player.isPlaying && settings.shrinksPausedArtwork ? 0.74 : 1)
-                    .animation(reduceMotion ? nil : (player.isPlaying ? IMusicMotion.artworkPlay : IMusicMotion.artworkPause), value: player.isPlaying)
+                    .scaleEffect(rect.width > 120 && !player.isPlaying && settings.shrinksPausedArtwork ? 0.88 : 1)
+                    .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
                     .position(x: rect.midX, y: rect.midY)
                     .animation(portraitArtworkRect == .zero ? nil : pageAnimation, value: rect)
                     .onAppear {
@@ -770,7 +779,7 @@ struct IMusicPlayerPage: View {
 
     private static let deckAccessoryHeight: CGFloat = 44
     private static let deckVerticalPadding: CGFloat = 8
-    private static let deckRowSpacing: CGFloat = 4
+    private static let deckRowSpacing: CGFloat = 12
 
     private func appleMusicPlaybackControls(height: CGFloat) -> some View {
         let spacious = height > 260
@@ -791,16 +800,16 @@ struct IMusicPlayerPage: View {
                     )
                     .frame(height: 76)
 
-                    Spacer(minLength: spacious ? 10 : 0)
+                    Spacer(minLength: spacious ? 16 : 0)
 
                     primaryTransportControls
-                        .frame(height: spacious ? 80 : 64)
+                        .frame(height: spacious ? 72 : 64)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier(
                             showLyricsOnMobile ? "lyricsTransportControls" : "nowPlayingTransportControls"
                         )
 
-                    Spacer(minLength: spacious ? 24 : 0)
+                    Spacer(minLength: spacious ? 28 : 0)
 
                     if settings.volumeControlMode != .hidden {
                         IMusicVolumeControl()
@@ -835,7 +844,7 @@ struct IMusicPlayerPage: View {
             }
             .padding(.vertical, Self.deckVerticalPadding)
             .frame(maxWidth: 460)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 28)
             .frame(maxWidth: .infinity)
             .frame(height: height, alignment: .bottom)
         }
@@ -1137,7 +1146,7 @@ struct IMusicPlayerPage: View {
             .accessibilityAddTraits(showLyricsOnMobile && !queuePageVisible ? .isSelected : [])
             .accessibilityIdentifier("showSynchronizedLyrics")
 
-            IMusicRoutePickerButton(diameter: 44, glyphSize: 20, background: .clear)
+            IMusicRoutePickerButton(diameter: 44, glyphSize: 22, tint: IMusicPlayerPalette.inactive, background: .clear)
                 .frame(maxWidth: .infinity)
 
             Button {
@@ -1159,18 +1168,17 @@ struct IMusicPlayerPage: View {
     }
 
     private func accessoryGlyph(_ systemName: String, isActive: Bool) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(isActive ? Color.white : playerTheme.secondary.opacity(0.92))
-            .frame(width: 44, height: 44)
-            .background {
-                if isActive {
-                    Circle().fill(playerTheme.gradient)
-                        .shadow(color: playerTheme.accent.opacity(0.55), radius: 10)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
+        VStack(spacing: 3) {
+            Image(systemName: systemName)
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(isActive ? IMusicPlayerPalette.highlight : IMusicPlayerPalette.inactive)
+            Circle()
+                .fill(isActive ? IMusicPlayerPalette.glow : Color.clear)
+                .frame(width: 3, height: 3)
+        }
+        .frame(width: 44, height: 44)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private var hasLyricTranslation: Bool {
@@ -1188,7 +1196,7 @@ struct IMusicPlayerPage: View {
                 if player.isFMMode { player.fmTrash() } else { player.previous() }
             } label: {
                 Image(systemName: player.isFMMode ? "hand.thumbsdown.fill" : "backward.fill")
-                    .font(.system(size: player.isFMMode ? 26 : 32, weight: .regular))
+                    .font(.system(size: player.isFMMode ? 26 : 28, weight: .regular))
                     .modifier(PlayerSymbolBounce(trigger: reduceMotion ? 0 : skipBackTrigger))
                     .frame(width: 72, height: 64)
                     .frame(maxWidth: .infinity)
@@ -1205,7 +1213,7 @@ struct IMusicPlayerPage: View {
                 player.next()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 32, weight: .regular))
+                    .font(.system(size: 28, weight: .regular))
                     .modifier(PlayerSymbolBounce(trigger: reduceMotion ? 0 : skipForwardTrigger))
                     .frame(width: 72, height: 64)
                     .frame(maxWidth: .infinity)
@@ -1213,8 +1221,7 @@ struct IMusicPlayerPage: View {
             }
             .accessibilityLabel("下一首")
         }
-        .foregroundStyle(playerTheme.gradient)
-        .shadow(color: playerTheme.accent.opacity(0.45), radius: 12)
+        .foregroundStyle(IMusicPlayerPalette.transport)
         .buttonStyle(.imusicPlayerTransport)
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity)
@@ -1227,17 +1234,23 @@ struct IMusicPlayerPage: View {
             player.togglePlayPause()
         } label: {
             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 40, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(width: 64, height: 64)
-                .background(Circle().fill(playerTheme.gradient)
-                    .shadow(color: playerTheme.accent.opacity(0.65), radius: 16))
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(IMusicPlayerPalette.highlight)
+                .offset(x: player.isPlaying ? 0 : 2)
+                .frame(width: 68, height: 68)
+                .background {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(0.35)
+                        .overlay(Circle().strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.22), radius: 8, y: 6)
+                }
                 .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
                 .animation(reduceMotion ? nil : IMusicPressMotion.release, value: player.isPlaying)
                 .frame(width: 72, height: 72)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(IMusicTransportButtonStyle(highlightDiameter: 84))
+        .buttonStyle(IMusicTransportButtonStyle(highlightDiameter: 76))
         .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
         .accessibilityIdentifier("nowPlayingPlayPause")
     }
@@ -1307,7 +1320,7 @@ struct IMusicPlayerPage: View {
                     } label: {
                         Image(systemName: liked ? "star.fill" : "star")
                             .font(.system(size: compact ? 15 : 20, weight: .semibold))
-                            .foregroundStyle(liked ? playerTheme.accent : .white.opacity(0.9))
+                            .foregroundStyle(liked ? IMusicPlayerPalette.glow : IMusicPlayerPalette.secondary)
                             .modifier(PlayerSymbolTransition(symbol: liked ? "star.fill" : "star"))
                             .modifier(PlayerSymbolBounce(trigger: liked ? 1 : 0))
                             .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
@@ -1355,7 +1368,7 @@ struct IMusicPlayerPage: View {
         identifier: String = "nowPlayingArtworkImage",
         anchorsCollapse: Bool = false
     ) -> some View {
-        let cornerRadius = min(20, max(8, size * 0.06))
+        let cornerRadius: CGFloat = size > 120 ? 22 : min(20, max(8, size * 0.06))
         let artwork = Color.clear
             .overlay {
                 if let artworkImage {
@@ -1391,10 +1404,19 @@ struct IMusicPlayerPage: View {
             // stack: with a dynamic-cover video inside, .shadow on the
             // stack forces an offscreen shadow pass every video frame.
             .background {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.black.opacity(0.01))
-                    .shadow(color: .black.opacity(size > 120 ? 0.32 : 0.2),
-                            radius: size > 120 ? 22 : 6, y: size > 120 ? 12 : 3)
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.black.opacity(0.01))
+                        .shadow(color: Color(red: 10 / 255, green: 18 / 255, blue: 28 / 255)
+                                    .opacity(size > 120 ? 0.45 : 0.2),
+                                radius: size > 120 ? 18 : 6, y: size > 120 ? 18 : 3)
+                    if size > 120 {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.clear)
+                            .shadow(color: IMusicPlayerPalette.glow.opacity(0.10),
+                                    radius: 12, y: 8)
+                    }
+                }
             }
             .frame(width: size, height: size)
             .accessibilityLabel("专辑封面")
@@ -1407,7 +1429,7 @@ struct IMusicPlayerPage: View {
         let skinned = artwork.playerSkin(
             PlayerSkin(rawValue: playerSkinRaw) ?? .classic,
             isPlaying: player.isPlaying,
-            accent: playerTheme.accent,
+            accent: IMusicPlayerPalette.glow,
             size: size
         )
         let peekable = skinned.modifier(CoverPeekModifier(
@@ -3111,11 +3133,6 @@ struct DancingWaveformBars: View {
 struct IMusicScrubber: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var settings = SettingsManager.shared
-    @AppStorage(PlayerAppearanceKeys.colorTheme)
-    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
-    private var playerTheme: PlayerColorTheme {
-        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
-    }
     let showsRemainingTime: Bool
     let onSeek: (() -> Void)?
 
@@ -3137,6 +3154,7 @@ struct IMusicScrubber: View {
     /// hold its bottom controls while the user is choosing. Defaults to a
     /// constant false for call sites that don't observe it.
     @Binding var isMenuOpen: Bool
+    @State private var showsSourcePriority = false
 
     init(
         showsRemainingTime: Bool = false,
@@ -3368,10 +3386,12 @@ struct IMusicScrubber: View {
                         Text(qualityBadgeText)
                     }
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(IMusicPlayerPalette.highlight)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(playerTheme.gradient.opacity(0.88), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
                         .frame(minHeight: 32)
                         .padding(.horizontal, 8)
                         .contentShape(Rectangle())
@@ -3381,6 +3401,9 @@ struct IMusicScrubber: View {
                 .accessibilityHidden(player.isAutoMixTransitioning)
                 .disabled(player.isAutoMixTransitioning)
                 .accessibilityLabel("选择播放音质，当前为\(qualityDisplayName)")
+                .sheet(isPresented: $showsSourcePriority) {
+                    NavigationStack { SourcePriorityView() }
+                }
                 .qualityFloatingPanel(
                     isPresented: isMenuOpen && !player.isAutoMixTransitioning,
                     rows: qualityPanelRows,
@@ -3423,6 +3446,12 @@ struct IMusicScrubber: View {
                 player.imusicSelectQuality(option.quality)
             }
         }
+        rows.append(QualityPanelRow(
+            id: "switch-source", title: String(localized: "切换音源"),
+            isSelected: false) {
+                isMenuOpen = false
+                showsSourcePriority = true
+            })
         rows.append(QualityPanelRow(
             id: "always-highest", title: String(localized: "总是最高"),
             isSelected: settings.alwaysHighestAudioQuality) {
@@ -3522,11 +3551,6 @@ struct AutoMixTransitionStatusPill: View {
 
 private struct IMusicVolumeControl: View {
     @EnvironmentObject private var settings: SettingsManager
-    @AppStorage(PlayerAppearanceKeys.colorTheme)
-    private var playerThemeRaw = PlayerColorTheme.classicBlue.rawValue
-    private var playerTheme: PlayerColorTheme {
-        PlayerColorTheme(rawValue: playerThemeRaw) ?? .classicBlue
-    }
     @ObservedObject private var player = PlayerService.shared
     @StateObject private var volume = IMusicSystemVolume()
     @GestureState private var isTouching = false
@@ -3565,19 +3589,20 @@ private struct IMusicVolumeControl: View {
     }
 
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
-                .font(.caption2)
+                .font(.system(size: 16))
             GeometryReader { geo in
                 let width = geo.size.width
                 let level = CGFloat(isDragging ? dragLevel : self.level)
-                let trackHeight: CGFloat = isDragging ? 11 : 7
+                let trackHeight: CGFloat = 3.5
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(.white.opacity(0.22))
+                        .fill(IMusicPlayerPalette.track)
                         .frame(height: trackHeight)
                     Capsule()
-                        .fill(playerTheme.gradient.opacity(isDragging ? 1 : 0.92))
+                        .fill(LinearGradient(colors: [Color.white.opacity(0.85), IMusicPlayerPalette.glow],
+                                     startPoint: .leading, endPoint: .trailing))
                         .frame(width: max(trackHeight, width * min(max(level, 0), 1)), height: trackHeight)
                         .transaction { transaction in
                             transaction.animation = nil
@@ -3615,9 +3640,9 @@ private struct IMusicVolumeControl: View {
                 }
             }
             Image(systemName: "speaker.wave.3.fill")
-                .font(.caption)
+                .font(.system(size: 16))
         }
-        .foregroundStyle(playerTheme.secondary.opacity(0.95))
+        .foregroundStyle(Color.white.opacity(0.55))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(settings.volumeControlMode == .independent ? "独立音量" : "系统音量")
     }
@@ -3847,7 +3872,7 @@ struct IMusicRoutePickerButton: View {
                 // picker's stroke in the user's screenshots.
                 Image(systemName: "airplayaudio")
                     .font(.system(size: glyphSize, weight: .bold))
-                    .foregroundStyle(isAirPlayActive ? Theme.accent : tint)
+                    .foregroundStyle(isAirPlayActive ? IMusicPlayerPalette.highlight : tint)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
