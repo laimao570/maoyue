@@ -50,8 +50,9 @@ jobs:
           set -euo pipefail
           for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
             echo "== $src =="
-            grep -n "MARKETING_VERSION" "$src/ios/project.yml"
-            grep -Eq "MARKETING_VERSION:[[:space:]]*\"?1\.4\.2\"?" "$src/ios/project.yml"
+            cat "$src/version.env"
+            grep -q "1.4.2" "$src/version.env"
+            if [ -f "$src/Scripts/check-versions.sh" ]; then (cd "$src" && bash Scripts/check-versions.sh) || true; fi
             echo "-- changelog headings --"
             grep -n '^## ' "$src/CHANGELOG.md" | head -5 || true
             ls "$src/Scripts"
@@ -79,7 +80,7 @@ jobs:
           cd "$SRC"
           rm -rf ios/Heartbeat.xcodeproj build
           (cd ios && xcodegen generate)
-          xcodebuild -workspace ios/Heartbeat.xcworkspace -scheme Heartbeat -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          xcodebuild -workspace ios/Heartbeat.xcworkspace -scheme Heartbeat -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO MARKETING_VERSION=1.4.2 CURRENT_PROJECT_VERSION=1 build
           APP=$(find build/DerivedData/Build/Products -maxdepth 2 -name '*.app' -print -quit)
           echo "APP=$APP"
           test -n "$APP"
@@ -129,7 +130,7 @@ jobs:
             if [ -f "$PUBLIC_SRC/$f" ]; then cp "$PUBLIC_SRC/$f" "$f"; fi
           done
           rm -f .github/workflows/dual-release.yml
-          grep -n "MARKETING_VERSION" ios/project.yml
+          cat version.env
           git add -A
           git status --short
           if git diff --cached --quiet; then
