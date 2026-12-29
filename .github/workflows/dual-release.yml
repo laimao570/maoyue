@@ -31,10 +31,19 @@ jobs:
           ls -lh "$RUNNER_TEMP/inputs"
           ditto -x -k "$RUNNER_TEMP/inputs/meowlody-public-142-source.zip" "$RUNNER_TEMP/public-src"
           ditto -x -k "$RUNNER_TEMP/inputs/meowlody-google-142-source.zip" "$RUNNER_TEMP/google-src"
-          test -f "$RUNNER_TEMP/public-src/Package.swift"
-          test -f "$RUNNER_TEMP/google-src/Package.swift"
-          echo "PUBLIC_SRC=$RUNNER_TEMP/public-src" >> "$GITHUB_ENV"
-          echo "GOOGLE_SRC=$RUNNER_TEMP/google-src" >> "$GITHUB_ENV"
+          for name in public google; do
+            dir="$RUNNER_TEMP/$name-src"
+            if [ ! -f "$dir/Package.swift" ]; then
+              found=$(find "$dir" -maxdepth 4 -name Package.swift -print -quit)
+              echo "$name Package.swift at: $found"
+              test -n "$found"
+              dir=$(dirname "$found")
+            fi
+            echo "== $name source root: $dir =="
+            ls "$dir"
+            upper=$(echo "$name" | tr 'a-z' 'A-Z')
+            echo "${upper}_SRC=$dir" >> "$GITHUB_ENV"
+          done
 
       - name: Verify both packages are 1.4.2 and show their differences
         run: |
@@ -44,7 +53,10 @@ jobs:
             grep -n "MARKETING_VERSION" "$src/ios/Meowlody.xcodeproj/project.pbxproj" | sort -u
             grep -q "MARKETING_VERSION = 1.4.2;" "$src/ios/Meowlody.xcodeproj/project.pbxproj"
             python3 "$src/Scripts/check_version_consistency.py" --source-root "$src"
+            echo "-- changelog headings --"
+            grep -n '^## ' "$src/CHANGELOG.md" | head -5
           done
+          python3 "$PUBLIC_SRC/Scripts/check_changelog.py" --source-root "$PUBLIC_SRC" --version 1.4.2
           echo "== Files that differ between the two packages =="
           diff -qr "$PUBLIC_SRC" "$GOOGLE_SRC" || true
 
