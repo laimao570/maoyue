@@ -62,10 +62,11 @@
 - **皮肤与主题**：经典大封面 / 唱机黑胶 / 卡片，主题色同步播放页；播放器背景流动光影 / 模糊封面。
 - **听歌报告、Cover Flow、本地与服务器**：真实收听汇总只存本机；立体封面墙滑动浏览；本地音频导入与 WebDAV 服务器浏览。
 - **更新公告**：升级后首开显示本版修复 / 优化 / 新增，关于页与检查更新里也能看。
+- **新图标与 Liquid Glass**：v1.4.0 起启用新图标，v1.4.1 起 App、仓库与主页统一使用同一图标；界面全局适配 Liquid Glass（液态玻璃）。
 
 ## 下载
 
-前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本，只保留最新版，更新内容见 [CHANGELOG](CHANGELOG.md)。
+前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本 **v1.4.1**；历史版本保留在 Releases 中，不删除旧版，更新内容见 [CHANGELOG](CHANGELOG.md)。
 
 - **iPhone / iPad**（iOS / iPadOS 16+）：下载未签名 IPA `Meowlody-<版本>-unsigned.ipa`，用 AltStore、SideStore 或其他适用的侧载签名工具以自己的 Apple ID 签名安装。锁屏动态封面需要 iOS 26 或更高版本，低版本自动回退静态封面。
 
@@ -87,3 +88,4 @@ Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开�
 | [Miulu](https://github.com/sari3l/Miulu) | 跨平台自建歌单 |
 
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
+ 
