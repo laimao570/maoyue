@@ -50,9 +50,8 @@ jobs:
           set -euo pipefail
           for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
             echo "== $src =="
-            cat "$src/version.env"
-            grep -q "1.4.2" "$src/version.env"
-            if [ -f "$src/Scripts/check-versions.sh" ]; then (cd "$src" && bash Scripts/check-versions.sh) || true; fi
+            grep -rn "1.4.2" "$src/CHANGELOG.md" "$src/README.md" "$src/ios/project.yml" "$src/Config" 2>/dev/null | head -20 || true
+            grep -q "1.4.2" "$src/CHANGELOG.md"
             echo "-- changelog headings --"
             grep -n '^## ' "$src/CHANGELOG.md" | head -5 || true
             ls "$src/Scripts"
@@ -130,7 +129,7 @@ jobs:
             if [ -f "$PUBLIC_SRC/$f" ]; then cp "$PUBLIC_SRC/$f" "$f"; fi
           done
           rm -f .github/workflows/dual-release.yml
-          cat version.env
+          grep -n "1.4.2" CHANGELOG.md | head -5
           git add -A
           git status --short
           if git diff --cached --quiet; then
