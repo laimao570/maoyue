@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/patch.py" <<'PY'
-          import pathlib, sys
+          import pathlib, re, sys
           root = pathlib.Path(sys.argv[1])
           for p in root.rglob('PlayerServiceIOS.swift'):
               t = p.read_text()
@@ -69,12 +69,13 @@ jobs:
               n = n.replace('browseAsGuest(provider,', 'browseAsGuest(MusicProvider(rawValue: provider.rawValue) ?? .netease,')
               if n != t:
                   p.write_text(n); print('patched provider types in', p)
-          old = "metadataText: metadataText, isLoading: isLoading,\n                    posterStyle: posterStyle,\n                    onArtworkTap: onArtworkTap,\n                    artworkMenuContent: artworkMenuContent,\n                    artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,"
-          new = "metadataText: metadataText, isLoading: isLoading,\n                    onArtworkTap: onArtworkTap,\n                    artworkMenuContent: artworkMenuContent,\n                    artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,\n                    posterStyle: posterStyle,"
+          pat = re.compile(r'(metadataText: metadataText, isLoading: isLoading,)\s+posterStyle: posterStyle,\s+(onArtworkTap: onArtworkTap,)\s+(artworkMenuContent: artworkMenuContent,)\s+(artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,)')
           for p in root.rglob('PlaylistDetailHero.swift'):
               t = p.read_text()
-              if old in t:
-                  p.write_text(t.replace(old, new)); print('patched hero argument order in', p)
+              n, count = pat.subn(r'\1\n                    \2\n                    \3\n                    \4\n                    posterStyle: posterStyle,', t)
+              print('hero patch count', count, p)
+              if count:
+                  p.write_text(n)
           PY
           for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
             echo "== patch $src =="
