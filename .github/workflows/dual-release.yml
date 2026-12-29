@@ -12,8 +12,8 @@ concurrency:
 
 jobs:
   dual-release:
-    name: Build both packages and publish v1.4.2
-    runs-on: macos-26
+    name: Build both packages and publish 1.4.2
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -26,7 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/public-src" "$RUNNER_TEMP/google-src"
+          mkdir -p "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/public-src" "$RUNNER_TEMP/google-src" "$RUNNER_TEMP/out"
           gh release download build-inputs-142 --dir "$RUNNER_TEMP/inputs" --clobber
           ls -lh "$RUNNER_TEMP/inputs"
           ditto -x -k "$RUNNER_TEMP/inputs/meowlody-public-142-source.zip" "$RUNNER_TEMP/public-src"
@@ -45,126 +45,117 @@ jobs:
             echo "${upper}_SRC=$dir" >> "$GITHUB_ENV"
           done
 
-      - name: Verify both packages are 1.4.2 and show their differences
+      - name: Verify both packages are 1.4.2
         run: |
           set -euo pipefail
           for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
             echo "== $src =="
-            grep -n "MARKETING_VERSION" "$src/ios/Meowlody.xcodeproj/project.pbxproj" | sort -u
-            grep -q "MARKETING_VERSION = 1.4.2;" "$src/ios/Meowlody.xcodeproj/project.pbxproj"
-            python3 "$src/Scripts/check_version_consistency.py" --source-root "$src"
+            grep -n "MARKETING_VERSION" "$src/ios/project.yml"
+            grep -Eq "MARKETING_VERSION:[[:space:]]*\"?1\.4\.2\"?" "$src/ios/project.yml"
             echo "-- changelog headings --"
-            grep -n '^## ' "$src/CHANGELOG.md" | head -5
+            grep -n '^## ' "$src/CHANGELOG.md" | head -5 || true
+            ls "$src/Scripts"
           done
-          python3 "$PUBLIC_SRC/Scripts/check_changelog.py" --source-root "$PUBLIC_SRC" --version 1.4.2
-          echo "== Files that differ between the two packages =="
-          diff -qr "$PUBLIC_SRC" "$GOOGLE_SRC" || true
+          echo "== public release notes preview =="
+          (cd "$PUBLIC_SRC" && bash Scripts/release-notes.sh 1.4.2)
+          echo "== files that differ between the two packages =="
+          diff -qr -x .git -x build "$PUBLIC_SRC" "$GOOGLE_SRC" || true
+
+      - name: Select Xcode and install XcodeGen
+        run: |
+          set -euo pipefail
+          ls /Applications | grep -i xcode || true
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          fi
+          xcodebuild -version
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
+          cat > "$RUNNER_TEMP/build_one.sh" <<'EOS'
+          #!/bin/bash
+          set -euo pipefail
+          SRC="$1"
+          OUT="$2"
+          cd "$SRC"
+          rm -rf ios/Heartbeat.xcodeproj build
+          (cd ios && xcodegen generate)
+          xcodebuild -workspace ios/Heartbeat.xcworkspace -scheme Heartbeat -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          APP=$(find build/DerivedData/Build/Products -maxdepth 2 -name '*.app' -print -quit)
+          echo "APP=$APP"
+          test -n "$APP"
+          VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "version=$VER bundle=$BID"
+          test "$VER" = "1.4.2"
+          mkdir -p build/Payload "$RUNNER_TEMP/out"
+          cp -R "$APP" build/Payload/
+          (cd build && zip -qry "$RUNNER_TEMP/out/$OUT" Payload)
+          ls -lh "$RUNNER_TEMP/out/$OUT"
+          EOS
+          chmod +x "$RUNNER_TEMP/build_one.sh"
 
       - name: Build public package IPA
-        working-directory: ${{ env.PUBLIC_SRC }}
-        run: |
-          set -euo pipefail
-          make unsigned-ipa
-          mkdir -p "$RUNNER_TEMP/out"
-          cp build/Meowlody-unsigned.ipa "$RUNNER_TEMP/out/Meowlody-v1.4.2-unsigned.ipa"
-          ls -lh "$RUNNER_TEMP/out"
+        run: '"$RUNNER_TEMP/build_one.sh" "$PUBLIC_SRC" "Meowlody-1.4.2-unsigned.ipa"'
 
       - name: Build Google package IPA
-        working-directory: ${{ env.GOOGLE_SRC }}
+        run: '"$RUNNER_TEMP/build_one.sh" "$GOOGLE_SRC" "Meowlody-google-1.4.2-unsigned.ipa"'
+
+      - name: Generate AltStore source and release notes
         run: |
           set -euo pipefail
-          make unsigned-ipa
-          cp build/Meowlody-unsigned.ipa "$RUNNER_TEMP/out/Meowlody-v1.4.2-google-unsigned.ipa"
+          (cd "$PUBLIC_SRC" && bash Scripts/altstore-source.sh "$RUNNER_TEMP/out/Meowlody-1.4.2-unsigned.ipa" 1.4.2) > "$RUNNER_TEMP/out/altstore.json"
+          cat "$RUNNER_TEMP/out/altstore.json"
+          (cd "$PUBLIC_SRC" && bash Scripts/release-notes.sh 1.4.2) > "$RUNNER_TEMP/notes.md"
+          {
+            echo ""
+            echo "---"
+            echo ""
+            echo "### 下载包"
+            echo ""
+            echo "- \`Meowlody-1.4.2-unsigned.ipa\`：原版（公开版），未签名，需自行签名安装；AltStore 源指向此包。"
+            echo "- \`Meowlody-google-1.4.2-unsigned.ipa\`：Google 版，未签名，需自行签名安装。"
+            echo "- \`altstore.json\`：AltStore 源文件。"
+          } >> "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
           ls -lh "$RUNNER_TEMP/out"
 
-      - name: Sync main to Google source with public documentation
+      - name: Sync main to 1.4.2 source
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          rsync -a --delete --exclude '.git' --exclude 'build' --exclude '.build' --exclude 'DerivedData' "$GOOGLE_SRC/" ./
-          for f in README.md CHANGELOG.md AGENTS.md docs/altstore.json; do
-            mkdir -p "$(dirname "$f")"
-            cp "$PUBLIC_SRC/$f" "$f"
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude '.build' --exclude 'DerivedData' --exclude 'ios/Heartbeat.xcodeproj' --exclude '*.ipa' "$GOOGLE_SRC/" ./
+          for f in README.md CHANGELOG.md AGENTS.md; do
+            if [ -f "$PUBLIC_SRC/$f" ]; then cp "$PUBLIC_SRC/$f" "$f"; fi
           done
-          python3 Scripts/check_version_consistency.py --source-root .
-          python3 Scripts/check_changelog.py --source-root . --version 1.4.2
+          rm -f .github/workflows/dual-release.yml
+          grep -n "MARKETING_VERSION" ios/project.yml
           git add -A
           git status --short
           if git diff --cached --quiet; then
             echo "main already in sync"
           else
-            git commit -m "release: sync v1.4.2 dual-package source [skip ci]"
+            git commit -m "release: sync Meowlody 1.4.2 dual-package source [skip ci]"
             git push origin HEAD:main
           fi
 
-      - name: Publish v1.4.2 release with both IPAs
+      - name: Publish Meowlody 1.4.2 release with both IPAs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 Scripts/release_notes.py --source-root . --version 1.4.2 > "$RUNNER_TEMP/notes.md"
-          {
-            echo ""
-            echo "---"
-            echo ""
-            echo "## 双包说明"
-            echo ""
-            echo "- \`Meowlody-v1.4.2-unsigned.ipa\`：公开版（AltStore 源指向此包）。"
-            echo "- \`Meowlody-v1.4.2-google-unsigned.ipa\`：Google 版。"
-            echo "- 两包同为 1.4.2，未签名，需自行签名安装。"
-          } >> "$RUNNER_TEMP/notes.md"
-          cat "$RUNNER_TEMP/notes.md"
           if gh release view v1.4.2 >/dev/null 2>&1; then
             gh release delete v1.4.2 --yes --cleanup-tag
           fi
           gh release create v1.4.2 \
-            "$RUNNER_TEMP/out/Meowlody-v1.4.2-unsigned.ipa" \
-            "$RUNNER_TEMP/out/Meowlody-v1.4.2-google-unsigned.ipa" \
+            "$RUNNER_TEMP/out/Meowlody-1.4.2-unsigned.ipa" \
+            "$RUNNER_TEMP/out/Meowlody-google-1.4.2-unsigned.ipa" \
+            "$RUNNER_TEMP/out/altstore.json" \
             --target main \
-            --title "Meowlody v1.4.2" \
+            --title "Meowlody 1.4.2" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --latest
           gh release view v1.4.2
-
-      - name: Update AltStore source to v1.4.2
-        run: |
-          set -euo pipefail
-          IPA="$RUNNER_TEMP/out/Meowlody-v1.4.2-unsigned.ipa"
-          SIZE=$(stat -f%z "$IPA")
-          python3 - "$SIZE" <<'PY'
-          import json, sys
-          from datetime import datetime, timezone, timedelta
-          size = int(sys.argv[1])
-          path = 'docs/altstore.json'
-          with open(path, encoding='utf-8') as fh:
-              data = json.load(fh)
-          app = data['apps'][0]
-          versions = app.get('versions', [])
-          versions = [v for v in versions if v.get('version') != '1.4.2']
-          now = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%dT%H:%M:%S+08:00')
-          versions.insert(0, {
-              'version': '1.4.2',
-              'buildVersion': '1',
-              'date': now,
-              'localizedDescription': 'Meowlody v1.4.2（公开版）。',
-              'downloadURL': 'https://github.com/laimao570/meowlody/releases/download/v1.4.2/Meowlody-v1.4.2-unsigned.ipa',
-              'size': size,
-              'minOSVersion': '16.0',
-          })
-          app['versions'] = versions
-          with open(path, 'w', encoding='utf-8') as fh:
-              json.dump(data, fh, ensure_ascii=False, indent=2)
-              fh.write('\n')
-          print('altstore.json updated, size =', size)
-          PY
-          git add docs/altstore.json
-          if git diff --cached --quiet; then
-            echo "altstore.json already up to date"
-          else
-            git commit -m "chore: update AltStore source to v1.4.2 [skip ci]"
-            git push origin HEAD:main
-          fi
 
       - name: Remove temporary build-inputs draft
         if: success()
