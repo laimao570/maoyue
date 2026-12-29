@@ -55,10 +55,6 @@ jobs:
           done
           (cd "$PUBLIC_SRC" && bash Scripts/release-notes.sh 1.4.2)
           diff -qr -x .git -x build "$PUBLIC_SRC" "$GOOGLE_SRC" || true
-          echo "== hero definition =="
-          grep -rn "struct PlaylistDetailHero" "$PUBLIC_SRC/Sources" -A 40 || true
-          grep -rn "struct IPadDetailHeader" "$PUBLIC_SRC/Sources" -A 40 || true
-          sed -n '1,120p' "$PUBLIC_SRC/Sources/Coda/Features/Detail/PlaylistDetailHero.swift"
 
       - name: Patch known 1.4.2 compile errors
         run: |
@@ -73,8 +69,8 @@ jobs:
               n = n.replace('browseAsGuest(provider,', 'browseAsGuest(MusicProvider(rawValue: provider.rawValue) ?? .netease,')
               if n != t:
                   p.write_text(n); print('patched provider types in', p)
-          old = "metadataText: metadataText, isLoading: isLoading,\n                    posterStyle: posterStyle,\n                    onArtworkTap: onArtworkTap,"
-          new = "metadataText: metadataText,\n                    posterStyle: posterStyle,\n                    onArtworkTap: onArtworkTap,\n                    isLoading: isLoading,"
+          old = "metadataText: metadataText, isLoading: isLoading,\n                    posterStyle: posterStyle,\n                    onArtworkTap: onArtworkTap,\n                    artworkMenuContent: artworkMenuContent,\n                    artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,"
+          new = "metadataText: metadataText, isLoading: isLoading,\n                    onArtworkTap: onArtworkTap,\n                    artworkMenuContent: artworkMenuContent,\n                    artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,\n                    posterStyle: posterStyle,"
           for p in root.rglob('PlaylistDetailHero.swift'):
               t = p.read_text()
               if old in t:
