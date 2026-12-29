@@ -14,7 +14,7 @@ jobs:
   dual-release:
     name: Build both packages and publish 1.4.2
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -49,9 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
-            echo "== $src =="
             grep -q "1.4.2" "$src/CHANGELOG.md"
-            grep -n '^## ' "$src/CHANGELOG.md" | head -5 || true
           done
           (cd "$PUBLIC_SRC" && bash Scripts/release-notes.sh 1.4.2)
           diff -qr -x .git -x build "$PUBLIC_SRC" "$GOOGLE_SRC" || true
@@ -78,9 +76,7 @@ jobs:
                   p.write_text(n)
           PY
           for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
-            echo "== patch $src =="
             python3 "$RUNNER_TEMP/patch.py" "$src"
-            sed -n '45,65p' "$src/Sources/Coda/Features/Detail/PlaylistDetailHero.swift" || true
           done
 
       - name: Select Xcode and install XcodeGen
@@ -126,9 +122,9 @@ jobs:
       - name: Generate AltStore source and release notes
         run: |
           set -euo pipefail
-          (cd "$PUBLIC_SRC" && bash Scripts/altstore-source.sh "$RUNNER_TEMP/out/Meowlody-1.4.2-unsigned.ipa" 1.4.2) > "$RUNNER_TEMP/out/altstore.json"
-          cat "$RUNNER_TEMP/out/altstore.json"
           (cd "$PUBLIC_SRC" && bash Scripts/release-notes.sh 1.4.2) > "$RUNNER_TEMP/notes.md"
+          (cd "$PUBLIC_SRC" && BUILD_NUMBER=1 bash Scripts/altstore-source.sh 1.4.2 "$RUNNER_TEMP/out/Meowlody-1.4.2-unsigned.ipa" "$RUNNER_TEMP/notes.md") > "$RUNNER_TEMP/out/altstore.json"
+          cat "$RUNNER_TEMP/out/altstore.json"
           {
             echo ""
             echo "---"
