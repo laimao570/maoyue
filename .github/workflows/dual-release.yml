@@ -52,14 +52,45 @@ jobs:
             echo "== $src =="
             grep -rn "1.4.2" "$src/CHANGELOG.md" "$src/README.md" "$src/ios/project.yml" "$src/Config" 2>/dev/null | head -20 || true
             grep -q "1.4.2" "$src/CHANGELOG.md"
-            echo "-- changelog headings --"
             grep -n '^## ' "$src/CHANGELOG.md" | head -5 || true
             ls "$src/Scripts"
           done
-          echo "== public release notes preview =="
           (cd "$PUBLIC_SRC" && bash Scripts/release-notes.sh 1.4.2)
-          echo "== files that differ between the two packages =="
           diff -qr -x .git -x build "$PUBLIC_SRC" "$GOOGLE_SRC" || true
+
+      - name: Patch known 1.4.2 compile errors
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/patch.py" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          for p in root.rglob('PlayerServiceIOS.swift'):
+              t = p.read_text()
+              n = t.replace('.provider == provider)', '.provider == provider.rawValue)')
+              n = n.replace('.provider == provider ', '.provider == provider.rawValue ')
+              n = n.replace('.provider == provider\n', '.provider == provider.rawValue\n')
+              if n != t:
+                  p.write_text(n); print('patched provider compare in', p)
+          for p in root.rglob('PlaylistDetailHero.swift'):
+              t = p.read_text(); orig = t
+              for label in ('onArtworkTap', 'onTap'):
+                  t = t.replace(f'{label}: {label}, isLoading: isLoading', f'isLoading: isLoading, {label}: {label}')
+                  lines = t.splitlines(True)
+                  for i in range(len(lines) - 1):
+                      if re.search(rf'\b{label}:', lines[i]) and 'isLoading:' in lines[i+1]:
+                          lines[i], lines[i+1] = lines[i+1], lines[i]
+                          print('swapped argument order in', p, i + 1)
+                  t = ''.join(lines)
+              if t != orig:
+                  p.write_text(t); print('patched hero in', p)
+          PY
+          for src in "$PUBLIC_SRC" "$GOOGLE_SRC"; do
+            echo "== patch $src =="
+            sed -n '40,75p' "$src/Sources/Coda/Features/Detail/PlaylistDetailHero.swift" || true
+            python3 "$RUNNER_TEMP/patch.py" "$src"
+            echo "-- after --"
+            sed -n '40,75p' "$src/Sources/Coda/Features/Detail/PlaylistDetailHero.swift" || true
+          done
 
       - name: Select Xcode and install XcodeGen
         run: |
@@ -69,11 +100,13 @@ jobs:
             sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
           fi
           xcodebuild -version
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          bash Scripts/install-xcodegen.sh
+          export PATH="$HOME/.local/bin:$PATH"
           xcodegen --version
           cat > "$RUNNER_TEMP/build_one.sh" <<'EOS'
           #!/bin/bash
           set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
           SRC="$1"
           OUT="$2"
           cd "$SRC"
@@ -128,6 +161,7 @@ jobs:
           for f in README.md CHANGELOG.md AGENTS.md; do
             if [ -f "$PUBLIC_SRC/$f" ]; then cp "$PUBLIC_SRC/$f" "$f"; fi
           done
+          python3 "$RUNNER_TEMP/patch.py" .
           rm -f .github/workflows/dual-release.yml
           grep -n "1.4.2" CHANGELOG.md | head -5
           git add -A
