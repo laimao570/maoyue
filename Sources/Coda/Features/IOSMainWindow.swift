@@ -779,8 +779,6 @@ public struct IOSMainWindow: View {
     @State private var selectedTab: IOSTab = .home
 
     @State private var showLogin = false
-    @AppStorage(MeowlodySplash.key) private var splashEnabled = true
-    @State private var showSplash = true
     @State private var homePath: [Destination] = []
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
@@ -827,11 +825,6 @@ public struct IOSMainWindow: View {
                 SettingsQuickPanelView()
             }
             .modifier(FirstLaunchOnboarding())
-            .overlay {
-                if showSplash && splashEnabled {
-                    MeowlodySplashView { showSplash = false }
-                }
-            }
             .modifier(WhatsNewPresenter())
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
