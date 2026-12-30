@@ -89,13 +89,10 @@ struct ChipButtonStyle: ButtonStyle {
             .font(Theme.Typography.secondary.weight(isSelected ? .semibold : .medium))
             .padding(.horizontal, Theme.Spacing.control)
             .padding(.vertical, Theme.Spacing.small)
-            .background(
-                Capsule().fill(
-                    isSelected
-                        ? AnyShapeStyle(Theme.accent)
-                        : AnyShapeStyle(.primary.opacity(isHovering ? 0.1 : 0.06))
-                )
-            )
+            .liquidGlass(isSelected ? .interactive : .clear,
+                         tint: isSelected ? Theme.accent.opacity(0.75)
+                             : (isHovering ? Color.primary.opacity(0.08) : nil),
+                         in: Capsule())
             .foregroundStyle(isSelected ? .white : .primary)
             .scaleEffect(configuration.isPressed ? 0.95 : (isHovering ? 1.03 : 1.0))
             .animation(AppAnimation.spring, value: configuration.isPressed)
@@ -106,13 +103,9 @@ struct ChipButtonStyle: ButtonStyle {
             .font(Theme.Typography.secondary.weight(isSelected ? .semibold : .medium))
             .padding(.horizontal, Theme.Spacing.control)
             .padding(.vertical, Theme.Spacing.small)
-            .background(
-                Capsule().fill(
-                    isSelected
-                        ? AnyShapeStyle(Theme.accent)
-                        : AnyShapeStyle(.primary.opacity(0.06))
-                )
-            )
+            .liquidGlass(isSelected ? .interactive : .clear,
+                         tint: isSelected ? Theme.accent.opacity(0.75) : nil,
+                         in: Capsule())
             .foregroundStyle(isSelected ? .white : .primary)
             .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
             .animation(AppAnimation.spring, value: configuration.isPressed)

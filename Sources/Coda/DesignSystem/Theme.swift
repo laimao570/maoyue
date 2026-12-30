@@ -231,44 +231,4 @@ extension View {
         #endif
     }
 
-    /// Native glass on new systems, with the same fallback recipe across devices.
-    func compatGlass(interactive: Bool = false, in shape: some Shape) -> some View {
-        modifier(CompatibleGlassSurface(shape: shape, interactive: interactive))
-    }
-}
-
-private struct CompatibleGlassSurface<S: Shape>: ViewModifier {
-    let shape: S
-    let interactive: Bool
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(Platform.windowBackgroundColor, in: shape)
-        } else {
-            nativeOrLegacy(content)
-        }
-    }
-
-    @ViewBuilder
-    private func nativeOrLegacy(_ content: Content) -> some View {
-        #if compiler(<6.2)
-        content.modifier(LegacyGlassSurface(shape: shape, interactive: interactive))
-        #elseif os(macOS)
-        if #available(macOS 26.0, *) {
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        } else {
-            content.modifier(LegacyGlassSurface(shape: shape, interactive: interactive))
-        }
-        #elseif os(iOS)
-        if #available(iOS 26.0, *) {
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        } else {
-            content.modifier(LegacyGlassSurface(shape: shape, interactive: interactive))
-        }
-        #else
-        content.modifier(LegacyGlassSurface(shape: shape, interactive: interactive))
-        #endif
-    }
 }

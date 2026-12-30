@@ -96,12 +96,13 @@ final class PlatformMusicAPI {
     func register(_ song: ProviderSong) throws -> Track {
         let provider = source(song.source)
         let handles = provider == .qq ? [song.qqMid] : [song.kugouHash?.lowercased(), song.kugouAlbumAudioId]
-        let value = song.bodian?.musicID ?? song.qishui?.trackID ?? handles.compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(song.id)
+        let value = song.kuwo?.rid ?? song.migu?.contentID ?? song.bodian?.musicID ?? song.qishui?.trackID ?? handles.compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(song.id)
         let cloud = song.kugouCloud
         let id = Self.identifier(provider: provider, kind: cloud == nil ? "song" : "cloud", value: cloud.map { "\($0.ownerID):\($0.fileID):\(value)" } ?? value)
         registerKugouReferences(song)
         registerQishuiReferences(song)
         registerBodianReferences(song)
+        registerKuwoMiguReferences(song)
         catalog.songs[id] = Self.preferredPlaybackMetadata(cached: catalog.songs[id], incoming: song)
         persist()
         var artists = [ArtistRef(id: 0, name: song.artists)]
@@ -133,6 +134,27 @@ final class PlatformMusicAPI {
             }
             if let albumID = reference.albumID {
                 album = AlbumRef(id: Self.identifier(provider: .bodian, kind: "album", value: albumID),
+                                 name: song.album, picUrl: album.picUrl)
+            }
+        } else if let reference = song.kuwo {
+            if let artistID = reference.artistID {
+                let name = song.artists.components(separatedBy: " / ").first ?? song.artists
+                let key = Self.identifier(provider: .kuwo, kind: "artist", value: artistID)
+                if catalog.artists[key] == nil { catalog.artists[key] = ProviderArtist(id: artistID, name: name, coverURL: nil, source: .kuwo) }
+                artists = [ArtistRef(id: key, name: name)]
+            }
+            if let albumID = reference.albumID {
+                album = AlbumRef(id: Self.identifier(provider: .kuwo, kind: "album", value: albumID),
+                                 name: song.album, picUrl: album.picUrl)
+            }
+        } else if let reference = song.migu {
+            if let credits = reference.artists?.filter({ !$0.id.isEmpty }), !credits.isEmpty {
+                artists = credits.map {
+                    ArtistRef(id: Self.identifier(provider: .migu, kind: "artist", value: $0.id), name: $0.name)
+                }
+            }
+            if let albumID = reference.albumID {
+                album = AlbumRef(id: Self.identifier(provider: .migu, kind: "album", value: albumID),
                                  name: song.album, picUrl: album.picUrl)
             }
         } else if let reference = song.qishui {
@@ -198,11 +220,35 @@ final class PlatformMusicAPI {
         }
     }
 
+    private func registerKuwoMiguReferences(_ song: ProviderSong) {
+        if let reference = song.kuwo, let albumID = reference.albumID {
+            let id = Self.identifier(provider: .kuwo, kind: "album", value: albumID)
+            if catalog.albums[id] == nil {
+                catalog.albums[id] = ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
+                    coverURL: song.coverURL, source: .kuwo, trackCount: nil)
+            }
+        }
+        if let reference = song.migu {
+            for artist in reference.artists ?? [] where !artist.id.isEmpty {
+                let id = Self.identifier(provider: .migu, kind: "artist", value: artist.id)
+                if catalog.artists[id]?.coverURL == nil { catalog.artists[id] = artist }
+            }
+            if let albumID = reference.albumID {
+                let id = Self.identifier(provider: .migu, kind: "album", value: albumID)
+                if catalog.albums[id] == nil {
+                    catalog.albums[id] = ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
+                        coverURL: song.coverURL, source: .migu, trackCount: nil)
+                }
+            }
+        }
+    }
+
     func restore(_ track: Track) {
         guard let song = track.platformSong else { return }
         registerKugouReferences(song)
         registerQishuiReferences(song)
         registerBodianReferences(song)
+        registerKuwoMiguReferences(song)
         catalog.songs[track.id] = Self.preferredPlaybackMetadata(cached: catalog.songs[track.id], incoming: song)
     }
 
@@ -232,7 +278,7 @@ final class PlatformMusicAPI {
     func tracks(_ songs: [ProviderSong]) throws -> [Track] { try songs.map(register) }
     func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false, creator: (userId: Int, nickname: String)? = nil) throws -> PlaylistSummary {
         let kind = item.qishui?.radio != nil || item.isQQRadio == true ? "radio" : (chart ? "chart" : "playlist")
-        let id = Self.identifier(provider: source(item.source), kind: kind, value: item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
+        let id = Self.identifier(provider: source(item.source), kind: kind, value: item.kuwoPlaylistID ?? item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
         var metadata = item
         // The catalog is shared across accounts. Subscription state belongs to
         // the active library and must never be restored from this metadata.
@@ -251,6 +297,7 @@ final class PlatformMusicAPI {
         return try Self.decode(PlaylistSummary.self, object)
     }
     func recommendedPlaylists(limit: Int = 30) async throws -> [PlaylistSummary] {
+        guard provider != .kuwo, provider != .migu else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         let items: [ProviderPlaylist]
         if provider == .qishui { items = try await QishuiMusicAPI.shared.recommendedPlaylists(limit: limit) }
@@ -299,6 +346,7 @@ final class PlatformMusicAPI {
         }
     }
     func userPlaylists() async throws -> [PlaylistSummary] {
+        guard provider != .kuwo, provider != .migu else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         var items: [ProviderPlaylist]
         if provider == .qishui {
@@ -444,6 +492,14 @@ final class PlatformMusicAPI {
             }
             item.isSubscribed = browsing ? (summary?.subscribed ?? item.isSubscribed ?? false)
                 : AccountStore.shared.subscribedPlaylists.contains { $0.id == id }
+            }
+        } else if effectiveProvider == .kuwo {
+            guard let pid = item.kuwoPlaylistID else { throw MusicProviderError.missingTrack }
+            let response = try await KuwoMusicAPI.shared.playlistSongs(id: pid)
+            songs = response.songs
+            if !response.playlist.name.isEmpty {
+                item.name = response.playlist.name
+                item.coverURL = response.playlist.coverURL ?? item.coverURL
             }
         } else if catalog.charts.contains(id) {
             songs = try await (effectiveProvider == .qq ? qqAPI.topListSongs(topid: item.id, limit: 100) : kugouAPI.rankSongs(rankID: item.id))
@@ -764,6 +820,9 @@ final class PlatformMusicAPI {
                 artistCount: type == .artists ? page.total : nil, playlistCount: type == .playlists ? page.total : nil)
         }
         if provider == .bodian { return try await bodianSearch(keyword, type: type, limit: limit, offset: offset, ticket: ticket) }
+        if provider == .kuwo || provider == .migu {
+            return try await kuwoMiguSearch(keyword, type: type, limit: limit, offset: offset, ticket: ticket)
+        }
         if provider == .qq {
             let response: QQMusicAPI.CatalogSearchPage?
             do {
@@ -847,6 +906,12 @@ final class PlatformMusicAPI {
                 persist()
             }
         }
+        if provider == .kuwo {
+            let songs = try await KuwoMusicAPI.shared.artistSongs(id: item.id, limit: 50)
+            try MusicProviderContext.shared.check(ticket)
+            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+            return .init(artist: summary, hotSongs: try tracks(songs))
+        }
         if provider == .qq {
             async let profile = try? QQMusicAPI.shared.singerProfile(mid: item.id, name: item.name)
             async let songs = QQMusicAPI.shared.artistHotSongs(mid: item.id, name: item.name)
@@ -890,6 +955,29 @@ final class PlatformMusicAPI {
             catalog.songs[id] = metadata
             persist()
             let options = try await KugouMusicAPI.shared.qualityOptions(song: metadata)
+            try MusicProviderContext.shared.check(ticket)
+            return options
+        }
+        if item.source == .kuwo, let rid = item.kuwo?.rid {
+            var options: [AudioQualityOption] = []
+            for candidate: ProviderAudioQuality in [.standard, .higher, .exhigh, .lossless, .hires] {
+                guard let served = try? await KuwoMusicAPI.shared.playback(rid: rid, quality: candidate),
+                      !options.contains(where: { $0.quality == AudioQuality(rawValue: served.quality.rawValue) }) else { continue }
+                if let quality = AudioQuality(rawValue: served.quality.rawValue) {
+                    options.append(.init(quality: quality, title: AudioQualityOption.unifiedTitle(quality: quality)))
+                }
+            }
+            try MusicProviderContext.shared.check(ticket)
+            return options
+        }
+        if item.source == .migu, let reference = item.migu {
+            var options: [AudioQualityOption] = []
+            for candidate: ProviderAudioQuality in [.standard, .exhigh, .lossless, .hires] {
+                guard let served = try? await MiguMusicAPI.shared.playback(reference: reference, duration: item.duration, quality: candidate),
+                      let quality = AudioQuality(rawValue: served.quality.rawValue),
+                      !options.contains(where: { $0.quality == quality }) else { continue }
+                options.append(.init(quality: quality, title: AudioQualityOption.unifiedTitle(quality: quality)))
+            }
             try MusicProviderContext.shared.check(ticket)
             return options
         }
@@ -948,6 +1036,27 @@ final class PlatformMusicAPI {
                 object["url"] = resource?.url
                 object["type"] = resource?.format
                 object["level"] = resource?.quality.rawValue
+                result.append(try Self.decode(SongURLData.self, object))
+                continue
+            } else if provider == .kuwo {
+                guard let rid = item.kuwo?.rid else { throw MusicProviderError.missingTrack }
+                let served = try? await KuwoMusicAPI.shared.playback(rid: rid, quality: quality)
+                try MusicProviderContext.shared.check(ticket)
+                var object: [String: Any] = ["id": id, "time": Int(item.duration * 1000),
+                                             "code": served == nil ? 404 : 200, "br": (served?.bitrate ?? 0) * 1000]
+                object["url"] = served?.url
+                object["level"] = served?.quality.rawValue
+                object["type"] = served?.quality == .lossless || served?.quality == .hires ? "flac" : "mp3"
+                result.append(try Self.decode(SongURLData.self, object))
+                continue
+            } else if provider == .migu {
+                guard let reference = item.migu else { throw MusicProviderError.missingTrack }
+                let served = try? await MiguMusicAPI.shared.playback(reference: reference, duration: item.duration, quality: quality)
+                try MusicProviderContext.shared.check(ticket)
+                var object: [String: Any] = ["id": id, "time": Int(item.duration * 1000),
+                                             "code": served == nil ? 404 : 200, "br": (served?.bitrate ?? 0) * 1000]
+                object["url"] = served?.url
+                object["level"] = served?.quality.rawValue
                 result.append(try Self.decode(SongURLData.self, object))
                 continue
             } else if provider == .qq {
@@ -1071,6 +1180,18 @@ final class PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             return response
         }
+        if provider == .kuwo {
+            guard let rid = item.kuwo?.rid else { throw MusicProviderError.missingTrack }
+            let raw = (try? await KuwoMusicAPI.shared.lyric(rid: rid)) ?? ""
+            try MusicProviderContext.shared.check(ticket)
+            return try Self.decode(LyricResponse.self, ["lrc": ["lyric": raw], "nolyric": raw.isEmpty])
+        }
+        if provider == .migu {
+            guard let reference = item.migu else { throw MusicProviderError.missingTrack }
+            let raw = (try? await MiguMusicAPI.shared.lyric(reference: reference, title: item.name, artists: item.artists)) ?? ""
+            try MusicProviderContext.shared.check(ticket)
+            return try Self.decode(LyricResponse.self, ["lrc": ["lyric": raw], "nolyric": raw.isEmpty])
+        }
         if provider == .qq {
             guard let mid = item.qqMid else { throw MusicProviderError.missingTrack }
             let lyrics = try await QQMusicAPI.shared.lyric(songmid: mid)
@@ -1107,6 +1228,9 @@ extension PlatformMusicAPI {
             let page = try await QishuiMusicAPI.shared.artistContent(artist.id, kind: .albums, limit: limit, offset: offset)
             items = page.items.compactMap(QishuiMusicAPI.albumMetadata)
             hasMore = page.hasMore
+        } else if provider == .kuwo {
+            items = try await KuwoMusicAPI.shared.artistAlbums(id: artist.id, limit: limit, offset: offset)
+            hasMore = items.count >= limit
         } else if provider == .bodian {
             let page = try await BodianMusicAPI.shared.artistAlbums(artist.id, limit: limit, offset: offset)
             items = page.albums
@@ -1168,6 +1292,20 @@ extension PlatformMusicAPI {
             let detail = try Self.decode(AlbumDetail.self, object)
             return .init(album: detail, songs: try tracks(songs))
         }
+        if provider == .kuwo || provider == .migu {
+            let response = provider == .kuwo
+                ? try await KuwoMusicAPI.shared.albumSongs(id: item.id)
+                : try await MiguMusicAPI.shared.albumSongs(id: item.id)
+            try MusicProviderContext.shared.check(ticket)
+            catalog.albums[id] = response.album
+            persist()
+            let detail = try Self.decode(AlbumDetail.self, ["id": id,
+                "name": response.album.name.isEmpty ? item.name : response.album.name,
+                "picUrl": (response.album.coverURL ?? item.coverURL)?.absoluteString ?? "",
+                "size": response.songs.count,
+                "artist": ["name": response.album.artistName.isEmpty ? item.artistName : response.album.artistName]])
+            return .init(album: detail, songs: try tracks(response.songs))
+        }
         if provider == .qq {
             let songs = try await QQMusicAPI.shared.albumSongs(mid: item.id)
             try MusicProviderContext.shared.check(ticket)
@@ -1201,6 +1339,7 @@ extension PlatformMusicAPI {
             }
             return try Self.decode(SongCommentsPage.self, ["comments": mapped, "hotComments": mapped, "total": page.total, "more": page.more])
         }
+        if provider == .kuwo || provider == .migu { throw MusicProviderError.unsupported }
         if provider == .qq {
             let page = try await QQMusicAPI.shared.comments(songID: item.id, limit: limit, pagenum: offset / max(1, limit))
             comments = page.comments; total = page.total
@@ -1230,6 +1369,7 @@ extension PlatformMusicAPI {
         }
         if provider == .kugou { return try await kugouHomeDiscovery(ticket: ticket) }
         if provider == .bodian { return try await bodianHomeDiscovery(ticket: ticket) }
+        if provider == .kuwo || provider == .migu { return [:] }
         async let playlists = try? recommendedPlaylists(limit: 30)
         async let songs = try? recommendations()
         async let radios = try? qqHomeRadios()
@@ -1496,6 +1636,8 @@ extension PlatformMusicAPI {
         case .kugou: return try await renameKugouPlaylist(id: id, name: name)
         case .bodian: return try await renameBodianPlaylist(id: id, name: name)
         case .netease: return try await renameNeteasePlaylist(id: id, name: name)
+        case .kuwo, .migu: throw MusicProviderError.missingTrack
+        case .kuwo, .migu: throw MusicProviderError.missingTrack
         }
     }
 
@@ -1888,5 +2030,49 @@ extension PlatformMusicAPI {
         }
         persist()
         return result
+    }
+}
+
+extension PlatformMusicAPI {
+    fileprivate func kuwoMiguSearch(_ keyword: String, type: NeteaseAPI.SearchType,
+                                    limit: Int, offset: Int, ticket: UUID) async throws -> NeteaseAPI.SearchResult {
+        var songs: [Track]?, artists: [ArtistSummary]?, albums: [AlbumSummary]?, playlists: [PlaylistSummary]?
+        switch type {
+        case .songs:
+            let items = provider == .kuwo
+                ? try await KuwoMusicAPI.shared.searchSongs(keyword: keyword, limit: limit, offset: offset)
+                : try await MiguMusicAPI.shared.searchSongs(keyword: keyword, limit: limit, offset: offset)
+            try MusicProviderContext.shared.check(ticket)
+            songs = try tracks(items)
+        case .artists:
+            let items = provider == .kuwo
+                ? try await KuwoMusicAPI.shared.searchArtists(keyword: keyword, limit: limit, offset: offset)
+                : try await MiguMusicAPI.shared.searchArtists(keyword: keyword, limit: limit, offset: offset)
+            try MusicProviderContext.shared.check(ticket)
+            artists = try items.map { item in
+                let id = Self.identifier(provider: provider, kind: "artist", value: item.id)
+                catalog.artists[id] = item
+                return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+            }
+        case .albums:
+            guard provider == .migu else { break }
+            let items = try await MiguMusicAPI.shared.searchAlbums(keyword: keyword, limit: limit, offset: offset)
+            try MusicProviderContext.shared.check(ticket)
+            albums = try items.map { item in
+                let id = Self.identifier(provider: .migu, kind: "album", value: item.id)
+                catalog.albums[id] = item
+                return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name,
+                    "artist": ["name": item.artistName], "picUrl": item.coverURL?.absoluteString ?? "",
+                    "size": item.trackCount ?? 0])
+            }
+        case .playlists:
+            guard provider == .kuwo else { break }
+            let items = try await KuwoMusicAPI.shared.searchPlaylists(keyword: keyword, limit: limit, offset: offset)
+            try MusicProviderContext.shared.check(ticket)
+            playlists = try items.map { try playlist($0) }
+        }
+        persist()
+        return .init(songs: songs, albums: albums, artists: artists, playlists: playlists,
+                     songCount: nil, albumCount: nil, artistCount: nil, playlistCount: nil)
     }
 }

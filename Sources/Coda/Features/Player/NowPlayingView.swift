@@ -97,6 +97,12 @@ struct NowPlayingView: View {
     @State private var commentsSheetModel: SongCommentsStore?
     /// Fullscreen skyline lyrics, entered from the landscape lyrics page.
     @State private var showsSkylineLyrics = false
+    /// Phase-4 landscape standby: after 30 s untouched while
+    /// playing in landscape, the small-cover/big-clock/lyric
+    /// face covers the player; any tap exits.
+    @State private var showsStandby = false
+    @State private var standbyIdleTask: Task<Void, Never>?
+    @State private var lastStandbyActivityAt = Date.distantPast
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
     #endif
 
@@ -137,7 +143,33 @@ struct NowPlayingView: View {
                     regularLayout(size: geo.size)
                 }
                 #endif
+
+                #if os(iOS)
+                if showsStandby, geo.size.width > geo.size.height {
+                    LandscapeStandbyView(artwork: artworkImage) {
+                        noteStandbyActivity()
+                    }
+                    .transition(.opacity)
+                }
+                #endif
             }
+            #if os(iOS)
+            // Standby idle detection: simultaneous, so scrubbing,
+            // buttons and swipes keep working exactly as before.
+            .simultaneousGesture(TapGesture().onEnded { noteStandbyActivity() })
+            .simultaneousGesture(DragGesture(minimumDistance: 8)
+                .onChanged { _ in noteStandbyActivity() }
+                .onEnded { _ in noteStandbyActivity() })
+            .onAppear { scheduleStandbyIdle() }
+            .onDisappear {
+                standbyIdleTask?.cancel()
+                standbyIdleTask = nil
+                showsStandby = false
+            }
+            .onChange(of: player.isPlaying) { _ in noteStandbyActivity() }
+            .animation(reducePlayerMotion ? nil : .easeInOut(duration: 0.5),
+                       value: showsStandby)
+            #endif
             // Pin to the screen width so an intrinsically-wide child can never
             // stretch the ZStack and push the corner overlays off-screen.
             .frame(width: geo.size.width)
@@ -242,7 +274,12 @@ struct NowPlayingView: View {
     private var backdrop: some View {
         NowPlayingBackground(
             artworkURL: player.currentTrack?.album.picUrl.flatMap(URL.init(string:)),
-            isPlaying: player.isPlaying
+            isPlaying: player.isPlaying,
+            incomingArtworkURL: player.autoMixHandoverPreview?.incomingArtworkURL
+                .flatMap(URL.init(string:)),
+            incomingSeep: player.autoMixHandoverPreview.map {
+                min(max((10 - $0.secondsUntilStart) / 10, 0), 1)
+            } ?? 0
         )
         .overlay(playerTheme.backdropWash)
         .environment(\.colorScheme, backgroundColorScheme)
@@ -264,6 +301,44 @@ struct NowPlayingView: View {
             return true
         case .lyrics, .hiddenLyricsInterface:
             return !isIMusicPage && iPadPanel == .lyrics && playlistTrack == nil
+        }
+    }
+    #endif
+
+    #if os(iOS)
+    /// Any interaction exits standby and restarts the 30 s
+    /// landscape idle countdown (throttled during long drags).
+    private func noteStandbyActivity() {
+        if showsStandby {
+            withAnimation(reducePlayerMotion ? nil : .easeInOut(duration: 0.35)) {
+                showsStandby = false
+            }
+        } else if Date().timeIntervalSince(lastStandbyActivityAt) < 0.5 {
+            return
+        }
+        lastStandbyActivityAt = Date()
+        scheduleStandbyIdle()
+    }
+
+    private func scheduleStandbyIdle() {
+        standbyIdleTask?.cancel()
+        standbyIdleTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled else { return }
+            // Only while actually playing in landscape with no
+            // panel/sheet/skyline up and VoiceOver off; otherwise
+            // re-arm and check again later. The landscape check
+            // itself happens at render (width > height), so a
+            // portrait phone can arm harmlessly and never show it.
+            guard player.isPlaying, player.showNowPlaying,
+                  playlistTrack == nil, commentsSheetTrack == nil,
+                  !showsSkylineLyrics, !playerVoiceOverEnabled else {
+                scheduleStandbyIdle()
+                return
+            }
+            withAnimation(reducePlayerMotion ? nil : .easeInOut(duration: 0.5)) {
+                showsStandby = true
+            }
         }
     }
     #endif
@@ -303,7 +378,7 @@ struct NowPlayingView: View {
         var transportHeight: CGFloat { 82 * scale }
         var transportGap: CGFloat { 36 * scale }
         var volumeHeight: CGFloat { 32 * scale }
-        var utilityGap: CGFloat { 4 * scale }
+        var utilityGap: CGFloat { 28 * scale } // volume -> bottom toolbar (spec 28-32)
         var utilityHeight: CGFloat { 50 * scale }
         var trackHeight: CGFloat { 7 * scale }
         var totalHeight: CGFloat { 280 * scale }
@@ -323,7 +398,7 @@ struct NowPlayingView: View {
             Color.clear.frame(height: metrics.progressGap)
             controlLayer(animated: animated, offset: 165, showDelay: 0.05, hideDelay: 0.05) {
                 PlayerTransportControls(width: width, height: metrics.transportHeight,
-                                        showsEdgeButtons: showsEdgeButtons)
+                                        showsEdgeButtons: showsEdgeButtons, glassStyle: true)
             }
             if showsVolume {
                 Color.clear.frame(height: metrics.transportGap)
@@ -667,16 +742,29 @@ struct NowPlayingView: View {
     private func portraitSharedArtwork(expanded: Bool, headerLeading: CGFloat) -> some View {
         if portraitArtworkPageFrame.width > 0 {
             let frame = expanded ? portraitArtworkPageFrame : CGRect(x: headerLeading, y: 0, width: 72, height: 72)
-            let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.74) / 2 : 0
+            let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.88) / 2 : 0
             let displayedFrame = frame.insetBy(dx: pausedInset, dy: pausedInset)
-            NowPlayingPortraitArtwork(image: artworkImage, isArtworkPage: expanded, isPlaying: player.isPlaying, track: player.currentTrack,
-                                      position: { player.livePlaybackTime }, duration: player.duration)
+            NowPlayingPortraitArtwork(
+                image: artworkImage, isArtworkPage: expanded,
+                isPlaying: player.isPlaying, track: player.currentTrack,
+                position: { player.livePlaybackTime },
+                duration: player.duration,
+                // Phase-3: swipe the large cover to skip; tap
+                // still opens the album, as the clear link below
+                // did before the artwork took hit testing.
+                onSwipeNext: expanded ? { player.next() } : nil,
+                onSwipePrevious: expanded ? { player.previous() } : nil,
+                onTap: expanded ? {
+                    if let album = player.currentTrack?.album, album.id != 0 {
+                        openTrackDestination(.album(album.id))
+                    }
+                } : nil)
                 .frame(width: displayedFrame.width, height: displayedFrame.height)
                 .position(x: displayedFrame.midX, y: displayedFrame.midY)
                 .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
-                .animation(reducePlayerMotion ? nil : PortraitPageMotion.smooth(duration: 0.48),
+                .animation(reducePlayerMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72),
                            value: player.isPlaying)
-                .allowsHitTesting(false)
+                .allowsHitTesting(expanded)
                 .accessibilityHidden(true)
         }
     }
@@ -689,7 +777,7 @@ struct NowPlayingView: View {
             } label: {
                 Color.clear
                     .frame(width: size, height: size)
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.cover, style: .continuous))
             }
             .buttonStyle(.plain)
             .noFocusRing()
@@ -1383,7 +1471,7 @@ struct NowPlayingView: View {
                                    trackHeight: trackHeight)
                     .padding(.bottom, plan.progressGap)
                 PlayerTransportControls(width: controlsWidth, height: plan.transportHeight,
-                                        maxGlyphScale: plan.scale)
+                                        maxGlyphScale: plan.scale, glassStyle: true)
                 if plan.showsVolume {
                     volumeControl(rowHeight: plan.volumeHeight, trackHeight: trackHeight)
                         .padding(.top, plan.transportGap)
@@ -1407,7 +1495,11 @@ struct NowPlayingView: View {
 
     private func volumeControl(rowHeight: CGFloat,
                                trackHeight: CGFloat = NowPlayingSliderStyle.trackHeight) -> some View {
-        Group {
+        // Volume rail is always 3.5pt cold white (2026-12-30 spec),
+        // decoupled from the scrubber's trackHeight so the progress
+        // styles keep their own metrics untouched.
+        let trackHeight: CGFloat = 3.5
+        return Group {
             switch settings.volumeControlMode {
             case .hidden:
                 // No slider on the player page at all.
@@ -1417,8 +1509,11 @@ struct NowPlayingView: View {
                 // Live during the drag, committed once on end: publishing
                 // `player.volume` on every tick re-evaluates the whole page.
                 HStack(spacing: Theme.Spacing.control) {
-                    Image(systemName: "speaker.fill").font(.system(size: 13))
-                    PlayerSlider(fraction: Double(dragVolume ?? player.volume), trackHeight: trackHeight,
+                    Image(systemName: "speaker.fill").font(.system(size: 16))
+                    PlayerSlider(fraction: Double(dragVolume ?? player.volume),
+                                 fillColor: .white.opacity(0.82),
+                                 trackColor: .white.opacity(0.18),
+                                 trackHeight: trackHeight,
                                  onChanged: { dragVolume = Float($0); player.setVolumeLive(Float($0)) },
                                  onEnded: { player.volume = Float($0); dragVolume = nil },
                                  onCancelled: { player.setVolumeLive(player.volume); dragVolume = nil })
@@ -1428,13 +1523,16 @@ struct NowPlayingView: View {
                 .frame(height: rowHeight)
             case .system:
                 HStack(spacing: Theme.Spacing.control) {
-                    Image(systemName: "speaker.fill").font(.system(size: 13))
+                    Image(systemName: "speaker.fill").font(.system(size: 16))
                     #if os(iOS) && !targetEnvironment(simulator)
                     IOSSystemVolumeSlider(trackHeight: trackHeight, showsLevelIcon: true).frame(height: rowHeight)
                     #else
                     // The simulator has no system volume route (MPVolumeView shows
                     // "No Volume Available"), so drive the in-app gain there instead.
-                    PlayerSlider(fraction: Double(player.volume), trackHeight: trackHeight,
+                    PlayerSlider(fraction: Double(player.volume),
+                                 fillColor: .white.opacity(0.82),
+                                 trackColor: .white.opacity(0.18),
+                                 trackHeight: trackHeight,
                                  onChanged: { player.volume = Float($0) },
                                  onEnded: { player.volume = Float($0) })
                         .frame(height: rowHeight)
@@ -1444,7 +1542,7 @@ struct NowPlayingView: View {
                 .frame(height: rowHeight)
             }
         }
-        .foregroundStyle(.white.opacity(0.6))
+        .foregroundStyle(.white.opacity(0.55))
     }
 
     private func desktopRegularLayout(size: CGSize) -> some View {
@@ -1475,7 +1573,7 @@ struct NowPlayingView: View {
             NowPlayingScrubber(showsRemainingTime: true, rowHeight: metrics.progressHeight,
                                trackHeight: metrics.trackHeight)
                 .frame(width: width)
-            PlayerTransportControls(width: width)
+            PlayerTransportControls(width: width, glassStyle: true)
             volumeControl(rowHeight: metrics.volumeHeight, trackHeight: metrics.trackHeight)
             HStack {
                 CurrentPlaybackDeviceButton(showsName: false)
@@ -1524,17 +1622,25 @@ struct NowPlayingView: View {
                     .transition(.opacity)
             }
         }
-        .modifier(PlayerArtworkFrame(size: size, style: .detail, cornerRadius: cornerRadius))
+        .modifier(PlayerArtworkFrame(size: size, style: .detail,
+                                     cornerRadius: cornerRadius ?? Theme.Radius.cover))
         .playerSkin(
             PlayerSkin(rawValue: playerSkinRaw) ?? .classic,
             isPlaying: player.isPlaying,
             accent: playerTheme.accent,
             size: size
         )
-        .shadow(color: .black.opacity(0.45), radius: 36, y: 18)
+        // Cold diffuse shadow linked to play/pause (spec):
+        // playing y:18 radius:36 opacity:0.45, paused y:8 radius:20.
+        .shadow(color: Color(red: 10 / 255, green: 18 / 255, blue: 28 / 255)
+                    .opacity(player.isPlaying ? 0.45 : 0.30),
+                radius: player.isPlaying ? 36 : 20,
+                y: player.isPlaying ? 18 : 8)
+        .shadow(color: Color(red: 126 / 255, green: 227 / 255, blue: 1).opacity(0.10),
+                radius: 24, y: 8)
         .animation(.easeIn(duration: 0.25), value: artworkImage != nil)
-        .scaleEffect(player.isPlaying ? 1 : 0.95)
-        .animation(AppAnimation.bouncy, value: player.isPlaying)
+        .scaleEffect(player.isPlaying ? 1 : 0.88)
+        .animation(.spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
     }
 
     // MARK: - Lyrics column
@@ -2166,6 +2272,38 @@ struct NowPlayingScrubber: View {
     @State private var dragDuration: TimeInterval = 0
     @State private var dragTrackID: Int?
     @State private var cancelledDuringGesture = false
+    /// Phase-3 chorus-crossing haptic: cached ChorusDetector
+    /// position (same source as the portrait marker) + previous
+    /// drag position. The progress styles are untouched.
+    @State private var cachedChorusKey: String?
+    @State private var cachedChorusTime: TimeInterval?
+    @State private var lastDragProgress: Double?
+
+    private var chorusKey: String {
+        let lines = player.lyrics?.lines ?? []
+        let sample = [lines.first?.text,
+                      lines.dropFirst(lines.count / 2).first?.text,
+                      lines.last?.text]
+            .map { $0 ?? "" }.joined(separator: "|")
+        return "\(player.currentTrack?.id ?? 0)|\(lines.count)"
+            + "|\(Int(player.duration))|\(sample.hashValue)"
+    }
+
+    private var chorusTime: TimeInterval? {
+        cachedChorusKey == chorusKey ? cachedChorusTime : nil
+    }
+
+    private func refreshChorus() {
+        let key = chorusKey
+        guard key != cachedChorusKey else { return }
+        cachedChorusKey = key
+        if let lines = player.lyrics?.lines {
+            cachedChorusTime = ChorusDetector.chorusStart(
+                lines: lines, duration: player.duration)
+        } else {
+            cachedChorusTime = nil
+        }
+    }
 
     private var updatesContinuously: Bool {
         player.isPlaying && !player.isBuffering && !isDragging
@@ -2197,6 +2335,10 @@ struct NowPlayingScrubber: View {
                         // 0.25s animation). macOS has no handover
                         // status on its player, so this stays iOS-only.
                         AutoMixTransitionStatusPill()
+                    } else if let preview = player.autoMixHandoverPreview {
+                        // Phase-3: last ≤10 s before the handover,
+                        // preview the incoming song in the same slot.
+                        AutoMixHandoverPreviewPill(preview: preview)
                     } else {
                         NowPlayingQualityControl()
                     }
@@ -2205,7 +2347,9 @@ struct NowPlayingScrubber: View {
                 // is the codebase's iOS 16 fallback for it (see
                 // PortraitPageMotion.smooth).
                 .animation(.spring(response: 0.25, dampingFraction: 1), value: player.isAutoMixTransitioning)
-                .frame(width: 148, height: 24)
+                .animation(.spring(response: 0.35, dampingFraction: 0.9),
+                           value: player.autoMixHandoverPreview != nil)
+                .frame(minWidth: 148, maxWidth: 260, minHeight: 24)
                 .contentShape(Rectangle())
                 #else
                 NowPlayingQualityControl()
@@ -2222,6 +2366,8 @@ struct NowPlayingScrubber: View {
                 cancelScrubbing()
             }
         }
+        .onAppear { refreshChorus() }
+        .onChange(of: chorusKey) { _ in refreshChorus() }
         .onDisappear { cancelScrubbing() }
     }
 
@@ -2261,7 +2407,20 @@ struct NowPlayingScrubber: View {
                         cancelScrubbing()
                         return
                     }
-                    dragProgress = value * dragDuration
+                    let newProgress = value * dragDuration
+                    // Phase-3 chorus-crossing tick (iOS only;
+                    // macOS has no haptic generator here).
+                    #if os(iOS)
+                    if let chorus = chorusTime,
+                       let previous = lastDragProgress,
+                       (previous < chorus && newProgress >= chorus)
+                        || (previous > chorus && newProgress <= chorus) {
+                        UIImpactFeedbackGenerator(style: .light)
+                            .impactOccurred()
+                    }
+                    #endif
+                    lastDragProgress = newProgress
+                    dragProgress = newProgress
                 }, onEnded: { value in
                     if isDragging, dragTrackID == player.currentTrack?.id {
                         player.seek(to: value * dragDuration)
@@ -2312,6 +2471,7 @@ struct NowPlayingScrubber: View {
         isDragging = false
         dragTrackID = nil
         dragDuration = 0
+        lastDragProgress = nil
         player.isScrubbing = false
     }
 

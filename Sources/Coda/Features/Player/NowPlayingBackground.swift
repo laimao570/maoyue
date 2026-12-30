@@ -20,6 +20,15 @@ struct NowPlayingBackground: View {
     let isPlaying: Bool
     /// Freeze the animation on its last frame (a Menu is open over it).
     var frozen: Bool = false
+    /// Phase 4 AutoMix seep: the incoming cover whose blurred
+    /// colour eases in over the backdrop during the 8–10 s
+    /// approach, and how far that seep has progressed (0...1).
+    var incomingArtworkURL: URL? = nil
+    var incomingSeep: Double = 0
+
+    /// Phase 4 night dimming: 00:00–05:00 the flowing light
+    /// drops in brightness/saturation and flows slower.
+    @State private var isNight = false
 
     /// Artwork image and extracted colours for the fluid background,
     /// loaded from the artwork URL. The palette transition interpolates
@@ -30,11 +39,15 @@ struct NowPlayingBackground: View {
     init(
         artworkURL: URL?,
         isPlaying: Bool,
-        frozen: Bool = false
+        frozen: Bool = false,
+        incomingArtworkURL: URL? = nil,
+        incomingSeep: Double = 0
     ) {
         self.artworkURL = artworkURL
         self.isPlaying = isPlaying
         self.frozen = frozen
+        self.incomingArtworkURL = incomingArtworkURL
+        self.incomingSeep = incomingSeep
     }
 
     var body: some View {
@@ -44,6 +57,11 @@ struct NowPlayingBackground: View {
 
                 backgroundContent(in: proxy.size)
                     .transition(.opacity)
+                incomingSeepLayer(in: proxy.size)
+                if isNight {
+                    Color.black.opacity(0.16)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(
                 width: proxy.size.width,
@@ -62,6 +80,19 @@ struct NowPlayingBackground: View {
         .task(id: fluidArtworkTaskID) {
             await loadFluidArtwork()
         }
+        .task {
+            // Re-check the hour each minute so crossing 00:00 or
+            // 05:00 while the player is up eases in/out live.
+            while !Task.isCancelled {
+                let hour = Calendar.current.component(.hour, from: Date())
+                withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 1.2)) {
+                    isNight = hour < 5
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        .animation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.8),
+                   value: incomingSeep)
     }
 
     @ViewBuilder
@@ -75,7 +106,8 @@ struct NowPlayingBackground: View {
                 artworkKey: artworkURL?.absoluteString,
                 paletteTransition: paletteTransition,
                 playing: isPlaying && !frozen,
-                saturation: effectiveSaturation
+                saturation: effectiveSaturation * (isNight ? 0.8 : 1),
+                flowSpeedScale: isNight ? 0.55 : 1
             )
             .frame(
                 width: size.width,
@@ -110,10 +142,34 @@ struct NowPlayingBackground: View {
                             )
                     )
                     .saturation(
-                        effectiveSaturation
+                        effectiveSaturation * (isNight ? 0.8 : 1)
                     )
                     .overlay(Color.black.opacity(0.22))
             }
+        }
+    }
+
+    /// Blurred incoming cover seeping over the backdrop as the
+    /// AutoMix handover approaches; opacity follows the real
+    /// countdown progress the caller passes in.
+    @ViewBuilder
+    private func incomingSeepLayer(in size: CGSize) -> some View {
+        if let incomingArtworkURL, incomingSeep > 0.01 {
+            AsyncImage(url: incomingArtworkURL.absoluteString
+                .resizedImageURL(384)) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                        .clipped()
+                        .scaleEffect(1.35)
+                        .blur(radius: 48)
+                        .saturation(isNight ? 0.8 : 1)
+                }
+            }
+            .opacity(min(incomingSeep, 1) * 0.55)
+            .allowsHitTesting(false)
         }
     }
 

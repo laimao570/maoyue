@@ -8,6 +8,8 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
     case qq
     case kugou
     case qishui
+    case kuwo
+    case migu
 
     /// Bodian has no unblock source of its own.
     init?(platform: MusicProvider) {
@@ -16,6 +18,8 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
         case .qq: self = .qq
         case .kugou: self = .kugou
         case .qishui: self = .qishui
+        case .kuwo: self = .kuwo
+        case .migu: self = .migu
         case .bodian: return nil
         }
     }
@@ -27,6 +31,8 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
         case .qq: return .qq
         case .kugou: return .kugou
         case .qishui: return .qishui
+        case .kuwo: return .kuwo
+        case .migu: return .migu
         }
     }
 

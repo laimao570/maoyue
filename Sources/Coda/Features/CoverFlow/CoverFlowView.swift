@@ -7,6 +7,15 @@ import SwiftUI
 struct CoverFlowView: View {
     @ObservedObject private var player = PlayerService.shared
     @ObservedObject private var localStore = LocalSourceStore.shared
+    #if os(iOS)
+    @Environment(\.nowPlayingTransitionNamespace) private var transitionNamespace
+    #else
+    // macOS has no shared player namespace; a local one keeps the
+    // modifier inert (no matching destination in the window).
+    @Namespace private var localNamespace
+    private var transitionNamespace: Namespace.ID? { localNamespace }
+    #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var centeredID: Int?
 
     /// Queue first (what is actually playing), then the local library.
@@ -138,6 +147,12 @@ struct CoverFlowView: View {
             .aspectRatio(1, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+            .modifier(CoverFlowMatchedCover(
+                trackID: track.id,
+                isCentered: centeredID == track.id,
+                isPlayerPresented: player.showNowPlaying,
+                namespace: transitionNamespace,
+                reduceMotion: reduceMotion))
             // Floor reflection, fading out.
             CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(1024)) {
                 Color.clear
@@ -160,6 +175,33 @@ struct CoverFlowView: View {
             } else {
                 withAnimation { centeredID = track.id }
             }
+        }
+    }
+}
+
+
+/// Phase-4 seamless transition, Cover Flow side: only the centred
+/// cover carries the matched-geometry identity the player artwork
+/// uses, and it yields (isSource false) while the player is up so
+/// the two never fight over the frame. Home cards are playlists,
+/// not tracks, so they keep the mini-player flight that already
+/// exists; this identity is track-scoped.
+private struct CoverFlowMatchedCover: ViewModifier {
+    let trackID: Int
+    let isCentered: Bool
+    let isPlayerPresented: Bool
+    let namespace: Namespace.ID?
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isCentered, !reduceMotion, let namespace {
+            content.matchedGeometryEffect(
+                id: "coverflow-cover-\(trackID)",
+                in: namespace,
+                isSource: !isPlayerPresented)
+        } else {
+            content
         }
     }
 }

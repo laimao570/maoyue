@@ -291,6 +291,21 @@ final class PlayerService: ObservableObject {
     @Published private(set) var autoMixIncomingSongName: String?
     /// Whether a handover is running (MeloX's `isAutoMixTransitioning`).
     var isAutoMixTransitioning: Bool { autoMixTransitionProgress != nil }
+    /// Phase-3 micro-interaction: a handover that is about to start
+    /// (within 10 s), for the player's glass preview capsule. Only
+    /// published from real plan data — the fixed mode's fade start
+    /// (duration − fixedDuration) or a delivered/armed smart plan's
+    /// `outgoingStartTime`. When no plan exists yet (smart mode still
+    /// analysing) this stays nil rather than guessing a splice point.
+    struct AutoMixHandoverPreview: Equatable {
+        let incomingSongName: String
+        let secondsUntilStart: TimeInterval
+        /// Phase 4: incoming cover, so the backdrop can seep its
+        /// blurred colour in during the approach. Nil when the
+        /// incoming track has no cover — no seep, never a guess.
+        var incomingArtworkURL: String? = nil
+    }
+    @Published private(set) var autoMixHandoverPreview: AutoMixHandoverPreview?
     private var isReplacingQualityStream = false
     /// The quality title of the third-party stream, with its bitrate.
     @Published private(set) var externalQualityTitle: String?
@@ -963,7 +978,7 @@ final class PlayerService: ObservableObject {
     /// account on that platform. Nil means guest playback on that platform.
     private static func savedOwner(for track: Track) -> MusicAccount? {
         guard !track.isLocalSourceTrack else { return nil }
-        let provider = track.platformSong.flatMap { MusicProvider(rawValue: $0.source.rawValue) } ?? .netease
+        let provider = track.platformSong?.source ?? .netease
         let manager = MusicAccountManager.shared
         if let currentID = manager.currentID,
            let current = manager.accounts.first(where: { $0.id == currentID }),
@@ -1872,7 +1887,11 @@ final class PlayerService: ObservableObject {
               isPlaying, !isFMMode, repeatMode != .one,
               currentTrack != nil,
               engine.state == .playing, !isBuffering,
-              duration > 0 else { return }
+              duration > 0 else {
+            setAutoMixHandoverPreview(nil)
+            return
+        }
+        updateAutoMixHandoverPreview()
         // A pause mid-fade pauses both decks; on resume the engine is
         // playing again but the spare deck is still paused, so restart
         // it here — the fade then continues from its frozen progress
@@ -1894,6 +1913,76 @@ final class PlayerService: ObservableObject {
             return
         }
         fixedCrossfadeTick(config: config)
+    }
+
+    /// Publish/clear the "next song about to join" preview. Runs on
+    /// the 20 ms tick, so it only assigns when the name changes or
+    /// the countdown moves by at least half a second.
+    private func setAutoMixHandoverPreview(_ preview: AutoMixHandoverPreview?) {
+        guard let preview else {
+            if autoMixHandoverPreview != nil { autoMixHandoverPreview = nil }
+            return
+        }
+        if let current = autoMixHandoverPreview,
+           current.incomingSongName == preview.incomingSongName,
+           abs(current.secondsUntilStart - preview.secondsUntilStart) < 0.5 {
+            return
+        }
+        autoMixHandoverPreview = preview
+    }
+
+    private func updateAutoMixHandoverPreview() {
+        // Once the fade itself is running the "混音中" pill owns the
+        // slot; the preview is only for the approach.
+        guard !isAutoMixTransitioning, let current = currentTrack else {
+            setAutoMixHandoverPreview(nil)
+            return
+        }
+        let config = SettingsManager.shared.autoMix.configuration
+        let startTime: TimeInterval?
+        let incomingName: String?
+        let incomingArtworkURL: String?
+        if let xf = crossfade {
+            // Armed (or arming) handover: a smart plan knows its
+            // splice point; a fixed fade starts one fade-duration
+            // before the song ends.
+            startTime = xf.plan?.outgoingStartTime
+                ?? (duration - xf.fadeDuration)
+            incomingName = xf.track.name
+            incomingArtworkURL = xf.track.album.picUrl
+        } else if config.mode == .smart, let pending = pendingSmartPlan,
+                  pending.context.outgoingTrackID == current.id {
+            // Plan delivered but not armed yet: its splice point is
+            // real, and the incoming name comes from the queue (the
+            // context only carries the ID).
+            startTime = pending.plan.outgoingStartTime
+            let incoming = upcomingTracks.first {
+                $0.id == pending.context.incomingTrack.id
+            } ?? upcomingTracks.first
+            incomingName = incoming?.name
+            incomingArtworkURL = incoming?.album.picUrl
+        } else if config.mode == .fixed {
+            startTime = duration - config.fixedDuration
+            incomingName = upcomingTracks.first?.name
+            incomingArtworkURL = upcomingTracks.first?.album.picUrl
+        } else {
+            // Smart mode with no plan yet: no honest countdown.
+            startTime = nil
+            incomingName = nil
+            incomingArtworkURL = nil
+        }
+        guard let startTime, let incomingName, !incomingName.isEmpty else {
+            setAutoMixHandoverPreview(nil)
+            return
+        }
+        let seconds = startTime - livePlaybackTime
+        guard seconds > 0, seconds <= 10 else {
+            setAutoMixHandoverPreview(nil)
+            return
+        }
+        setAutoMixHandoverPreview(AutoMixHandoverPreview(
+            incomingSongName: incomingName, secondsUntilStart: seconds,
+            incomingArtworkURL: incomingArtworkURL))
     }
 
     /// The fixed-crossfade tick: arm the preload, start the fade and ramp
@@ -2595,6 +2684,7 @@ final class PlayerService: ObservableObject {
             autoMixTransitionProgress = nil
             autoMixIncomingSongName = nil
         }
+        setAutoMixHandoverPreview(nil)
     }
 
     /// Drop an armed crossfade and restore the outgoing deck's volume. The
@@ -2679,7 +2769,7 @@ final class PlayerService: ObservableObject {
             // (the queue's owning account when known, else a saved account
             // on that platform, else guest there), then play. The user is
             // never asked to switch platforms first.
-            let provider = track.platformSong.flatMap { MusicProvider(rawValue: $0.source.rawValue) } ?? .netease
+            let provider = track.platformSong?.source ?? .netease
             let owner = universalOwnerByIdentity[track.playbackIdentityKey]
                 .flatMap { ownerID in MusicAccountManager.shared.accounts.first { $0.id == ownerID } }
                 ?? Self.savedOwner(for: track)

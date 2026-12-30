@@ -12,6 +12,7 @@ struct ThemeSettingsSection: View {
 
     var body: some View {
         Section {
+            ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 14) {
                 ForEach(PlayerSkin.allCases) { skin in
                     Button {
@@ -38,7 +39,9 @@ struct ThemeSettingsSection: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(skin.title)
+                    .frame(width: 76)
                 }
+            }
             }
 
             Picker("播放器皮肤", selection: $skinRaw) {

@@ -35,7 +35,7 @@ private struct PlayerSkinModifier: ViewModifier {
         switch skin {
         case .classic:
             content
-        case .vinyl, .card:
+        case .vinyl, .card, .immersive, .cdJewel:
             if let size {
                 decorated(content, side: size)
                     .frame(width: size, height: size)
@@ -57,6 +57,10 @@ private struct PlayerSkinModifier: ViewModifier {
             VinylSkinArtwork(side: side, isPlaying: isPlaying, accent: accent) { content }
         case .card:
             CardSkinArtwork(side: side, accent: accent) { content }
+        case .immersive:
+            ImmersiveSkinArtwork(side: side) { content }
+        case .cdJewel:
+            CDJewelSkinArtwork(side: side) { content }
         }
     }
 }
@@ -227,5 +231,111 @@ private struct CardSkinArtwork<Content: View>: View {
         }
         .frame(width: side, height: side)
         .rotationEffect(.degrees(-1.6))
+    }
+}
+
+
+// MARK: - Immersive poster (phase 4)
+
+/// Borderless poster: the cover is scaled a touch past its frame
+/// and masked so the bottom fifth dissolves into the backdrop
+/// instead of ending on a hard edge. Callers drop the corner
+/// radius and the side margins for this skin, so the artwork
+/// truly bleeds to the screen edges at the top.
+private struct ImmersiveSkinArtwork<Content: View>: View {
+    let side: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .scaleEffect(1.06)
+            .offset(y: -side * 0.02)
+            .frame(width: side, height: side)
+            .clipped()
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.78),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - CD jewel case (phase 4)
+
+/// Transparent acrylic jewel case: the cover sits inside a clear
+/// shell with a spine strip on the left, a bevelled rim, corner
+/// highlights and one diagonal reflection sweeping the plastic.
+/// Purely a frame — the cover source (dynamic cover included)
+/// is untouched underneath.
+private struct CDJewelSkinArtwork<Content: View>: View {
+    let side: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    private var corner: CGFloat { max(4, side * 0.018) }
+
+    var body: some View {
+        ZStack {
+            // Acrylic shell.
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+            content()
+                .scaleEffect(0.94)
+                .offset(x: side * 0.018)
+                .clipShape(RoundedRectangle(cornerRadius: corner * 0.6,
+                                            style: .continuous))
+            // Spine strip with its hinge ticks.
+            HStack(spacing: 0) {
+                ZStack {
+                    Rectangle()
+                        .fill(LinearGradient(
+                            colors: [.white.opacity(0.28), .white.opacity(0.06),
+                                     .black.opacity(0.12)],
+                            startPoint: .leading, endPoint: .trailing))
+                    VStack {
+                        ForEach(0..<3, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(Color.white.opacity(0.35))
+                                .frame(width: max(2, side * 0.012),
+                                       height: side * 0.05)
+                            Spacer()
+                        }
+                    }
+                    .padding(.vertical, side * 0.08)
+                }
+                .frame(width: side * 0.055)
+                Spacer(minLength: 0)
+            }
+            // Diagonal reflection across the plastic.
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.18),
+                    .init(color: .white.opacity(0.16), location: 0.38),
+                    .init(color: .white.opacity(0.03), location: 0.52),
+                    .init(color: .clear, location: 0.72),
+                ],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            // Bevelled rim: bright top/left, dimmer bottom/right.
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.55), .white.opacity(0.18),
+                                 .black.opacity(0.25)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: max(1, side * 0.006))
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14),
+                              lineWidth: max(1, side * 0.014))
+                .padding(side * 0.012)
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .shadow(color: .black.opacity(0.38), radius: side * 0.05, y: side * 0.03)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

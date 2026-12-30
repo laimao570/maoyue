@@ -4,8 +4,10 @@ import Foundation
 import Security
 
 enum MusicProvider: String, Codable, CaseIterable, Identifiable {
-    case netease, qq, kugou, qishui, bodian
+    case netease, qq, kugou, qishui, bodian, kuwo, migu
     var id: String { rawValue }
+    /// Kuwo/Migu first batch is guest catalog + playback; account login lands later.
+    var supportsLogin: Bool { self != .kuwo && self != .migu }
     var supportsFavoriteChanges: Bool { supports(.favoriteChanges) }
     var supportsDownloads: Bool { supports(.downloads) }
     /// Renaming is wired per platform; NetEase uses `/weapi/batch` + `/api/playlist/update/name`.
@@ -14,7 +16,7 @@ enum MusicProvider: String, Codable, CaseIterable, Identifiable {
     /// platforms have no cover-change API at all.
     var supportsPlaylistCoverUpdate: Bool { self == .netease }
     var name: String {
-        switch self { case .netease: return "网易云音乐"; case .qq: return "QQ 音乐"; case .kugou: return "酷狗音乐"; case .qishui: return "汽水音乐"; case .bodian: return "波点音乐" }
+        switch self { case .netease: return "网易云音乐"; case .qq: return "QQ 音乐"; case .kugou: return "酷狗音乐"; case .qishui: return "汽水音乐"; case .bodian: return "波点音乐"; case .kuwo: return "酷我音乐"; case .migu: return "咪咕音乐" }
     }
 }
 

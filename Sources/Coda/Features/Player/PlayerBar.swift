@@ -443,8 +443,16 @@ struct PlayerTransportControls: View {
     /// player drops the edges; portrait and the split/compact layouts
     /// keep them.
     var showsEdgeButtons: Bool = true
+    /// Full player page only (2026-12-30 phase 1): 68pt circular
+    /// Liquid Glass play button, prev/next capped at 28pt in cold
+    /// white 0.82, edge buttons inactive 0.48. The docked bar keeps
+    /// the plain glyphs.
+    var glassStyle: Bool = false
 
     private var glyphScale: CGFloat { min(maxGlyphScale, width / 280) }
+    private var skipSize: CGFloat { glassStyle ? 28 : 28 * glyphScale }
+    private var skipTint: Color { glassStyle ? .white.opacity(0.82) : PlayerControlAppearance.tint }
+    private var edgeTint: Color { glassStyle ? .white.opacity(0.48) : PlayerControlAppearance.tint }
 
     private var orderIcon: String {
         #if os(macOS)
@@ -476,7 +484,9 @@ struct PlayerTransportControls: View {
                 PlayerTransportButton(
                     icon: player.isFMMode ? "trash" : orderIcon,
                     label: player.isFMMode ? "不喜欢" : "随机播放",
-                    size: 17 * glyphScale, width: width / 5, height: height,
+                    size: 17 * glyphScale, width: width / 5,                    tint: !player.isFMMode && orderActive && glassStyle
+                        ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint,
+ height: height,
                     active: !player.isFMMode && orderActive
                 ) {
                     if player.isFMMode { player.fmTrash() } else { cycleOrder() }
@@ -484,17 +494,22 @@ struct PlayerTransportControls: View {
             } else {
                 Color.clear.frame(width: width / 5, height: height)
             }
-            PlayerTransportButton(icon: "backward.fill", label: "上一首", size: 28 * glyphScale,
-                                  width: width / 5, height: height, disabled: player.isFMMode, action: player.previous)
+            PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipSize,
+                                  width: width / 5, tint: skipTint, height: height,
+                                  disabled: player.isFMMode, action: player.previous)
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
-                                  size: 40 * glyphScale, width: width / 5, height: height,
+                                  size: glassStyle ? 26 : 40 * glyphScale, width: width / 5, height: height,
+                                  glassStyle: glassStyle,
                                   action: player.togglePlayPause)
                 .accessibilityIdentifier("iPadPlayPauseButton")
-            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: 28 * glyphScale,
-                                  width: width / 5, height: height, action: player.next)
+            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: skipSize,
+                                  width: width / 5, tint: skipTint, height: height,
+                                  action: player.next)
             if showsEdgeButtons {
                 PlayerTransportButton(icon: player.repeatMode == .one ? "repeat.1" : "repeat",
-                                      label: "循环模式", size: 17 * glyphScale, width: width / 5, height: height,
+                                      label: "循环模式", size: 17 * glyphScale, width: width / 5,                                      tint: player.repeatMode != .off && glassStyle
+                                          ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint,
+ height: height,
                                       active: player.repeatMode != .off, disabled: player.isFMMode,
                                       action: player.cycleRepeatMode)
             } else {
@@ -552,24 +567,74 @@ struct PlayerPlayPauseButton: View {
     let width: CGFloat
     var tint: Color = PlayerControlAppearance.tint
     var height: CGFloat = 64
+    /// 68pt circular Liquid Glass disc behind the glyph (full
+    /// player page); docked bars leave this off.
+    var glassStyle: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             ZStack {
+                if glassStyle {
+                    Color.clear
+                        .frame(width: 68, height: 68)
+                        .compatGlass(interactive: true, in: Circle())
+                        .overlay(BassBreathingGlow(isPlaying: isPlaying, diameter: 68))
+                        .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
+                }
                 if isLoading {
                     ProgressView().tint(tint)
                 } else {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: size, weight: .semibold))
+                        .font(.system(size: size, weight: glassStyle ? .regular : .semibold))
                         .modifier(PlayerSymbolTransition(symbol: isPlaying ? "pause.fill" : "play.fill"))
+                        .offset(x: glassStyle && !isPlaying ? 2 : 0)
                 }
             }
             .frame(width: width, height: height)
             .contentShape(Rectangle())
-            .foregroundStyle(tint)
+            .foregroundStyle(glassStyle
+                ? Color(red: 0.957, green: 0.984, blue: 1.0) : tint)
         }
         .buttonStyle(PlayerTransportButtonStyle(diameter: min(width, height, size + 16), tint: tint))
         .accessibilityLabel(isLoading ? "正在加载" : (isPlaying ? "暂停" : "播放"))
+    }
+}
+
+
+/// Phase-4 bass breathing light inside the glass play button:
+/// a cold micro-glow (#7EE3FF, opacity 0.05–0.12) driven only by
+/// the real low-frequency spectrum. Silent, paused, untapped or
+/// Reduce Motion means strictly no glow — never a fake beat.
+/// Isolated in its own TimelineView so the 15 Hz refresh does
+/// not re-render the player page around it.
+struct BassBreathingGlow: View {
+    let isPlaying: Bool
+    var diameter: CGFloat = 68
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15,
+                                paused: !isPlaying || reduceMotion)) { _ in
+            Circle()
+                .fill(Color(red: 126 / 255, green: 227 / 255, blue: 1)
+                    .opacity(glowOpacity))
+                .frame(width: diameter, height: diameter)
+                .blur(radius: 12)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var glowOpacity: Double {
+        guard isPlaying, !reduceMotion else { return 0 }
+        let spectrum = AudioSpectrum.shared
+        guard spectrum.tapState == .tapped, spectrum.isLive else { return 0 }
+        let bass = max(Double(spectrum.backgroundLevel(at: 0)),
+                       Double(spectrum.backgroundLevel(at: 1)))
+        guard bass > 0.02 else { return 0 }
+        return 0.05 + 0.07 * min(bass, 1)
     }
 }

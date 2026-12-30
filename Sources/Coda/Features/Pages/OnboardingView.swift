@@ -96,7 +96,7 @@ struct OnboardingView: View {
                 .padding(.horizontal, 8)
 
             VStack(spacing: 10) {
-                ForEach(MusicProvider.allCases) { provider in
+                ForEach(MusicProvider.allCases.filter(\.supportsLogin)) { provider in
                     Button { loginProvider = provider } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "person.crop.circle.badge.plus")

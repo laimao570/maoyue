@@ -72,9 +72,12 @@ struct IOSSystemVolumeSlider: View {
             let height = max(1, trackHeight)
             guard styledTrackHeight != height else { return }
             styledTrackHeight = height
-            let minimum = Self.trackImage(height: height, color: .white)
+            // Cold-white rail (2026-12-30 spec): filled white 0.82,
+            // unfilled white 0.18. Height comes from the caller (3.5).
+            let minimum = Self.trackImage(height: height,
+                                          color: .white.withAlphaComponent(0.82))
             let maximum = Self.trackImage(height: height,
-                                          color: .white.withAlphaComponent(NowPlayingSliderStyle.trackOpacity))
+                                          color: .white.withAlphaComponent(0.18))
             let thumb = Self.thumbImage(visible: true)
             let hiddenThumb = Self.thumbImage(visible: false)
             for state: UIControl.State in [.normal, .highlighted, .disabled] {

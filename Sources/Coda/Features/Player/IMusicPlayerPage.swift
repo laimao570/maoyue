@@ -383,6 +383,7 @@ struct IMusicPlayerPage: View {
     @State private var playerMenuOpenedAt: Date?
     @State private var showAddToPlaylist = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.nowPlayingTransitionNamespace) private var transitionNamespace
     @ScaledMetric(relativeTo: .largeTitle) private var lyricFontSize: CGFloat = 34
     @State private var skipForwardTrigger = 0
     @State private var skipBackTrigger = 0
@@ -391,6 +392,16 @@ struct IMusicPlayerPage: View {
     /// Cover pinch-peek is zoomed: one-finger drag pans the cover instead
     /// of swiping to the next track.
     @State private var coverPeekZoomActive = false
+    /// Phase-3 idle dimming: after 4.5 s without interaction the
+    /// quality badge, volume row and bottom toolbar ease down to
+    /// 0.45 opacity; any touch restores them. Transport controls
+    /// and the progress bar itself never dim.
+    @State private var chromeDimmed = false
+    @State private var chromeIdleTask: Task<Void, Never>?
+    @State private var lastChromeActivityAt = Date.distantPast
+    /// One light haptic per artwork swipe, fired when the drag
+    /// crosses the commit threshold (not on every move).
+    @State private var trackSwipeHapticArmed = true
 
     init(onOpenDestination: @escaping (Destination) -> Void,
          onAddToPlaylist: (() -> Void)? = nil,
@@ -420,12 +431,30 @@ struct IMusicPlayerPage: View {
         .preferredColorScheme(settings.appearance.preferredColorScheme)
         .background(IMusicFrameRateAnchor(lease: motionFrameRate).frame(width: 0, height: 0))
         .keepsScreenAwake(keepsScreenAwake)
+        // Idle-dimming activity: simultaneous so buttons, scrubbing
+        // and swipes keep working exactly as before; a touch only
+        // restores the chrome and re-arms the idle timer.
+        .simultaneousGesture(TapGesture().onEnded { noteChromeActivity() })
+        .simultaneousGesture(DragGesture(minimumDistance: 8)
+            .onChanged { _ in noteChromeActivity() }
+            .onEnded { _ in noteChromeActivity() })
+        .onAppear { scheduleChromeIdleDim() }
+        .onDisappear {
+            chromeIdleTask?.cancel()
+            chromeIdleTask = nil
+            chromeDimmed = false
+        }
+        .onChange(of: player.isPlaying) { _ in noteChromeActivity() }
+        .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in
+            noteChromeActivity()
+        }
         .task(id: player.currentTrack.map { "\($0.id)|\($0.album.picUrl ?? "")" }) {
             await loadArtwork()
         }
         // Two-arg onChange is iOS 17+; this file builds for iOS 16, so the
         // one-arg form (new value) is used here, like the rest of the file.
         .onChange(of: isPlayerMenuOpen) { isOpen in
+            noteChromeActivity()
             if isOpen {
                 // A menu opened from the player page: hold the bottom
                 // controls so the 3s auto-hide can't slide them away while
@@ -490,7 +519,12 @@ struct IMusicPlayerPage: View {
         NowPlayingBackground(
             artworkURL: player.currentTrack?.album.picUrl.flatMap(URL.init(string:)),
             isPlaying: player.isPlaying,
-            frozen: isPlayerMenuOpen
+            frozen: isPlayerMenuOpen,
+            incomingArtworkURL: player.autoMixHandoverPreview?.incomingArtworkURL
+                .flatMap(URL.init(string:)),
+            incomingSeep: player.autoMixHandoverPreview.map {
+                min(max((10 - $0.secondsUntilStart) / 10, 0), 1)
+            } ?? 0
         )
         .environment(\.colorScheme, .dark)
     }
@@ -509,6 +543,41 @@ struct IMusicPlayerPage: View {
             return showLyricsOnMobile
         case .hiddenLyricsInterface:
             return showLyricsOnMobile && !lyricsControlsVisible
+        }
+    }
+
+    /// Any interaction: restore the chrome at once and restart the
+    /// 4.5 s idle countdown. Throttled so a long drag does not
+    /// recreate the timer on every move event.
+    private func noteChromeActivity() {
+        let now = Date()
+        if chromeDimmed {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                chromeDimmed = false
+            }
+        } else if now.timeIntervalSince(lastChromeActivityAt) < 0.5 {
+            return
+        }
+        lastChromeActivityAt = now
+        scheduleChromeIdleDim()
+    }
+
+    private func scheduleChromeIdleDim() {
+        chromeIdleTask?.cancel()
+        chromeIdleTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4.5))
+            guard !Task.isCancelled else { return }
+            // Never dim while paused (the user is looking at the
+            // page), while a menu/sheet is up, or under VoiceOver.
+            // Re-arm instead so dimming still happens later.
+            guard player.isPlaying, !isPlayerMenuOpen, !showAddToPlaylist,
+                  !UIAccessibility.isVoiceOverRunning else {
+                scheduleChromeIdleDim()
+                return
+            }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) {
+                chromeDimmed = true
+            }
         }
     }
 
@@ -570,13 +639,14 @@ struct IMusicPlayerPage: View {
 
     private func appleMusicCompactLayout(size: CGSize) -> some View {
         let isShortScreen = size.height < 680
-        let controlsHeight: CGFloat = isShortScreen ? 242 : 292
+        let controlsHeight: CGFloat = isShortScreen ? 242 : 308
         let deckVisible = queuePageVisible || !showLyricsOnMobile || lyricsControlsVisible
         let songPageChrome: CGFloat = isShortScreen ? 112 : 120
+        let isImmersiveSkin = PlayerSkin(rawValue: playerSkinRaw) == .immersive
         let artworkSize = max(0, min(
-            size.width - 56,
+            isImmersiveSkin ? size.width : size.width - 56,
             size.height - controlsHeight - songPageChrome,
-            400
+            isImmersiveSkin ? size.width : 400
         ))
 
         return ZStack(alignment: .bottom) {
@@ -593,10 +663,14 @@ struct IMusicPlayerPage: View {
                             .accessibilityIdentifier("appleMusicLyricsPage")
                     } else {
                         VStack(spacing: 0) {
-                            Spacer(minLength: isShortScreen ? 8 : 14)
+                            Spacer(minLength: isImmersiveSkin ? 0 : (isShortScreen ? 8 : 14))
 
                             artworkPlaceholder(size: artworkSize)
-                                .padding(.bottom, isShortScreen ? 22 : 40)
+                                // Immersive poster bleeds past the
+                                // page's 28 pt side margins to the
+                                // screen edges.
+                                .padding(.horizontal, isImmersiveSkin ? -28 : 0)
+                                .padding(.bottom, isImmersiveSkin ? 16 : (isShortScreen ? 22 : 40))
 
                             trackMetaView
                                 .modifier(IMusicNowPlayingDismissExclusion())
@@ -604,7 +678,7 @@ struct IMusicPlayerPage: View {
                             Spacer(minLength: isShortScreen ? 8 : 16)
                         }
                         .padding(.horizontal, 28)
-                        .padding(.top, isShortScreen ? 18 : 28)
+                        .padding(.top, isImmersiveSkin ? 0 : (isShortScreen ? 18 : 28))
                         .contentShape(Rectangle())
                         .modifier(IMusicNowPlayingDismissRequest())
                         .accessibilityElement(children: .contain)
@@ -632,6 +706,15 @@ struct IMusicPlayerPage: View {
                         anchorsCollapse: true
                     )
                     .scaleEffect(rect.width > 120 && !player.isPlaying && settings.shrinksPausedArtwork ? 0.88 : 1)
+                    // Phase-3 artwork swipe feel: the cover follows
+                    // the finger with damping (0.35×, rubber-banded
+                    // past 90 pt) and a slight tilt, instead of
+                    // staying frozen while only the title previews.
+                    // Header-size artwork never moves.
+                    .offset(x: rect.width > 120 && !reduceMotion
+                            ? Self.dampedSwipeOffset(trackSwipeOffsetX) : 0)
+                    .rotationEffect(.degrees(rect.width > 120 && !reduceMotion
+                        ? Double(Self.dampedSwipeOffset(trackSwipeOffsetX)) / 40 : 0))
                     .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
                     .position(x: rect.midX, y: rect.midY)
                     .animation(portraitArtworkRect == .zero ? nil : pageAnimation, value: rect)
@@ -701,6 +784,17 @@ struct IMusicPlayerPage: View {
         }
     }
 
+    /// Rubber-band damping for the artwork's swipe follow: linear
+    /// at 0.35× up to 90 pt of finger travel, then progressively
+    /// stiffer so the cover never flies off with the finger.
+    private static func dampedSwipeOffset(_ translation: CGFloat) -> CGFloat {
+        let magnitude = abs(translation)
+        let linear = min(magnitude, 90) * 0.35
+        let excess = max(magnitude - 90, 0)
+        let damped = linear + 24 * CGFloat(1 - exp(-Double(excess) / 120))
+        return translation < 0 ? -damped : damped
+    }
+
     private var trackSwipe: IMusicTrackSwipe {
         IMusicTrackSwipe(
             revision: pageRevision,
@@ -715,10 +809,17 @@ struct IMusicPlayerPage: View {
             onDragChange: { offset in
                 trackSwipeOffsetX = offset
                 trackSwipeDirection = offset < 0 ? 1 : -1
+                // Light tick the moment the swipe is far enough to
+                // commit (64 pt, the policy threshold), once per drag.
+                if trackSwipeHapticArmed, abs(offset) >= 64 {
+                    trackSwipeHapticArmed = false
+                    IMusicHaptics.lightImpact()
+                }
             },
             onDragEnd: {
                 trackSwipeOffsetX = 0
                 trackSwipeDirection = nil
+                trackSwipeHapticArmed = true
             }
         )
     }
@@ -779,17 +880,20 @@ struct IMusicPlayerPage: View {
 
     private static let deckAccessoryHeight: CGFloat = 44
     private static let deckVerticalPadding: CGFloat = 8
-    private static let deckRowSpacing: CGFloat = 12
+    /// Volume row to bottom toolbar gap: 28 on spacious screens
+    /// (2026-12-30 spec 28-32), tighter only on short screens.
+    private static func deckRowSpacing(spacious: Bool) -> CGFloat { spacious ? 28 : 12 }
 
     private func appleMusicPlaybackControls(height: CGFloat) -> some View {
         let spacious = height > 260
         let playbackControlsHeight: CGFloat = spacious ? 220 : 170
 
         return ZStack(alignment: .bottom) {
-            VStack(spacing: Self.deckRowSpacing) {
+            VStack(spacing: Self.deckRowSpacing(spacious: spacious)) {
                 VStack(spacing: 0) {
                     IMusicScrubber(
                         showsRemainingTime: true,
+                        chromeDimmed: chromeDimmed,
                         isMenuOpen: $isPlayerMenuOpen,
                         onSeek: {
                             guard showLyricsOnMobile else { return }
@@ -800,7 +904,7 @@ struct IMusicPlayerPage: View {
                     )
                     .frame(height: 76)
 
-                    Spacer(minLength: spacious ? 16 : 0)
+                    Spacer(minLength: spacious ? 12 : 0)
 
                     primaryTransportControls
                         .frame(height: spacious ? 72 : 64)
@@ -809,10 +913,11 @@ struct IMusicPlayerPage: View {
                             showLyricsOnMobile ? "lyricsTransportControls" : "nowPlayingTransportControls"
                         )
 
-                    Spacer(minLength: spacious ? 28 : 0)
+                    Spacer(minLength: spacious ? 32 : 0)
 
                     if settings.volumeControlMode != .hidden {
                         IMusicVolumeControl()
+                            .opacity(chromeDimmed ? 0.45 : 1)
                             .frame(height: 28)
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier(
@@ -838,6 +943,7 @@ struct IMusicPlayerPage: View {
                     })
 
                 songPageAccessoryControls
+                    .opacity(chromeDimmed ? 0.45 : 1)
                     .frame(height: Self.deckAccessoryHeight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("nowPlayingAccessoryControls")
@@ -1146,7 +1252,7 @@ struct IMusicPlayerPage: View {
             .accessibilityAddTraits(showLyricsOnMobile && !queuePageVisible ? .isSelected : [])
             .accessibilityIdentifier("showSynchronizedLyrics")
 
-            IMusicRoutePickerButton(diameter: 44, glyphSize: 22, tint: IMusicPlayerPalette.inactive, background: .clear)
+            IMusicRoutePickerButton(diameter: 44, glyphSize: 22, tint: IMusicPlayerPalette.inactive, background: .clear, glassBackground: true)
                 .frame(maxWidth: .infinity)
 
             Button {
@@ -1164,6 +1270,9 @@ struct IMusicPlayerPage: View {
             .accessibilityIdentifier("showPlaybackQueue")
 
         }
+        // The three floating accessory controls share one glass container
+        // on OS 26+ so their clear-glass circles light as a group.
+        .compatGlassContainer(spacing: 24)
         .frame(maxWidth: 360)
     }
 
@@ -1174,9 +1283,10 @@ struct IMusicPlayerPage: View {
                 .foregroundStyle(isActive ? IMusicPlayerPalette.highlight : IMusicPlayerPalette.inactive)
             Circle()
                 .fill(isActive ? IMusicPlayerPalette.glow : Color.clear)
-                .frame(width: 3, height: 3)
+                .frame(width: 4, height: 4)
         }
         .frame(width: 44, height: 44)
+        .liquidGlass(.clear, in: Circle())
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
     }
@@ -1238,13 +1348,12 @@ struct IMusicPlayerPage: View {
                 .foregroundStyle(IMusicPlayerPalette.highlight)
                 .offset(x: player.isPlaying ? 0 : 2)
                 .frame(width: 68, height: 68)
-                .background {
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                        .opacity(0.35)
-                        .overlay(Circle().strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.22), radius: 8, y: 6)
-                }
+                // 68pt circular Liquid Glass button: native
+                // glassEffect on OS 26+, legacy glass below that.
+                .compatGlass(interactive: true, in: Circle())
+                .overlay(BassBreathingGlow(isPlaying: player.isPlaying, diameter: 68))
+                .overlay(Circle().strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
                 .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
                 .animation(reduceMotion ? nil : IMusicPressMotion.release, value: player.isPlaying)
                 .frame(width: 72, height: 72)
@@ -1351,14 +1460,23 @@ struct IMusicPlayerPage: View {
         width: CGFloat,
         hidden: Bool = false
     ) -> some View {
-        Text(title)
-            .font(compact ? Font.headline : Font.title3.weight(.semibold))
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(width: width, alignment: .leading)
-            .accessibilityHidden(hidden)
-            .accessibilityAddTraits(hidden ? [] : .isHeader)
+        Group {
+            if hidden {
+                Text(title)
+                    .font(compact ? Font.headline : Font.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else {
+                // Long titles scroll with edge fade instead of
+                // hard-truncating; short ones are plain text.
+                MarqueeText(text: title,
+                            font: compact ? Font.headline : Font.title3.weight(.semibold))
+            }
+        }
+        .frame(width: width, height: compact ? 22 : 28, alignment: .leading)
+        .accessibilityHidden(hidden)
+        .accessibilityAddTraits(hidden ? [] : .isHeader)
     }
 
     // MARK: - Artwork
@@ -1368,7 +1486,10 @@ struct IMusicPlayerPage: View {
         identifier: String = "nowPlayingArtworkImage",
         anchorsCollapse: Bool = false
     ) -> some View {
-        let cornerRadius: CGFloat = size > 120 ? 22 : min(20, max(8, size * 0.06))
+        let isImmersive = size > 120
+            && PlayerSkin(rawValue: playerSkinRaw) == .immersive
+        let cornerRadius: CGFloat = isImmersive ? 0
+            : size > 120 ? Theme.Radius.cover : min(20, max(8, size * 0.06))
         let artwork = Color.clear
             .overlay {
                 if let artworkImage {
@@ -1405,16 +1526,20 @@ struct IMusicPlayerPage: View {
             // stack forces an offscreen shadow pass every video frame.
             .background {
                 ZStack {
+                    // Cold diffuse shadow linked to play/pause:
+                    // playing y:18 radius:36 opacity:0.45,
+                    // paused y:8 radius:20 (scale 0.88 at call site).
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(.black.opacity(0.01))
                         .shadow(color: Color(red: 10 / 255, green: 18 / 255, blue: 28 / 255)
-                                    .opacity(size > 120 ? 0.45 : 0.2),
-                                radius: size > 120 ? 18 : 6, y: size > 120 ? 18 : 3)
+                                    .opacity(size > 120 ? (player.isPlaying ? 0.45 : 0.30) : 0.2),
+                                radius: size > 120 ? (player.isPlaying ? 36 : 20) : 6,
+                                y: size > 120 ? (player.isPlaying ? 18 : 8) : 3)
                     if size > 120 {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(.clear)
                             .shadow(color: IMusicPlayerPalette.glow.opacity(0.10),
-                                    radius: 12, y: 8)
+                                    radius: 24, y: 8)
                     }
                 }
             }
@@ -1435,12 +1560,31 @@ struct IMusicPlayerPage: View {
         let peekable = skinned.modifier(CoverPeekModifier(
             size: size, trackID: player.currentTrack?.id,
             onZoomActiveChange: { coverPeekZoomActive = $0 }))
+        let matched = matchedArtwork(peekable, size: size)
         if anchorsCollapse {
-            return AnyView(peekable
+            return AnyView(matched
                 .modifier(IMusicNowPlayingArtwork(image: artworkImage, cornerRadius: cornerRadius))
                 .modifier(IMusicNowPlayingDismissRequest()))
         } else {
-            return AnyView(peekable.modifier(IMusicNowPlayingDismissRequest()))
+            return AnyView(matched.modifier(IMusicNowPlayingDismissRequest()))
+        }
+    }
+
+    /// Phase-4 seamless transition: the large cover shares a
+    /// matched-geometry identity with the Cover Flow centre cover
+    /// (same track), so opening the player from there flies the
+    /// artwork instead of cross-fading. The player side is the
+    /// geometry source while presented; Cover Flow yields.
+    @ViewBuilder
+    private func matchedArtwork(_ view: some View, size: CGFloat) -> some View {
+        if size > 120, !reduceMotion, let transitionNamespace,
+           let trackID = player.currentTrack?.id {
+            view.matchedGeometryEffect(
+                id: "coverflow-cover-\(trackID)",
+                in: transitionNamespace,
+                isSource: player.showNowPlaying)
+        } else {
+            view
         }
     }
 
@@ -3134,12 +3278,17 @@ struct IMusicScrubber: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var settings = SettingsManager.shared
     let showsRemainingTime: Bool
+    /// Idle dimming applies to the quality badge only — never to
+    /// the progress bar or the time labels.
+    var chromeDimmed = false
     let onSeek: (() -> Void)?
 
     @State private var isHovering = false
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
     @State private var dragTrackID: Int?
+    /// Previous drag position, for the chorus-crossing haptic.
+    @State private var lastDragProgress: Double?
     @State private var availableQualities: [AudioQualityOption] = []
     @State private var isLoadingQualities = true
     /// In-flight quality probe, so a track or serving-source change can
@@ -3158,10 +3307,12 @@ struct IMusicScrubber: View {
 
     init(
         showsRemainingTime: Bool = false,
+        chromeDimmed: Bool = false,
         isMenuOpen: Binding<Bool> = .constant(false),
         onSeek: (() -> Void)? = nil
     ) {
         self.showsRemainingTime = showsRemainingTime
+        self.chromeDimmed = chromeDimmed
         self._isMenuOpen = isMenuOpen
         self.onSeek = onSeek
     }
@@ -3175,6 +3326,7 @@ struct IMusicScrubber: View {
         guard isDragging else { return }
         isDragging = false
         dragTrackID = nil
+        lastDragProgress = nil
         player.isScrubbing = false
     }
 
@@ -3352,7 +3504,22 @@ struct IMusicScrubber: View {
                                 cancelScrubbing()
                                 return
                             }
-                            withTransaction(Transaction(animation: nil)) { dragProgress = min(max(value.location.x / width, 0), 1) * player.duration }
+                            let newProgress = min(max(value.location.x / width, 0), 1) * player.duration
+                            // Phase-3: a light tick when the drag
+                            // crosses the chorus node (same
+                            // ChorusDetector position as the marker
+                            // drawn inside the progress style; the
+                            // style itself is untouched). Fires in
+                            // both directions, once per crossing.
+                            if let chorus = chorusTime,
+                               let previous = lastDragProgress,
+                               (previous < chorus && newProgress >= chorus)
+                                || (previous > chorus && newProgress <= chorus) {
+                                UIImpactFeedbackGenerator(style: .light)
+                                    .impactOccurred()
+                            }
+                            lastDragProgress = newProgress
+                            withTransaction(Transaction(animation: nil)) { dragProgress = newProgress }
                         }
                         .onEnded { _ in
                             if isDragging, dragTrackID == player.currentTrack?.id {
@@ -3397,9 +3564,13 @@ struct IMusicScrubber: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .opacity(player.isAutoMixTransitioning ? 0 : 1)
-                .accessibilityHidden(player.isAutoMixTransitioning)
-                .disabled(player.isAutoMixTransitioning)
+                .opacity(player.isAutoMixTransitioning
+                         || player.autoMixHandoverPreview != nil
+                         ? 0 : (chromeDimmed ? 0.45 : 1))
+                .accessibilityHidden(player.isAutoMixTransitioning
+                                     || player.autoMixHandoverPreview != nil)
+                .disabled(player.isAutoMixTransitioning
+                          || player.autoMixHandoverPreview != nil)
                 .accessibilityLabel("选择播放音质，当前为\(qualityDisplayName)")
                 .sheet(isPresented: $showsSourcePriority) {
                     NavigationStack { SourcePriorityView() }
@@ -3423,12 +3594,18 @@ struct IMusicScrubber: View {
                 // menu label's height and nothing jumps.
                 if player.isAutoMixTransitioning {
                     AutoMixTransitionStatusPill()
+                } else if let preview = player.autoMixHandoverPreview {
+                    AutoMixHandoverPreviewPill(preview: preview)
+                        .transition(.opacity.combined(
+                            with: .scale(scale: 0.92)))
                 }
             }
             // MeloX's `.smooth(duration: 0.25)`; the spring below is
             // the codebase's iOS 16 fallback for it (see
             // PortraitPageMotion.smooth).
             .animation(.spring(response: 0.25, dampingFraction: 1), value: player.isAutoMixTransitioning)
+            .animation(.spring(response: 0.35, dampingFraction: 0.9),
+                       value: player.autoMixHandoverPreview != nil)
             .font(.caption.weight(.medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.56))
         }
@@ -3547,6 +3724,42 @@ struct AutoMixTransitionStatusPill: View {
     }
 }
 
+/// Phase-3 AutoMix preview capsule: shown in the quality badge's
+/// slot during the last ≤10 s before a handover starts, naming the
+/// incoming song. Light clear glass over the colourful backdrop —
+/// a floating control layer, per the glass rules. The countdown
+/// comes from the player's real plan data (see
+/// `PlayerService.autoMixHandoverPreview`); no plan, no capsule.
+struct AutoMixHandoverPreviewPill: View {
+    let preview: PlayerService.AutoMixHandoverPreview
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "waveform")
+                .font(.system(size: 9, weight: .semibold))
+            Text("即将接入")
+                .fontWeight(.medium)
+            Text(preview.incomingSongName)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text("\(max(Int(preview.secondsUntilStart.rounded(.up)), 1))s")
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.65))
+        }
+        .font(.caption2)
+        .foregroundStyle(IMusicPlayerPalette.highlight)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(maxWidth: 240)
+        .liquidGlass(.clear, in: Capsule())
+        .overlay(Capsule().strokeBorder(
+            IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "自动混音即将接入\(preview.incomingSongName)，约\(max(Int(preview.secondsUntilStart.rounded(.up)), 1))秒后")
+    }
+}
+
 // MARK: - Volume (iMusic CompactVolumeControl, iOS)
 
 private struct IMusicVolumeControl: View {
@@ -3601,8 +3814,7 @@ private struct IMusicVolumeControl: View {
                         .fill(IMusicPlayerPalette.track)
                         .frame(height: trackHeight)
                     Capsule()
-                        .fill(LinearGradient(colors: [Color.white.opacity(0.85), IMusicPlayerPalette.glow],
-                                     startPoint: .leading, endPoint: .trailing))
+                        .fill(Color.white.opacity(0.82))
                         .frame(width: max(trackHeight, width * min(max(level, 0), 1)), height: trackHeight)
                         .transaction { transaction in
                             transaction.animation = nil
@@ -3853,13 +4065,16 @@ struct IMusicRoutePickerButton: View {
     var request = 0
     var tint: Color = .white.opacity(0.8)
     var background: Color = .white.opacity(0.1)
+    /// Clear Liquid Glass circle instead of the flat fill (player page
+    /// accessory row, inside its glass container).
+    var glassBackground = false
 
     @State private var isAirPlayActive = false
 
     var body: some View {
         IMusicRoutePickerRepresentable(request: request)
             .frame(width: diameter, height: diameter)
-            .background(background, in: Circle())
+            .modifier(RoutePickerSurface(glass: glassBackground, fill: background))
             .overlay {
                 // AVRoutePickerView draws its AirPlay glyph at a fixed
                 // regular weight and offers no weight API, so its glyph
@@ -3891,6 +4106,20 @@ struct IMusicRoutePickerButton: View {
     private func updateRouteState() {
         isAirPlayActive = AVAudioSession.sharedInstance().currentRoute.outputs
             .contains { $0.portType == .airPlay }
+    }
+}
+
+private struct RoutePickerSurface: ViewModifier {
+    let glass: Bool
+    let fill: Color
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if glass {
+            content.liquidGlass(.clear, in: Circle())
+        } else {
+            content.background(fill, in: Circle())
+        }
     }
 }
 

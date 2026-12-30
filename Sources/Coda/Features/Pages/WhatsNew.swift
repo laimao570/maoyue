@@ -51,6 +51,17 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.3", date: "2026-12-30", sections: [
+            Section(kind: .added, items: [
+                "酷我、咪咕游客接入：能搜、能播、能看歌词，也加入跨平台选源；无损验真、码率防虚高。账号登录还没接。",
+                "新皮肤：沉浸海报和 CD 盒，设置里选。横屏放着不动会自动变大时钟待机。",
+                "封面左右轻滑切歌，拖进度条过副歌会轻轻震一下，AutoMix 换歌前会提前预告下一首。",
+            ]),
+            Section(kind: .improved, items: [
+                "全软件液体玻璃升级：浮窗、胶囊、角标、桌面歌词都换成玻璃材质，播放页冷白配色对齐，进度条没动。",
+                "播放页放着不动会自动压暗次要控件；凌晨流光自动变柔和；长歌名会慢慢滚动不再硬截断。",
+            ]),
+        ]),
         Entry(version: "1.4.2", date: "2026-12-30", sections: [
             Section(kind: .added, items: [
                 "音源优先级与开关：官方平台和第三方音源混排，能开关、能拖动排顺序，播放时按这个顺序选源。",

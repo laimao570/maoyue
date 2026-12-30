@@ -445,6 +445,8 @@ struct PlaylistPrimaryActions<More: View>: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
+        // Adjacent glass controls merge their lighting on OS 26+.
+        .compatGlassContainer(spacing: Theme.Spacing.control)
         .frame(maxWidth: 328)
         .padding(.horizontal, horizontalPadding ?? (usesWideDetailHeader ? 0 : phoneLayout.contentInset))
     }

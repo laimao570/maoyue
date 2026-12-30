@@ -177,6 +177,8 @@ struct CustomUnblockSource: UnblockSource {
         case .qq: "tx"
         case .kugou: "kg"
         case .qishui: "qs"
+        case .kuwo: "kw"
+        case .migu: "mg"
         case .bodian: nil
         }
         // Stored capabilities from before the alias was normalised

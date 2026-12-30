@@ -490,6 +490,8 @@ struct LibraryView: View {
         case .kugou: "K"
         case .qishui: "汽"
         case .bodian: "波"
+        case .kuwo: "我"
+        case .migu: "咪"
         }
         let color = platformColor(provider)
         return Text(text)
@@ -538,7 +540,7 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
                 .padding(.horizontal, 14)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .liquidGlass(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .stroke(platformColor(selected.provider).opacity(0.16), lineWidth: 1))
@@ -574,6 +576,8 @@ struct LibraryView: View {
         case .qishui: Color(red: 0.976, green: 0.451, blue: 0.086)    // #f97316
         case .kugou: Color(red: 0.055, green: 0.647, blue: 0.914)     // #0ea5e9
         case .bodian: Color(red: 0.545, green: 0.361, blue: 0.965)    // #8b5cf6
+        case .kuwo: Color(red: 1.000, green: 0.478, blue: 0.094)      // #FF7A18
+        case .migu: Color(red: 0.039, green: 0.424, blue: 1.000)      // #0A6CFF
         }
     }
 
@@ -584,6 +588,8 @@ struct LibraryView: View {
         case .kugou: "酷狗"
         case .qishui: "汽水"
         case .bodian: "波点"
+        case .kuwo: "酷我"
+        case .migu: "咪咕"
         }
     }
 
@@ -985,7 +991,7 @@ struct LibraryView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+            .liquidGlass(.clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
     }

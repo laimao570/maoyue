@@ -34,17 +34,40 @@ struct LyricPosterView: View {
             .clipped()
             VStack(alignment: .leading, spacing: 18) {
                 Spacer()
-                Text(line)
-                    .font(.system(size: 44, weight: .bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let translation, !translation.isEmpty, translation != line {
-                    Text(translation)
-                        .font(.system(size: 21, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.82))
+                // Frosted-glass card template: lyric block on a translucent
+                // card over the blurred cover. This is a static recipe, not
+                // live glassEffect/material — ImageRenderer cannot sample a
+                // backdrop, so live glass would share as a flat/blank card.
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(line)
+                        .font(.system(size: 44, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let translation, !translation.isEmpty, translation != line {
+                        Text(translation)
+                            .font(.system(size: 21, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(26)
+                .background {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [.white.opacity(0.20), .white.opacity(0.08)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [.white.opacity(0.45), .white.opacity(0.12)],
+                                        startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    lineWidth: 1)
+                        }
+                }
+                .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
                 Spacer()
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -67,8 +90,10 @@ struct LyricPosterView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(Theme.accent.opacity(0.92),
-                                in: Capsule())
+                    // Static frosted capsule, same ImageRenderer-safe
+                    // recipe as the lyric card above.
+                    .background(.white.opacity(0.18), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.75) }
                 }
             }
             .padding(38)
@@ -133,8 +158,8 @@ struct LyricPosterSheet: View {
                         .font(.headline)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 12)
-                        .background(Theme.accent,
-                                    in: Capsule())
+                        .liquidGlass(.interactive, tint: Theme.accent.opacity(0.65),
+                                     in: Capsule())
                         .foregroundStyle(.white)
                 }
             } else {

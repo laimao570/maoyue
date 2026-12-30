@@ -243,7 +243,7 @@ struct SongCommentsColumn: View {
                 Text("登录后参与评论")
                     .font(Theme.Typography.body.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .liquidGlass(.interactive, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
         } else {
@@ -270,7 +270,7 @@ struct SongCommentsColumn: View {
                         .focused($isComposing)
                         .disabled(model.isSubmitting)
                         .padding(Theme.Spacing.control)
-                        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                        .liquidGlass(.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Button {
                         Task {
                             if await model.send() {
@@ -284,7 +284,7 @@ struct SongCommentsColumn: View {
                             else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
                         }
                         .frame(width: 42, height: 42)
-                        .background(.white.opacity(0.15), in: Circle())
+                        .liquidGlass(.interactive, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isSubmitting || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

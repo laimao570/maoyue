@@ -23,6 +23,9 @@ struct NowPlayingFluidBackground: View {
     /// Background-colour slider value, already squared by the caller
     /// (0...4.0): 1.0 keeps Coda's 1.65 saturation factor.
     let saturation: Double
+    /// Phase 4 night flow: scales the flow clock only (spots
+    /// still answer the music). 1 = normal pace.
+    var flowSpeedScale: Double = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -47,7 +50,8 @@ struct NowPlayingFluidBackground: View {
         FluidBackgroundSurface(artwork: artwork, artworkKey: artworkKey, paletteTransition: paletteTransition,
             running: playing && !reduceMotion && allowsAnimation && visibility.isVisible,
             dark: colorScheme == .dark, increasedContrast: contrast == .increased,
-            reduceMotion: reduceMotion, saturation: saturation)
+            reduceMotion: reduceMotion, saturation: saturation,
+            flowSpeedScale: flowSpeedScale)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .ignoresSafeArea()
@@ -63,6 +67,7 @@ private struct FluidBackgroundSurface: PlatformViewRepresentable {
     let increasedContrast: Bool
     let reduceMotion: Bool
     let saturation: Double
+    var flowSpeedScale: Double = 1
 
     #if os(macOS)
     func makeNSView(context: Context) -> FluidBackgroundNativeView { makeView() }
@@ -81,7 +86,8 @@ private struct FluidBackgroundSurface: PlatformViewRepresentable {
     private func update(_ view: FluidBackgroundNativeView) {
         view.update(artwork: artwork, artworkKey: artworkKey, paletteTransition: paletteTransition, running: running, dark: dark,
                     increasedContrast: increasedContrast, reduceMotion: reduceMotion,
-                    saturation: Float(saturation))
+                    saturation: Float(saturation),
+                    flowSpeedScale: flowSpeedScale)
     }
 }
 
@@ -141,7 +147,7 @@ struct FluidBackgroundMotion {
     ///   - melodyOnset: Melodic onset strength from the audio thread, `0...1`.
     ///   - flowing: False while paused: the spots settle but the flow holds its place.
     mutating func advance(delta: Double, levels: [Double], bassOnset: Double = 0, melodyOnset: Double = 0,
-                          flowing: Bool = true) {
+                          flowing: Bool = true, flowSpeedScale: Double = 1) {
         guard delta.isFinite else { return }
         let dt = min(max(delta, 0), 0.1)
         guard dt > 0 else { return }
@@ -159,7 +165,8 @@ struct FluidBackgroundMotion {
         let treble = (level(4) + level(5)) * 0.5
         detail += (treble - detail) * (1 - exp(-dt / (treble > detail ? 0.18 : 0.40)))
         if flowing {
-            time += dt * Self.flowRate * (1 + energy * Self.flowBoost + pulse * Self.pulseBoost)
+            time += dt * Self.flowRate * flowSpeedScale
+                * (1 + energy * Self.flowBoost + pulse * Self.pulseBoost)
         }
         var total = 0.0
         for i in 0..<Self.bandCount {
@@ -601,6 +608,7 @@ final class FluidBackgroundNativeView: PlatformView {
     private var targetDark: Float = 0
     private var increasedContrast = false
     private var saturation: Float = 1
+    private var flowSpeedScale: Double = 1
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -670,7 +678,7 @@ final class FluidBackgroundNativeView: PlatformView {
 
     func update(artwork: PlatformImage?, artworkKey: String? = nil, paletteTransition: ArtworkPaletteTransition, running: Bool,
                 dark: Bool, increasedContrast: Bool, reduceMotion: Bool,
-                saturation: Float) {
+                saturation: Float, flowSpeedScale: Double = 1) {
         // Adopt a newly started transition (revision only moves when
         // SwiftUI starts one, so a transition finished here is never
         // resurrected by an older value).
@@ -797,7 +805,8 @@ final class FluidBackgroundNativeView: PlatformView {
         }
         // Paused: the spots settle down instead of snapping off, and the flow holds still.
         motion.advance(delta: delta, levels: bandScratch, bassOnset: live ? Double(onsets.bass) : 0,
-                       melodyOnset: live ? Double(onsets.melody) : 0, flowing: running)
+                       melodyOnset: live ? Double(onsets.melody) : 0, flowing: running,
+                       flowSpeedScale: flowSpeedScale)
         drawFrame()
         updateLink()
     }

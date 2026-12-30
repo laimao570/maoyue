@@ -203,11 +203,15 @@ struct SongRecognitionView: View {
     }
 
     private var listeningSymbol: some View {
+        // Dynamic glass orb: clear Liquid Glass sphere, accent-tinted,
+        // breathing with the listening pulse (still under Reduce Motion).
         Image(systemName: "waveform")
-            .font(.system(size: 64, weight: .medium))
+            .font(.system(size: 44, weight: .medium))
             .foregroundStyle(.tint)
-            .scaleEffect(pulse ? 1.12 : 1.0)
-            .opacity(pulse ? 0.65 : 1.0)
+            .frame(width: 112, height: 112)
+            .liquidGlass(.clear, tint: Theme.accent.opacity(0.18), in: Circle())
+            .scaleEffect(pulse ? 1.08 : 1.0)
+            .opacity(pulse ? 0.8 : 1.0)
             .onAppear {
                 guard !accessibilityReduceMotion else { return }
                 withAnimation(
@@ -406,6 +410,8 @@ struct SongRecognitionView: View {
         case .kugou: return String(localized: "酷狗")
         case .qishui: return String(localized: "汽水")
         case .bodian: return String(localized: "波点")
+        case .kuwo: return String(localized: "酷我")
+        case .migu: return String(localized: "咪咕")
         }
     }
 

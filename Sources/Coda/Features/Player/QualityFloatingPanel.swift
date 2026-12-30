@@ -64,12 +64,10 @@ struct QualityFloatingPanel: View {
         }
         .padding(6)
         .frame(minWidth: 200)
-        .background(.ultraThinMaterial.opacity(0.92),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
-        }
+        // Floating over the artwork backdrop: regular Liquid Glass on
+        // OS 26+, legacy glass below. The selected row keeps a plain
+        // translucent fill — no glass stacked on glass.
+        .liquidGlass(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
         .environment(\.colorScheme, .dark)
     }

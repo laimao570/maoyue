@@ -401,20 +401,20 @@ struct AddToPlaylistContent: View {
 }
 
 
-/// Player controls retain their original fills over the artwork backdrop.
-/// Standalone sheets use the app's shared glass surfaces.
+/// Floating controls (close button, search capsule, create icon) use
+/// Liquid Glass in both homes: interactive tier for tappable controls,
+/// clear tier for the search field. Over the player's artwork backdrop the
+/// original fill colour survives as the glass tint, so contrast against
+/// bright covers is unchanged; standalone sheets stay untinted.
 private struct PlaylistControlSurface<S: Shape>: ViewModifier {
     let isPlayerPanel: Bool
     let playerFill: Color
     let shape: S
     var interactive = false
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if isPlayerPanel {
-            content.background(playerFill, in: shape)
-        } else {
-            content.compatGlass(interactive: interactive, in: shape)
-        }
+        content.liquidGlass(interactive ? .interactive : .clear,
+                            tint: isPlayerPanel ? playerFill : nil,
+                            in: shape)
     }
 }

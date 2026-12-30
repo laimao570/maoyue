@@ -21,11 +21,29 @@ enum GlassSurfaceStyle {
     }
 }
 
+/// The three Liquid Glass tiers used across the app. `regular` is the
+/// default frosted surface for panels and floating chrome; `clear` is the
+/// more transparent tier for small badges and controls sitting directly on
+/// artwork, where the cover should stay visible; `interactive` is regular
+/// glass that reacts to touch/pointer (native `.interactive()` on OS 26+,
+/// press deformation + tracking light in the legacy fallback).
+enum GlassTier {
+    case regular
+    case clear
+    case interactive
+
+    var isInteractive: Bool { self == .interactive }
+}
+
 /// Fallback glass for systems without `glassEffect`. `light` is where the
 /// pointer or finger is, in the surface's own coordinates; `glow` (0...1)
 /// fades the spot and the edge lighting that follows it.
 struct LegacyGlassBackground<S: Shape>: View {
     let shape: S
+    var tier: GlassTier = .regular
+    /// Optional colour wash (the legacy stand-in for native `Glass.tint`),
+    /// e.g. a dark tint under white badge text on bright artwork.
+    var tint: Color?
     var light: CGPoint?
     var glow: Double = 0
     @Environment(\.colorScheme) private var colorScheme
@@ -34,8 +52,12 @@ struct LegacyGlassBackground<S: Shape>: View {
         let dark = colorScheme == .dark
         surface
             .overlay {
-                shape.fill((dark ? Color.black : .white)
-                    .opacity(GlassSurfaceStyle.faceOpacity(dark: dark)))
+                if let tint {
+                    shape.fill(tint)
+                } else if tier != .clear {
+                    shape.fill((dark ? Color.black : .white)
+                        .opacity(GlassSurfaceStyle.faceOpacity(dark: dark)))
+                }
             }
             .overlay {
                 shape.fill(LinearGradient(
@@ -47,7 +69,8 @@ struct LegacyGlassBackground<S: Shape>: View {
             .overlay {
                 // Keep the edge inside the surface even for a capsule or circle.
                 shape.stroke(LinearGradient(
-                    colors: [.white.opacity(GlassSurfaceStyle.highlightOpacity(dark: dark)),
+                    colors: [.white.opacity(min(0.85, GlassSurfaceStyle.highlightOpacity(dark: dark)
+                                                + (tier == .clear ? 0.18 : 0))),
                              .white.opacity(dark ? 0.04 : 0.10),
                              .white.opacity(dark ? 0.14 : 0.30)],
                     startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
@@ -59,6 +82,21 @@ struct LegacyGlassBackground<S: Shape>: View {
 
     @ViewBuilder
     private var surface: some View {
+        if tier == .clear {
+            // Clear glass is a static translucent wash in the fallback, not a
+            // live material: it is used on badges/chips that can appear by
+            // the dozen in shelves, where per-badge backdrop sampling made
+            // scrolling stutter. Native clear glass on OS 26+ still samples.
+            shape.fill(tint == nil
+                ? (colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.28))
+                : Color.clear)
+        } else {
+            regularSurface
+        }
+    }
+
+    @ViewBuilder
+    private var regularSurface: some View {
         #if os(macOS)
         // The fallback is used on macOS 15. A live backdrop across the
         // full-height floating sidebar makes native window transforms sample
@@ -100,7 +138,9 @@ struct LegacyGlassBackground<S: Shape>: View {
 /// the pointer; deforming a whole sidebar would read as a glitch.
 struct LegacyGlassSurface<S: Shape>: ViewModifier {
     let shape: S
-    let interactive: Bool
+    var tier: GlassTier = .regular
+    var tint: Color?
+    private var interactive: Bool { tier.isInteractive }
 
     @State private var light: CGPoint?
     @State private var hovering = false
@@ -132,7 +172,7 @@ struct LegacyGlassSurface<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                LegacyGlassBackground(shape: shape, light: light, glow: glow)
+                LegacyGlassBackground(shape: shape, tier: tier, tint: tint, light: light, glow: glow)
                     .animation(.easeOut(duration: 0.18), value: glow)
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
@@ -258,6 +298,104 @@ private struct PressDeformation: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+extension View {
+    /// Unified Liquid Glass: native `glassEffect` (regular / clear /
+    /// interactive, optional tint) on OS 26+, `LegacyGlassBackground`
+    /// fallback below that, opaque surface when Reduce Transparency is on.
+    /// Apply only to controls floating over coloured/dynamic content
+    /// (buttons, capsules, floating panels, cover-corner badges) — never to
+    /// plain list rows.
+    func liquidGlass(_ tier: GlassTier = .regular, tint: Color? = nil,
+                     in shape: some Shape) -> some View {
+        modifier(CompatibleGlassSurface(shape: shape, tier: tier, tint: tint))
+    }
+
+    /// Back-compatible spelling used by existing callers; regular tier, or
+    /// interactive when asked.
+    func compatGlass(interactive: Bool = false, in shape: some Shape) -> some View {
+        liquidGlass(interactive ? .interactive : .regular, in: shape)
+    }
+
+    /// Groups neighbouring glass controls so OS 26+ can merge their shapes
+    /// and lighting (`GlassEffectContainer`); a no-op on older systems,
+    /// where each control keeps its own legacy surface.
+    func compatGlassContainer(spacing: CGFloat = 12) -> some View {
+        modifier(CompatibleGlassContainer(spacing: spacing))
+    }
+}
+
+private struct CompatibleGlassSurface<S: Shape>: ViewModifier {
+    let shape: S
+    var tier: GlassTier = .regular
+    var tint: Color?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(tint?.opacity(0.92) ?? Platform.windowBackgroundColor, in: shape)
+        } else {
+            nativeOrLegacy(content)
+        }
+    }
+
+    @ViewBuilder
+    private func nativeOrLegacy(_ content: Content) -> some View {
+        #if compiler(<6.2)
+        content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+        #elseif os(macOS)
+        if #available(macOS 26.0, *) {
+            content.glassEffect(nativeGlass, in: shape)
+        } else {
+            content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+        }
+        #elseif os(iOS)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(nativeGlass, in: shape)
+        } else {
+            content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+        }
+        #else
+        content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+        #endif
+    }
+
+    #if compiler(>=6.2) && (os(macOS) || os(iOS))
+    @available(macOS 26.0, iOS 26.0, *)
+    private var nativeGlass: Glass {
+        var glass: Glass = tier == .clear ? .clear : .regular
+        if let tint { glass = glass.tint(tint) }
+        if tier.isInteractive { glass = glass.interactive() }
+        return glass
+    }
+    #endif
+}
+
+private struct CompatibleGlassContainer: ViewModifier {
+    var spacing: CGFloat = 12
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(<6.2)
+        content
+        #elseif os(macOS)
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+        #elseif os(iOS)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 

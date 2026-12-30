@@ -148,7 +148,7 @@ struct MusicAccountsSection: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
             }
             Menu {
-                ForEach(MusicProvider.allCases) { provider in
+                ForEach(MusicProvider.allCases.filter(\.supportsLogin)) { provider in
                     Button(provider.name) {
                         // Scanning adds the account to the list; the active platform stays as is.
                         presentation.addingProvider = provider
@@ -442,6 +442,7 @@ struct MusicAccountsSection: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .padding(.top, 12)
+            if provider.supportsLogin {
             Button("登录") { presentation.addingProvider = provider }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(brand)
@@ -453,6 +454,12 @@ struct MusicAccountsSection: View {
                 .opacity(isTop ? 1 : 0)
                 .lineLimit(1)
                 .padding(.top, 7)
+            } else {
+                Text("游客可用 · 搜索播放")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(brand)
+                    .padding(.top, 7)
+            }
         }
         .padding(.vertical, 18)
         .padding(.horizontal, 22)
@@ -544,6 +551,8 @@ extension MusicProvider {
         case .kugou: return Color(red: 0.14, green: 0.62, blue: 0.98)
         case .qishui: return Color(red: 0.10, green: 0.78, blue: 0.82)
         case .bodian: return Color(red: 0.55, green: 0.36, blue: 0.96)
+        case .kuwo: return Color(red: 1.00, green: 0.48, blue: 0.09)
+        case .migu: return Color(red: 0.04, green: 0.42, blue: 1.00)
         }
     }
 }
@@ -595,6 +604,8 @@ struct AccountCardArt: View {
         case .kugou: return "酷"
         case .qishui: return "汽"
         case .bodian: return "波"
+        case .kuwo: return "我"
+        case .migu: return "咪"
         }
     }
 

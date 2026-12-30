@@ -129,10 +129,11 @@ struct PlayCountBadge: View {
         .foregroundStyle(.white)
         .padding(.horizontal, Theme.Spacing.small)
         .padding(.vertical, Theme.Spacing.tight)
-        // A static fill, not a live material: shelves show dozens of these,
-        // and each backdrop blur is re-sampled every frame while the window
-        // scales (app switcher, player zoom), which made the home page stutter.
-        .background(.black.opacity(0.45), in: Capsule())
+        // Clear Liquid Glass with a dark tint so white text stays legible
+        // on bright covers. The legacy fallback for the clear tier is a
+        // static translucent wash, not a live material: shelves show dozens
+        // of these, and per-badge backdrop sampling made scrolling stutter.
+        .liquidGlass(.clear, tint: .black.opacity(0.38), in: Capsule())
     }
 }
 
@@ -164,7 +165,7 @@ struct PlayOverlayButton: View {
                 .font(.system(size: size * 0.38, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
-                .background(Theme.accent.opacity(0.92), in: Circle())
+                .liquidGlass(.interactive, tint: Theme.accent.opacity(0.55), in: Circle())
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
         }
         .buttonStyle(.pressable)

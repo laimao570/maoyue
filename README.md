@@ -90,3 +90,6 @@ Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开�
 | [Miulu](https://github.com/sari3l/Miulu) | 跨平台自建歌单 |
 
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
+
+
+酷我音乐与咪咕音乐游客接入，接口形状借鉴 Coda 插件源（GJY1026/coda-plugins）酷我/咪咕插件公开说明，独立实现；账号登录暂未接入。

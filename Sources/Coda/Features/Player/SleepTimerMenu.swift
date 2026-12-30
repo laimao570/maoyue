@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// Nested inside the player menu / settings row, so presentation is the
+/// system Menu's own — on OS 26+ that menu is already Liquid Glass.
+/// Deliberately no custom glass on the label: wrapping a menu row label in
+/// glassEffect breaks the menu's own highlight and hit area.
 struct SleepTimerMenu: View {
     @ObservedObject private var player: PlayerService
     @ObservedObject private var sleepTimer: SleepTimer

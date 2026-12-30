@@ -127,6 +127,7 @@ private struct DesktopLyricsBox: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
     @EnvironmentObject private var settings: SettingsManager
+    @State private var isHovering = false
 
     private var currentLine: LyricLine? {
         guard player.isPlaying || PlayerService.shared.progress > 0,
@@ -170,20 +171,57 @@ private struct DesktopLyricsBox: View {
                 .lineLimit(2)
                 .padding(.horizontal, 26)
                 .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(.black.opacity(0.42))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(.white.opacity(0.1), lineWidth: 0.5)
-                        )
-                )
+                // Clear Liquid Glass floating over the desktop, dark-tinted
+                // so white lyrics stay legible on bright wallpaper. The
+                // legacy clear tier is a static translucent wash, so older
+                // macOS keeps the same see-through bar (no opaque slab).
+                .liquidGlass(.clear, tint: .black.opacity(0.35),
+                             in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                .overlay(alignment: .bottom) {
+                    if isHovering { hoverControls.offset(y: 44) }
+                }
+                .onHover { hovering in
+                    withAnimation(.easeInOut(duration: 0.18)) { isHovering = hovering }
+                }
                 .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.3), value: currentLine?.id)
         .animation(.easeInOut(duration: 0.25), value: currentLine == nil)
         .fixedSize()
+    }
+
+    /// Transport controls revealed on hover, in one glass capsule below
+    /// the lyric bar. Clicks land on the buttons; dragging elsewhere on
+    /// the bar still moves it (the drag gesture lives on the surface).
+    private var hoverControls: some View {
+        HStack(spacing: 4) {
+            controlButton("backward.fill", label: "上一首") { player.previous() }
+            controlButton(player.isPlaying ? "pause.fill" : "play.fill",
+                          label: player.isPlaying ? "暂停" : "播放") { player.togglePlayPause() }
+            controlButton("forward.fill", label: "下一首") { player.next() }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .liquidGlass(.interactive, tint: .black.opacity(0.35), in: Capsule())
+        // Keep controls up while the pointer travels down to them.
+        .onHover { hovering in if hovering { isHovering = true } }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func controlButton(_ symbol: String, label: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

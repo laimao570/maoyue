@@ -238,7 +238,16 @@ struct MaoyueWidgetView: View {
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(2)
             }
-            .padding(12)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            // Static glass recipe (WidgetKit cannot sample a live
+            // backdrop): same cold-white hairline + translucent
+            // face as the player's glass controls.
+            .background(Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -475,7 +484,9 @@ struct MaoyueWidgetView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
         } else {
             RoundedRectangle(cornerRadius: 10)
                 .fill(.white.opacity(0.22))

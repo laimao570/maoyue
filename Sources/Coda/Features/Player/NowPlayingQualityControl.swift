@@ -98,12 +98,12 @@ struct NowPlayingQualityControl: View {
                     .lineLimit(1)
             }
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.white.opacity(0.70))
+            .foregroundStyle(Color(red: 0.957, green: 0.984, blue: 1.0)) // #F4FBFF
             .padding(.horizontal, 7)
             .frame(height: 21)
-            .overlay {
-                Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
-            }
+            // Translucent glass capsule: native Liquid Glass on
+            // OS 26+, LegacyGlassBackground fallback below that.
+            .compatGlass(interactive: true, in: Capsule())
             .fixedSize(horizontal: true, vertical: false)
             .frame(maxWidth: .infinity, minHeight: 24)
             .contentShape(Rectangle())

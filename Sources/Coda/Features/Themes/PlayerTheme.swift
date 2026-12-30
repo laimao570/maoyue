@@ -110,14 +110,16 @@ enum PlayerColorTheme: String, CaseIterable, Identifiable {
         )
     }
 
-    /// Soft wash laid over the player backdrop. Strong enough to read at a glance while lyric
-    /// contrast and the artwork background stay dominant.
+    /// Barely-there wash over the player backdrop. Weakened
+    /// 2026-12-30 (phase 1): the blurred artwork / flowing light
+    /// underneath carries the colour now, so the diagonal tint only
+    /// nudges the top corner instead of flattening the backdrop.
     var backdropWash: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: accent.opacity(0.38), location: 0),
-                .init(color: secondary.opacity(0.18), location: 0.45),
-                .init(color: .clear, location: 0.85),
+                .init(color: accent.opacity(0.10), location: 0),
+                .init(color: secondary.opacity(0.05), location: 0.45),
+                .init(color: .clear, location: 0.70),
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -136,6 +138,12 @@ enum PlayerSkin: String, CaseIterable, Identifiable {
     case vinyl
     /// Cover mounted on a raised card with a theme-tinted border.
     case card
+    /// Phase 4: borderless cover bleeding to the top/side edges,
+    /// its foot fading into the backdrop (no hard bottom edge).
+    case immersive
+    /// Phase 4: transparent acrylic CD jewel case — spine strip,
+    /// bevelled rim and a diagonal reflection over the cover.
+    case cdJewel
 
     var id: String { rawValue }
 
@@ -144,6 +152,8 @@ enum PlayerSkin: String, CaseIterable, Identifiable {
         case .classic: String(localized: "经典大封面")
         case .vinyl: String(localized: "唱机黑胶")
         case .card: String(localized: "卡片")
+        case .immersive: String(localized: "沉浸海报")
+        case .cdJewel: String(localized: "CD 盒")
         }
     }
 
@@ -152,6 +162,8 @@ enum PlayerSkin: String, CaseIterable, Identifiable {
         case .classic: String(localized: "大尺寸圆角封面")
         case .vinyl: String(localized: "播放时唱片旋转，唱臂落下")
         case .card: String(localized: "封面装裱在冷调卡片里")
+        case .immersive: String(localized: "封面贴边铺满，下方渐隐融进背景")
+        case .cdJewel: String(localized: "透明亚克力盒，带盒脊与反光边")
         }
     }
 }
