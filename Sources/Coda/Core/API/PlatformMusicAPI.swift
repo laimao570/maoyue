@@ -95,8 +95,15 @@ final class PlatformMusicAPI {
     }
     func register(_ song: ProviderSong) throws -> Track {
         let provider = source(song.source)
-        let handles = provider == .qq ? [song.qqMid] : [song.kugouHash?.lowercased(), song.kugouAlbumAudioId]
-        let value = song.kuwo?.rid ?? song.migu?.contentID ?? song.bilibili.map { "\($0.bvid):\($0.cid ?? 0)" } ?? song.apple?.trackID ?? song.bodian?.musicID ?? song.qishui?.trackID ?? handles.compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(song.id)
+        let handles: [String?] = provider == .qq ? [song.qqMid] : [song.kugouHash?.lowercased(), song.kugouAlbumAudioId]
+        var resolvedValue: String? = song.kuwo?.rid
+        if resolvedValue == nil { resolvedValue = song.migu?.contentID }
+        if resolvedValue == nil, let bilibili = song.bilibili { resolvedValue = "\(bilibili.bvid):\(bilibili.cid ?? 0)" }
+        if resolvedValue == nil { resolvedValue = song.apple?.trackID }
+        if resolvedValue == nil { resolvedValue = song.bodian?.musicID }
+        if resolvedValue == nil { resolvedValue = song.qishui?.trackID }
+        if resolvedValue == nil { resolvedValue = handles.compactMap { $0 }.first(where: { !$0.isEmpty }) }
+        let value: String = resolvedValue ?? String(song.id)
         let cloud = song.kugouCloud
         let id = Self.identifier(provider: provider, kind: cloud == nil ? "song" : "cloud", value: cloud.map { "\($0.ownerID):\($0.fileID):\(value)" } ?? value)
         registerKugouReferences(song)

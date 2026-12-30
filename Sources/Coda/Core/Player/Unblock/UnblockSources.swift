@@ -347,7 +347,7 @@ struct BilibiliUnblockSource: UnblockSource {
         let tier = AudioQuality(rawValue: served.quality.rawValue)
         return UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
                              title: tier.map { AudioQualityOption.unifiedTitle(
-                                quality: $0, reportedBitrate: served.bitrate.map { Double($0 * 1000) }) })
+                                quality: $0, bitrate: served.bitrate.map { Double($0 * 1000) }) })
     }
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
         await probeTiers(self, query, [.standard])
