@@ -484,9 +484,9 @@ struct PlayerTransportControls: View {
                 PlayerTransportButton(
                     icon: player.isFMMode ? "trash" : orderIcon,
                     label: player.isFMMode ? "不喜欢" : "随机播放",
-                    size: 17 * glyphScale, width: width / 5, height: height,
+                    size: 17 * glyphScale, width: width / 5,
                     tint: !player.isFMMode && orderActive && glassStyle
-                        ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint,
+                        ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint, height: height,
                     active: !player.isFMMode && orderActive
                 ) {
                     if player.isFMMode { player.fmTrash() } else { cycleOrder() }
@@ -495,7 +495,7 @@ struct PlayerTransportControls: View {
                 Color.clear.frame(width: width / 5, height: height)
             }
             PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipSize,
-                                  width: width / 5, height: height, tint: skipTint,
+                                  width: width / 5, tint: skipTint, height: height,
                                   disabled: player.isFMMode, action: player.previous)
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: glassStyle ? 26 : 40 * glyphScale, width: width / 5, height: height,
@@ -503,13 +503,13 @@ struct PlayerTransportControls: View {
                                   action: player.togglePlayPause)
                 .accessibilityIdentifier("iPadPlayPauseButton")
             PlayerTransportButton(icon: "forward.fill", label: "下一首", size: skipSize,
-                                  width: width / 5, height: height, tint: skipTint,
+                                  width: width / 5, tint: skipTint, height: height,
                                   action: player.next)
             if showsEdgeButtons {
                 PlayerTransportButton(icon: player.repeatMode == .one ? "repeat.1" : "repeat",
-                                      label: "循环模式", size: 17 * glyphScale, width: width / 5, height: height,
+                                      label: "循环模式", size: 17 * glyphScale, width: width / 5,
                                       tint: player.repeatMode != .off && glassStyle
-                                          ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint,
+                                          ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint, height: height,
                                       active: player.repeatMode != .off, disabled: player.isFMMode,
                                       action: player.cycleRepeatMode)
             } else {
