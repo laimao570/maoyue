@@ -275,13 +275,11 @@ struct NowPlayingView: View {
         NowPlayingBackground(
             artworkURL: player.currentTrack?.album.picUrl.flatMap(URL.init(string:)),
             isPlaying: player.isPlaying,
-            #if os(iOS)
             incomingArtworkURL: player.autoMixHandoverPreview?.incomingArtworkURL
                 .flatMap(URL.init(string:)),
             incomingSeep: player.autoMixHandoverPreview.map {
                 min(max((10 - $0.secondsUntilStart) / 10, 0), 1)
             } ?? 0
-            #endif
         )
         .overlay(playerTheme.backdropWash)
         .environment(\.colorScheme, backgroundColorScheme)
