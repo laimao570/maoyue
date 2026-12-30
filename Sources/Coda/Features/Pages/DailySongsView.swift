@@ -88,36 +88,43 @@ struct DailySongsView: View {
             artworkURL: tracks.first?.album.picUrl,
             title: pageTitle,
             subtitle: account.provider.name,
-            avatarURL: nil,
+            avatarURL: account.profile?.avatarUrl,
             metadataText: account.provider == .netease ? "\(tracks.count) 首歌曲 · 每天 6:00 更新" : "\(tracks.count) 首歌曲",
             filter: $filter, searchFocused: $searchFocused,
-            searchPlaceholder: String(localized: "在推荐中搜索")
+            searchPlaceholder: String(localized: "在推荐中搜索"),
+            dynamicTrack: tracks.first,
+            posterMoreMenu: { AnyView(dailyMoreMenuItems) }
         ) {
             PlaylistPrimaryActions(
                 isSaved: false, canSave: false, canPlay: !displayed.isEmpty,
                 isSaving: false, onToggleSaved: {},
                 onPlayAll: { player.play(tracks: displayed, source: .daily, context: .daily) },
-                showsSaveButton: false
+                showsSaveButton: false, showsMoreButton: false
             ) {
                 Menu {
-                    Menu {
-                        Picker("排序方式", selection: $sort) {
-                            ForEach(MusicLibrarySort.allCases, id: \.self) { order in
-                                Text(LocalizedStringKey(order.rawValue)).tag(order)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    } label: { Label("排序方式", systemImage: "arrow.up.arrow.down") }
-                    DownloadCollectionButton(tracks: tracks, owner: "daily:\(SidebarResources.dailyPeriod())",
-                                             name: pageTitle,
-                                             enabled: !tracks.isEmpty && !isLoading,
-                                             menuPresentation: true)
+                    dailyMoreMenuItems
                 } label: { PlaylistMoreLabel() }
                 .accessibilityLabel("更多操作")
                 .accessibilityIdentifier("dailyMoreActions")
             }
         }
+    }
+
+    @ViewBuilder
+    private var dailyMoreMenuItems: some View {
+        Menu {
+            Picker("排序方式", selection: $sort) {
+                ForEach(MusicLibrarySort.allCases, id: \.self) { order in
+                    Text(LocalizedStringKey(order.rawValue)).tag(order)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: { Label("排序方式", systemImage: "arrow.up.arrow.down") }
+        DownloadCollectionButton(tracks: tracks, owner: "daily:\(SidebarResources.dailyPeriod())",
+                                 name: pageTitle,
+                                 enabled: !tracks.isEmpty && !isLoading,
+                                 menuPresentation: true)
     }
 
     private func load(force: Bool = true, afresh: Bool = false) async {

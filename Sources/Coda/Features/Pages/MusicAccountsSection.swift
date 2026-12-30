@@ -253,12 +253,8 @@ struct MusicAccountsSection: View {
             }
             Spacer(minLength: 10)
             CachedAsyncImage(url: item.avatarURL.flatMap(URL.init(string:))) {
-                ZStack {
-                    Circle().fill(brand.opacity(0.14))
-                    Text(String(item.nickname.prefix(1)))
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(brand)
-                }
+                AccountAvatarPlaceholder(provider: item.provider,
+                                         nickname: item.nickname, size: 58)
             }
             .frame(width: 58, height: 58)
             .clipShape(Circle())
@@ -271,7 +267,7 @@ struct MusicAccountsSection: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 17))
                         .foregroundStyle(.white, Theme.accent)
-                        .background(Circle().fill(.ultraThinMaterial).padding(1))
+                        .background(Circle().fill(Color.clear).liquidGlass(.clear, in: Circle()).padding(1))
                         .offset(x: 2, y: 2)
                 }
             }
@@ -279,13 +275,8 @@ struct MusicAccountsSection: View {
                 .font(.headline)
                 .lineLimit(1)
                 .padding(.top, 12)
-            Text(membershipTitle(item))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(item.membership?.membership.isMember == true ? brand : .secondary)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background((item.membership?.membership.isMember == true ? brand : Color.secondary).opacity(0.10), in: Capsule())
+            MembershipBadge(title: membershipTitle(item), provider: item.provider,
+                            isMember: item.membership?.membership.isMember == true)
                 .padding(.top, 7)
         }
         .padding(.vertical, 18)
@@ -303,7 +294,7 @@ struct MusicAccountsSection: View {
                 Image(systemName: "minus.circle.fill")
                     .font(.system(size: 22))
                     .foregroundStyle(.red)
-                    .background(Circle().fill(.ultraThinMaterial).padding(1))
+                    .background(Circle().fill(Color.clear).liquidGlass(.clear, in: Circle()).padding(1))
             }
             .buttonStyle(.borderless)
             .padding(.bottom, 14)
@@ -442,7 +433,7 @@ struct MusicAccountsSection: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 17))
                         .foregroundStyle(.white, Theme.accent)
-                        .background(Circle().fill(.ultraThinMaterial).padding(1))
+                        .background(Circle().fill(Color.clear).liquidGlass(.clear, in: Circle()).padding(1))
                         .offset(x: 2, y: 2)
                 }
             }
@@ -545,7 +536,8 @@ struct MusicAccountsSection: View {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "zh_CN")
             formatter.dateFormat = "M月d日"
-            lines.append("会员核验 · \(formatter.string(from: checkedAt))")
+            let label = item.provider == .apple ? "订阅核验" : "会员核验"
+            lines.append("\(label) · \(formatter.string(from: checkedAt))")
         }
         return lines.joined(separator: "\n")
     }
@@ -565,8 +557,81 @@ extension MusicProvider {
         case .kuwo: return Color(red: 1.00, green: 0.48, blue: 0.09)
         case .migu: return Color(red: 0.04, green: 0.42, blue: 1.00)
         case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
-        case .apple: return Color(red: 0.07, green: 0.07, blue: 0.07)
+        case .apple: return Color(red: 0.98, green: 0.18, blue: 0.28) // Apple Music pink-red
         }
+    }
+}
+
+/// Avatar stand-in when a platform gives no avatar URL. Apple Music is
+/// the case that matters: MusicKit exposes no nickname or avatar, so the
+/// account used to show a grey 「A」 that read as a broken profile. It now
+/// carries the Apple Music mark — pink-red gradient with a white note —
+/// and the same mark is used on the settings card, the home orbit
+/// carousel and the sidebar, so every surface agrees. Other platforms
+/// keep their brand-tinted initial.
+struct AccountAvatarPlaceholder: View {
+    let provider: MusicProvider
+    let nickname: String
+    let size: CGFloat
+
+    var body: some View {
+        if provider == .apple {
+            ZStack {
+                Circle().fill(LinearGradient(
+                    colors: [Color(red: 0.98, green: 0.18, blue: 0.28),
+                             Color(red: 0.99, green: 0.36, blue: 0.55)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+        } else {
+            ZStack {
+                Circle().fill(provider.brandColor.opacity(0.14))
+                Text(String(nickname.prefix(1)))
+                    .font(.system(size: size * 0.40, weight: .semibold))
+                    .foregroundStyle(provider.brandColor)
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
+/// Membership badge shared by the account card and the home info card.
+/// Members get a filled brand capsule with a crown so the tier reads at
+/// a glance （畅听VIP / 黑胶VIP / 订阅会员 all in one family); non-members
+/// and unknown states keep the quiet grey pill, with the title itself
+/// saying which state it is.
+struct MembershipBadge: View {
+    let title: String
+    let provider: MusicProvider
+    let isMember: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if isMember {
+                Image(systemName: "crown.fill")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            Text(title)
+                .font(.caption.weight(isMember ? .bold : .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(isMember ? Color.white : Color.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background {
+            if isMember {
+                Capsule().fill(LinearGradient(
+                    colors: [provider.brandColor,
+                             provider.brandColor.opacity(0.72)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            } else {
+                Capsule().fill(Color.secondary.opacity(0.10))
+            }
+        }
+        .accessibilityLabel(title)
     }
 }
 

@@ -318,7 +318,7 @@ struct PlatformLoginSheet: View {
         case .bilibili: return "请使用哔哩哔哩 App 扫描二维码并确认登录"
         case .kuwo: return "在浏览器登录 kuwo.cn 后，粘贴完整 Cookie（需含 userid 与 websid/kw_token）。账号歌单接口待真机抓包，暂不同步"
         case .migu: return "在浏览器登录 music.migu.cn 后，粘贴含 pacmtoken 的 Cookie。账号歌单接口待真机抓包，暂不同步"
-        case .apple: return "使用系统授权读取资料库歌单与最近播放；播放仍按同名同歌手同时长匹配其他平台"
+        case .apple: return "使用系统授权读取资料库歌单与最近播放，订阅会员状态自动核验；系统不开放头像与昵称，账号以 Apple Music 标识显示；播放仍按同名同歌手同时长匹配其他平台"
         default: return "请使用酷狗音乐扫描二维码并确认登录"
         }
     }

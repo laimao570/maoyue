@@ -45,6 +45,22 @@ struct MusicServiceCatalogTests {
         #expect(tracks.map(\.id) == [-123])
     }
 
+    @Test func appleHomeShelvesUseMusicKitRecommendationsAndCharts() {
+        // Regression: Apple had no home slot and no toplists mapping, yet
+        // the home toplists module fired anyway — blank page behind a
+        // permanent 「部分推荐刷新失败」 banner (2026-12-31 真机）.
+        #expect(MusicProvider.apple.homeDiscoverySlots == [.playlists, .trending])
+        #expect(MusicProvider.apple.supports(.recommendedPlaylists))
+        #expect(MusicProvider.apple.supports(.recommendedSongs))
+        #expect(MusicProvider.apple.supports(.toplists))
+        #expect(MusicProvider.apple.supports(.userPlaylists))
+        #expect(MusicProvider.apple.supports(.recentPlays))
+        #expect(HomeDiscoverySlot.playlists.requiresLogin(on: .apple))
+        #expect(HomeDiscoverySlot.trending.requiresLogin(on: .apple))
+        #expect(MusicProvider.migu.homeDiscoverySlots.isEmpty)
+        #expect(!MusicProvider.migu.supports(.toplists))
+    }
+
     @Test func kugouRetainsItsSupportedRadioAndWritableFavorites() {
         #expect(MusicProvider.kugou.supports(.personalFM))
         #expect(MusicProvider.kugou.supports(.likedSongs))

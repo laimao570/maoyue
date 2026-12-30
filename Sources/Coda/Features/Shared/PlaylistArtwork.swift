@@ -12,6 +12,13 @@ final class PlaylistArtworkStore {
     private var pending: [Key: Task<String?, Never>] = [:]
 
     func cover(id: Int) async -> String? {
+        // This lookup is a NetEase endpoint. Other platforms' playlist ids
+        // are hashed into the same Int space, so querying NetEase with one
+        // can never resolve — and could in principle return an unrelated
+        // NetEase playlist's cover (串图). Their covers are filled in at
+        // the provider mapping layer instead (own artwork, else first
+        // track cover).
+        guard MusicProviderContext.shared.current == .netease else { return nil }
         let key = Key(id: id, authentication: MusicProviderContext.shared.authenticationKey)
         if let entry = cached[key], Date().timeIntervalSince(entry.date) < 300 { return entry.url }
         if let task = pending[key] { return await task.value }

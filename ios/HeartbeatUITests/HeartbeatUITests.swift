@@ -1007,7 +1007,9 @@ final class HeartbeatUITests: XCTestCase {
         let originalRepeat = repeatMode.value as? String
         let indicator = app.otherElements["nowPlayingDismissIndicator"]
         let window = app.windows.firstMatch.frame
-        let cover = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "打开专辑：")).firstMatch
+        // Large artwork is the play/pause control now
+        // (transport row removed); tap pauses, swipe skips.
+        let cover = app.buttons["iPadPlayPauseButton"]
         XCTAssertTrue(cover.exists)
         let originalAlbum = cover.label
         let metadata = app.descendants(matching: .any)["immersiveTrackMetadata"].firstMatch
@@ -1101,7 +1103,7 @@ final class HeartbeatUITests: XCTestCase {
         try tapPlayerCenter(in: app)
         let shuffle = app.buttons["随机播放"]
         XCTAssertTrue(shuffle.waitForExistence(timeout: 10))
-        let artwork = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "打开专辑：")).firstMatch
+        let artwork = app.buttons["iPadPlayPauseButton"]
         XCTAssertTrue(artwork.exists)
         let indicator = app.otherElements["nowPlayingDismissIndicator"]
         let originalArtwork = artwork.frame

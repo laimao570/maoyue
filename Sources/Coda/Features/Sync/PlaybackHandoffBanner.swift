@@ -77,9 +77,7 @@ struct PlaybackHandoffBanner: View {
             .padding(.horizontal, Theme.Spacing.control)
             .padding(.vertical, Theme.Spacing.small)
             .blocksTouchPassThrough(in: Capsule())
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+            .liquidGlass(.clear, in: Capsule())
             .padding(.horizontal, Theme.Spacing.component)
             .transition(.move(edge: .top).combined(with: .opacity))
         }

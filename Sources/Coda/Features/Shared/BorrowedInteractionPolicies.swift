@@ -263,6 +263,11 @@ struct CoverPeekModifier: ViewModifier {
     /// Identity of the current track; changing track resets the peek.
     let trackID: Int?
     var onZoomActiveChange: (Bool) -> Void = { _ in }
+    /// Single-tap action (player page: play/pause). When set,
+    /// single and double tap are exclusive — the double-tap zoom
+    /// wins and a double-tap never also fires the single tap;
+    /// the single tap waits out the double-tap window.
+    var onSingleTap: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var restingScale: CGFloat = 1
@@ -278,12 +283,30 @@ struct CoverPeekModifier: ViewModifier {
     private var zoomActive: Bool { isEnabled && (restingScale > 1 || isPinching) }
 
     func body(content: Content) -> some View {
+        // Branch in the view body, not a gesture builder: the
+        // exclusive and plain double-tap have different gesture
+        // types, and the deployment target predates relying on
+        // gesture result builders here.
+        if let onSingleTap {
+            base(content)
+                .simultaneousGesture(
+                    doubleTapGesture.exclusively(before:
+                        TapGesture().onEnded {
+                            guard isEnabled else { return }
+                            onSingleTap()
+                        }))
+        } else {
+            base(content)
+                .simultaneousGesture(doubleTapGesture)
+        }
+    }
+
+    private func base(_ content: Content) -> some View {
         content
             .scaleEffect(isEnabled ? displayScale : 1)
             .offset(isEnabled ? CoverPeekPolicy.clampedPan(pan, scale: displayScale, size: size) : .zero)
             .zIndex(zoomActive ? 10 : 0)
             .simultaneousGesture(pinchGesture)
-            .simultaneousGesture(doubleTapGesture)
             .simultaneousGesture(panGesture)
             .onChange(of: zoomActive) { onZoomActiveChange($0) }
             .onChange(of: trackID) { _ in reset() }

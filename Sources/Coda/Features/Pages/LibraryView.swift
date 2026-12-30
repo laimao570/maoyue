@@ -521,12 +521,27 @@ struct LibraryView: View {
         case .apple: "A"
         }
         let color = platformColor(provider)
-        return Text(text)
-            .font(.system(size: size * 0.52, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(color, in: Circle())
-            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+        return Group {
+            if provider == .apple {
+                // Same Apple Music mark as the account card avatar:
+                // MusicKit gives no avatar, so the note on the pink-red
+                // gradient is the identity on every surface.
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.52, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(LinearGradient(
+                        colors: [color, Color(red: 0.99, green: 0.36, blue: 0.55)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+            } else {
+                Text(text)
+                    .font(.system(size: size * 0.52, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(color, in: Circle())
+            }
+        }
+        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
     }
 
     private var homeAccountHeader: some View {
@@ -555,9 +570,17 @@ struct LibraryView: View {
                 }
                 // Light glass info card.
                 VStack(spacing: 3) {
-                    Text(selected.nickname)
-                        .font(.title2.weight(.bold))
-                        .lineLimit(1)
+                    HStack(spacing: 7) {
+                        Text(selected.nickname)
+                            .font(.title2.weight(.bold))
+                            .lineLimit(1)
+                        if !isGuestItem(selected) {
+                            MembershipBadge(
+                                title: accountManager.membershipTitle(for: selected),
+                                provider: selected.provider,
+                                isMember: selected.membership?.membership.isMember == true)
+                        }
+                    }
                     Text(isGuestItem(selected) ? "游客可用 · 搜索播放" : profileMetadata)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -579,6 +602,7 @@ struct LibraryView: View {
                 .padding(.horizontal, 16)
         }
         .padding(.top, 8)
+        .task { await accountManager.refreshMemberships() }
         .onAppear { cacheCurrentPlaylists() }
         .onChange(of: account.libraryRevision) { _ in cacheCurrentPlaylists() }
         // NetEase library refreshes and playlist creation update
@@ -606,7 +630,7 @@ struct LibraryView: View {
         case .kuwo: Color(red: 1.000, green: 0.478, blue: 0.094)      // #FF7A18
         case .migu: Color(red: 0.039, green: 0.424, blue: 1.000)      // #0A6CFF
         case .bilibili: Color(red: 0.984, green: 0.447, blue: 0.600)  // #FB7299
-        case .apple: Color(red: 0.067, green: 0.067, blue: 0.067)     // #111111
+        case .apple: Color(red: 0.98, green: 0.18, blue: 0.28)       // Apple Music pink-red
         }
     }
 
@@ -949,12 +973,8 @@ struct LibraryView: View {
                     ZStack(alignment: .bottomTrailing) {
                         // Blur & desaturate ONLY the avatar image so the badge stays crisp.
                         CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
-                            ZStack {
-                                Circle().fill(colorFor(item.provider).opacity(0.16))
-                                Text(String(item.nickname.prefix(1)))
-                                    .font(.system(size: 34, weight: .semibold))
-                                    .foregroundStyle(colorFor(item.provider))
-                            }
+                            AccountAvatarPlaceholder(provider: item.provider,
+                                                     nickname: item.nickname, size: 92)
                         }
                         .frame(width: 92, height: 92)
                         .saturation(0.55 + 0.45 * depth)

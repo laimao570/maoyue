@@ -106,7 +106,7 @@ struct NowPlayingSplitColumnPlanTests {
                     "cover": plan.coverSize, "scale": plan.scale, "topPadding": plan.topPadding,
                     "artworkGap": plan.artworkGap, "metadataHeight": plan.metadataHeight,
                     "metadataGap": plan.metadataGap, "progressHeight": plan.progressHeight,
-                    "progressGap": plan.progressGap, "transportHeight": plan.transportHeight,
+                    "transportHeight": plan.transportHeight,
                     "transportGap": plan.transportGap, "volumeHeight": plan.volumeHeight,
                     "showsVolume": plan.showsVolume, "footerGap": plan.footerGap,
                     "footerHeight": plan.footerHeight,

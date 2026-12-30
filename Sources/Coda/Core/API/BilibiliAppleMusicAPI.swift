@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 #if canImport(MusicKit)
 import MusicKit
 #endif
@@ -914,8 +915,10 @@ final class AppleMusicAPI: @unchecked Sendable {
     }
 
     static func artwork(_ value: Any?) -> URL? {
-        // artworkUrl100 is 100x100; the same CDN serves 600x600.
-        baHTTPS(baString(value).replacingOccurrences(of: "100x100", with: "600x600"))
+        // artworkUrl100 is 100x100; the same mzstatic CDN serves up to
+        // 3000x3000. Store the highest tier; resizedImageURL tiers it
+        // back down for list rows, poster gets the full 3000.
+        baHTTPS(baString(value).replacingOccurrences(of: "100x100", with: "3000x3000"))
     }
 
     static func song(_ row: [String: Any], storefront: String) -> ProviderSong? {
@@ -1093,24 +1096,74 @@ final class AppleMusicAPI: @unchecked Sendable {
         throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 授权")
     }
 
-    /// Subscription state for the membership line; nil = cannot tell.
-    func subscriptionMembership() async -> MusicMembership? {
+    /// What MusicKit can actually tell us about the subscription.
+    /// `MusicSubscription` exposes exactly three capabilities —
+    /// `canPlayCatalogContent` (an active subscription, trial and family
+    /// included), `canBecomeSubscriber` (offer eligibility) and
+    /// `hasCloudLibraryEnabled` (iCloud Music Library writes). There is
+    /// no nickname, avatar or expiry date to read, so none is shown;
+    /// only `canPlayCatalogContent` proves 订阅会员, the other two must
+    /// not be read as membership (an iTunes Match user has cloud
+    /// library without an Apple Music subscription).
+    enum SubscriptionState {
+        case subscribed
+        case notSubscribed
+        case unauthorized
+        case unsupported
+        case failed
+    }
+
+    func subscriptionState() async -> SubscriptionState {
         #if canImport(MusicKit)
-        if #available(iOS 16.0, macOS 13.0, *), isAuthorized,
-           let subscription = try? await MusicSubscription.current {
-            return subscription.canPlayCatalogContent ? .appleMusic : .none
+        if #available(iOS 16.0, macOS 13.0, *) {
+            guard isAuthorized else { return .unauthorized }
+            do {
+                let subscription = try await MusicSubscription.current
+                return subscription.canPlayCatalogContent ? .subscribed : .notSubscribed
+            } catch {
+                return .failed
+            }
         }
         #endif
-        return nil
+        return .unsupported
+    }
+
+    /// Subscription state for the membership line; nil = cannot tell
+    /// (unauthorized, unsupported system, or the check itself failed).
+    func subscriptionMembership() async -> MusicMembership? {
+        switch await subscriptionState() {
+        case .subscribed: return .appleMusic
+        case .notSubscribed: return .none
+        case .unauthorized, .unsupported, .failed: return nil
+        }
     }
 
     #if canImport(MusicKit)
+    /// Artwork URL at a usable size, or nil when the item has no artwork.
+    /// `Artwork.url(width:height:)` returns nil when the requested size
+    /// exceeds the artwork's maximum, and library (user/system) playlist
+    /// artwork is often smaller than catalog song artwork — asking every
+    /// playlist for 600x600 silently produced no cover at all while the
+    /// song rows (large catalog artwork) looked fine. Clamp to the
+    /// artwork's own maximum and step down before giving up.
+    @available(iOS 16.0, macOS 13.0, *)
+    private static func artworkURL(_ artwork: Artwork?, preferred: Int = 3000) -> URL? {
+        guard let artwork else { return nil }
+        for tier in [preferred, 300, 160] {
+            let width = min(tier, artwork.maximumWidth)
+            let height = min(tier, artwork.maximumHeight)
+            guard width > 0, height > 0 else { continue }
+            if let url = artwork.url(width: width, height: height) { return url }
+        }
+        return nil
+    }
+
     @available(iOS 16.0, macOS 13.0, *)
     private static func librarySong(_ song: Song) -> ProviderSong {
         ProviderSong(
             id: Int(song.id.rawValue) ?? 0, name: song.title, artists: song.artistName,
             album: song.albumTitle ?? "",
-            coverURL: song.artwork?.url(width: 600, height: 600),
+            coverURL: artworkURL(song.artwork),
             duration: song.duration ?? 0, source: .apple,
             apple: AppleTrackReference(trackID: song.id.rawValue,
                                        artistID: nil, storefront: "CN"),
@@ -1125,15 +1178,37 @@ final class AppleMusicAPI: @unchecked Sendable {
         }
         #if canImport(MusicKit)
         if #available(iOS 16.0, macOS 13.0, *) {
-            let response = try await MusicLibraryRequest<Playlist>().response()
+            let response: MusicLibraryResponse<Playlist>
+            do {
+                response = try await MusicLibraryRequest<Playlist>().response()
+            } catch {
+                throw homeError("我的歌单", error)
+            }
             var playlists: [ProviderPlaylist] = []
             for item in response.items {
                 // Track count only when the playlist actually loads its
                 // tracks; an unloadable one reports 0 rather than a guess.
                 let detailed = try? await item.with([.tracks])
+                // Own artwork first (clamped to its maximum size). Library
+                // playlists — 「喜爱歌曲」 and other user/system lists —
+                // often carry no artwork of their own (the Music app's
+                // mosaic is not exposed), so fall back to the first track
+                // cover from the tracks already loaded for the count.
+                // Without this the list card and the detail hero both
+                // showed the grey music-note placeholder.
+                var coverURL = Self.artworkURL(detailed?.artwork ?? item.artwork)
+                if coverURL == nil {
+                    for track in detailed?.tracks ?? [] {
+                        if case .song(let song) = track,
+                           let cover = Self.artworkURL(song.artwork) {
+                            coverURL = cover
+                            break
+                        }
+                    }
+                }
                 var playlist = ProviderPlaylist(
                     id: 0, name: item.name,
-                    coverURL: item.artwork?.url(width: 600, height: 600),
+                    coverURL: coverURL,
                     trackCount: detailed?.tracks?.count ?? 0, source: .apple)
                 playlist.applePlaylistID = item.id.rawValue
                 playlist.ownerID = Self.libraryUserID
@@ -1163,7 +1238,10 @@ final class AppleMusicAPI: @unchecked Sendable {
             }
             var playlist = ProviderPlaylist(
                 id: 0, name: item.name,
-                coverURL: item.artwork?.url(width: 600, height: 600),
+                // Own artwork first, else the first track cover (same
+                // fallback as the playlist list, so card and hero agree).
+                coverURL: Self.artworkURL(detailed.artwork ?? item.artwork)
+                    ?? songs.compactMap(\.coverURL).first,
                 trackCount: songs.count, source: .apple)
             playlist.applePlaylistID = id
             playlist.ownerID = Self.libraryUserID
@@ -1183,16 +1261,188 @@ final class AppleMusicAPI: @unchecked Sendable {
         }
         #if canImport(MusicKit)
         if #available(iOS 16.0, macOS 13.0, *) {
-            var request = MusicRecentlyPlayedRequest<Song>()
-            request.limit = max(1, min(limit, 100))
-            let response = try await request.response()
-            let now = Date()
-            return response.items.enumerated().map { index, song in
-                (Self.librarySong(song), now.addingTimeInterval(-Double(index)))
+            do {
+                var request = MusicRecentlyPlayedRequest<Song>()
+                request.limit = max(1, min(limit, 100))
+                let response = try await request.response()
+                let now = Date()
+                return response.items.enumerated().map { index, song in
+                    (Self.librarySong(song), now.addingTimeInterval(-Double(index)))
+                }
+            } catch {
+                throw homeError("最近播放", error)
             }
         }
         #endif
         throw BilibiliAppleError.business("当前系统版本不支持读取 Apple Music 最近播放")
+    }
+
+    // MARK: Home recommendations (MusicKit personal + catalog charts)
+    //
+    // The home page used to have no Apple shelf at all: no slot was
+    // registered and homeDiscovery returned empty, while the toplists
+    // module still fired and failed on every refresh — a blank page
+    // behind a permanent 「部分推荐刷新失败」 banner (2026-12-31 真机）.
+    // Personal recommendations and catalog charts are the real MusicKit
+    // equivalents of the other platforms' 推荐歌单 / 热门歌曲 / 排行榜；
+    // each is fetched independently so one failure never blanks the rest.
+
+    private static let homeLog = Logger(subsystem: "com.maoyue.app", category: "apple-home")
+
+    enum AuthorizationState { case authorized, notDetermined, denied, restricted, unsupported }
+
+    var authorizationState: AuthorizationState {
+        #if canImport(MusicKit)
+        if #available(iOS 16.0, macOS 13.0, *) {
+            switch MusicAuthorization.currentStatus {
+            case .authorized: return .authorized
+            case .denied: return .denied
+            case .restricted: return .restricted
+            case .notDetermined: return .notDetermined
+            @unknown default: return .notDetermined
+            }
+        }
+        #endif
+        return .unsupported
+    }
+
+    /// Home reads need the system grant (catalog included); say which
+    /// state blocks them instead of surfacing a raw MusicKit error.
+    private func requireAuthorized() throws {
+        switch authorizationState {
+        case .authorized: return
+        case .denied:
+            throw BilibiliAppleError.business("Apple Music 授权已被拒绝，请在系统设置中允许后重试")
+        case .restricted:
+            throw BilibiliAppleError.business("此设备限制了 Apple Music 访问，无法读取推荐")
+        case .notDetermined:
+            throw BilibiliAppleError.business("Apple Music 未授权，授权后可查看推荐、我的歌单与最近播放")
+        case .unsupported:
+            throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 授权")
+        }
+    }
+
+    /// Plain-language failure for the shelf, with the error domain/code
+    /// kept in the message and the full type in the diagnostic log.
+    private func homeError(_ operation: String, _ error: Error) -> Error {
+        if error is CancellationError { return error }
+        let nsError = error as NSError
+        Self.homeLog.error("Apple home \(operation, privacy: .public) failed: \(String(describing: type(of: error)), privacy: .public) \(nsError.domain, privacy: .public) \(nsError.code) \(error.localizedDescription, privacy: .public)")
+        if authorizationState != .authorized {
+            return BilibiliAppleError.business("Apple Music 未授权，授权后可查看推荐、我的歌单与最近播放")
+        }
+        return BilibiliAppleError.business("Apple Music \(operation)加载失败（\(nsError.domain) \(nsError.code)），请重试")
+    }
+
+    #if canImport(MusicKit)
+    @available(iOS 16.0, macOS 13.0, *)
+    private static func catalogPlaylist(_ item: Playlist) -> ProviderPlaylist {
+        var playlist = ProviderPlaylist(
+            id: 0, name: item.name,
+            coverURL: artworkURL(item.artwork),
+            trackCount: 0, source: .apple)
+        playlist.applePlaylistID = item.id.rawValue
+        playlist.isOwned = false
+        return playlist
+    }
+    #endif
+
+    /// 为你推荐歌单：MusicKit 个性化推荐里的歌单组（去重、保序）。
+    func personalRecommendationPlaylists(limit: Int = 30) async throws -> [ProviderPlaylist] {
+        try requireAuthorized()
+        #if canImport(MusicKit)
+        if #available(iOS 16.0, macOS 13.0, *) {
+            do {
+                var request = MusicPersonalRecommendationsRequest()
+                request.limit = max(1, min(limit, 30))
+                let response = try await request.response()
+                var seen = Set<String>()
+                var playlists: [ProviderPlaylist] = []
+                for recommendation in response.recommendations {
+                    for item in recommendation.items {
+                        guard case .playlist(let playlist) = item,
+                              seen.insert(playlist.id.rawValue).inserted else { continue }
+                        playlists.append(Self.catalogPlaylist(playlist))
+                    }
+                }
+                return Array(playlists.prefix(max(1, limit)))
+            } catch {
+                throw homeError("推荐歌单", error)
+            }
+        }
+        #endif
+        throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 推荐")
+    }
+
+    /// 热门歌曲：当前 storefront 的目录歌曲榜（most-played）。
+    func catalogChartSongs(limit: Int = 30) async throws -> [ProviderSong] {
+        try requireAuthorized()
+        #if canImport(MusicKit)
+        if #available(iOS 16.0, macOS 13.0, *) {
+            do {
+                var request = MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Song.self])
+                request.limit = max(1, min(limit, 100))
+                let response = try await request.response()
+                guard let chart = response.songCharts.first else { return [] }
+                return chart.items.prefix(max(1, limit)).map(Self.librarySong)
+            } catch {
+                throw homeError("热门歌曲", error)
+            }
+        }
+        #endif
+        throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 榜单")
+    }
+
+    /// 排行榜歌单：当前 storefront 的目录歌单榜，作排行榜与推荐兜底。
+    func catalogChartPlaylists(limit: Int = 30) async throws -> [ProviderPlaylist] {
+        try requireAuthorized()
+        #if canImport(MusicKit)
+        if #available(iOS 16.0, macOS 13.0, *) {
+            do {
+                var request = MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Playlist.self])
+                request.limit = max(1, min(limit, 100))
+                let response = try await request.response()
+                guard let chart = response.playlistCharts.first else { return [] }
+                return chart.items.prefix(max(1, limit)).map(Self.catalogPlaylist)
+            } catch {
+                throw homeError("排行榜", error)
+            }
+        }
+        #endif
+        throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 榜单")
+    }
+
+    /// 目录歌单详情（个性化推荐 / 榜单歌单不在资料库里，走目录请求）。
+    func catalogPlaylistSongs(id: String) async throws -> (playlist: ProviderPlaylist, songs: [ProviderSong]) {
+        try requireAuthorized()
+        #if canImport(MusicKit)
+        if #available(iOS 16.0, macOS 13.0, *) {
+            do {
+                var request = MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: MusicItemID(id))
+                request.properties = [.tracks]
+                let response = try await request.response()
+                guard let item = response.items.first else {
+                    throw MusicProviderError.missingTrack
+                }
+                let detailed = try await item.with([.tracks])
+                var songs: [ProviderSong] = []
+                for track in detailed.tracks ?? [] {
+                    if case .song(let song) = track { songs.append(Self.librarySong(song)) }
+                }
+                var playlist = Self.catalogPlaylist(item)
+                if playlist.coverURL == nil {
+                    playlist.coverURL = Self.artworkURL(detailed.artwork)
+                        ?? songs.compactMap(\.coverURL).first
+                }
+                return (playlist, songs)
+            } catch let error as MusicProviderError {
+                throw error
+            } catch {
+                throw homeError("歌单", error)
+            }
+        }
+        #endif
+        throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 歌单")
     }
 
     /// Apple guest playback is FairPlay-locked and previewUrl is only a

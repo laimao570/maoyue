@@ -82,6 +82,10 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var playerVoiceOverEnabled
     #endif
     @State private var showLyricsOnMobile = false
+    /// Centre play/pause glyph flashed when the large artwork
+    /// is tapped (transport row removed on every player page).
+    @State private var artworkFlashIcon: String?
+    @State private var artworkFlashTask: Task<Void, Never>?
     /// Live volume while the landscape/iPad slider is dragged; the rail
     /// renders this instead of `player.volume` so the thumb follows the
     /// finger without publishing every tick (see `setVolumeLive`).
@@ -374,7 +378,6 @@ struct NowPlayingView: View {
         init(width: CGFloat) { scale = min(1.15, max(0.95, width / 356)) }
         init(scale: CGFloat) { self.scale = scale }
         var progressHeight: CGFloat { 52 * scale }
-        var progressGap: CGFloat { 24 * scale }
         var transportHeight: CGFloat { 82 * scale }
         var transportGap: CGFloat { 36 * scale }
         var volumeHeight: CGFloat { 32 * scale }
@@ -391,14 +394,17 @@ struct NowPlayingView: View {
                                                  @ViewBuilder utility: () -> Utility) -> some View {
         let metrics = metrics ?? ControlMetrics(width: width)
         return VStack(spacing: 0) {
-            controlLayer(animated: animated, offset: 180, showDelay: 0.025, hideDelay: 0.075) {
-                NowPlayingScrubber(showsRemainingTime: true, rowHeight: metrics.progressHeight,
-                                   trackHeight: metrics.trackHeight)
-            }
-            Color.clear.frame(height: metrics.progressGap)
+            // Scrubber centred where previous/play/next were,
+            // shuffle/repeat flanking it (dropped in landscape).
             controlLayer(animated: animated, offset: 165, showDelay: 0.05, hideDelay: 0.05) {
-                PlayerTransportControls(width: width, height: metrics.transportHeight,
-                                        showsEdgeButtons: showsEdgeButtons, glassStyle: true)
+                PlayerScrubberTransportRow(
+                    width: width, height: metrics.transportHeight,
+                    showsEdgeButtons: showsEdgeButtons, glassStyle: true
+                ) {
+                    NowPlayingScrubber(showsRemainingTime: true,
+                                       rowHeight: metrics.progressHeight,
+                                       trackHeight: metrics.trackHeight)
+                }
             }
             if showsVolume {
                 Color.clear.frame(height: metrics.transportGap)
@@ -413,6 +419,57 @@ struct NowPlayingView: View {
         }
         .frame(width: width)
         .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: Text(player.isPlaying ? "暂停" : "播放")) {
+            togglePlaybackFromArtwork()
+        }
+        .accessibilityAction(named: Text("下一首")) { player.next() }
+        .accessibilityAction(named: Text("上一首")) {
+            if !player.isFMMode { player.previous() }
+        }
+    }
+
+    /// Tap the large artwork to play/pause, flash the centre
+    /// glyph, light haptic on iOS. Swipe skips (artwork sites),
+    /// pull-down dismiss is untouched.
+    private func togglePlaybackFromArtwork() {
+        let wasPlaying = player.isPlaying
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+        player.togglePlayPause()
+        artworkFlashTask?.cancel()
+        withAnimation(reducePlayerMotion ? nil : .easeOut(duration: 0.15)) {
+            artworkFlashIcon = wasPlaying ? "pause.fill" : "play.fill"
+        }
+        artworkFlashTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            withAnimation(reducePlayerMotion ? nil : .easeOut(duration: 0.35)) {
+                artworkFlashIcon = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var artworkFlashOverlay: some View {
+        if let artworkFlashIcon {
+            ZStack {
+                Color.clear
+                    .frame(width: 76, height: 76)
+                    .liquidGlass(.clearInteractive,
+                                 tint: Theme.ColdGlass.glow.opacity(0.05),
+                                 in: Circle())
+                Image(systemName: artworkFlashIcon)
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(Theme.ColdGlass.highlight)
+                    .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                    .offset(x: artworkFlashIcon == "play.fill" ? 2 : 0)
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder
@@ -699,8 +756,7 @@ struct NowPlayingView: View {
         GeometryReader { available in
             let controlsWidth = portraitControlsWidth(availableWidth: width)
             let metrics = ControlMetrics(width: controlsWidth)
-            let controlsHeight = metrics.progressHeight + metrics.progressGap
-                + metrics.transportHeight + metrics.transportGap
+            let controlsHeight = metrics.transportHeight + metrics.transportGap
                 + metrics.volumeHeight + metrics.utilityGap + metrics.utilityHeight
             let coverSize = max(0, min(width,
                 available.size.height - controlsHeight - iPadMetadataHeight - 32))
@@ -754,11 +810,10 @@ struct NowPlayingView: View {
                 // did before the artwork took hit testing.
                 onSwipeNext: expanded ? { player.next() } : nil,
                 onSwipePrevious: expanded ? { player.previous() } : nil,
-                onTap: expanded ? {
-                    if let album = player.currentTrack?.album, album.id != 0 {
-                        openTrackDestination(.album(album.id))
-                    }
-                } : nil)
+                // Tap pauses now (transport row gone); the album
+                // stays reachable from the … menu / metadata.
+                onTap: expanded ? { togglePlaybackFromArtwork() } : nil)
+                .overlay { if expanded { artworkFlashOverlay } }
                 .frame(width: displayedFrame.width, height: displayedFrame.height)
                 .position(x: displayedFrame.midX, y: displayedFrame.midY)
                 .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
@@ -1471,11 +1526,14 @@ struct NowPlayingView: View {
                                        onAddToPlaylist: onAddToPlaylist, onShowComments: showCommentsForCurrentTrack)
                     .frame(height: plan.metadataHeight)
                     .padding(.bottom, plan.metadataGap)
-                NowPlayingScrubber(showsRemainingTime: true, rowHeight: plan.progressHeight,
-                                   trackHeight: trackHeight)
-                    .padding(.bottom, plan.progressGap)
-                PlayerTransportControls(width: controlsWidth, height: plan.transportHeight,
-                                        maxGlyphScale: plan.scale, glassStyle: true)
+                PlayerScrubberTransportRow(
+                    width: controlsWidth, height: plan.transportHeight,
+                    glassStyle: true
+                ) {
+                    NowPlayingScrubber(showsRemainingTime: true,
+                                       rowHeight: plan.progressHeight,
+                                       trackHeight: trackHeight)
+                }
                 if plan.showsVolume {
                     volumeControl(rowHeight: plan.volumeHeight, trackHeight: trackHeight)
                         .padding(.top, plan.transportGap)
@@ -1574,10 +1632,14 @@ struct NowPlayingView: View {
                                        movesMoreToDeviceRow: true, showsMoreBesideFavorite: true,
                                        onAddToPlaylist: togglePlaylistPanel, onShowComments: showCommentsForCurrentTrack)
             }
-            NowPlayingScrubber(showsRemainingTime: true, rowHeight: metrics.progressHeight,
-                               trackHeight: metrics.trackHeight)
-                .frame(width: width)
-            PlayerTransportControls(width: width, glassStyle: true)
+            PlayerScrubberTransportRow(
+                width: width, height: metrics.transportHeight,
+                glassStyle: true
+            ) {
+                NowPlayingScrubber(showsRemainingTime: true,
+                                   rowHeight: metrics.progressHeight,
+                                   trackHeight: metrics.trackHeight)
+            }
             volumeControl(rowHeight: metrics.volumeHeight, trackHeight: metrics.trackHeight)
             HStack {
                 CurrentPlaybackDeviceButton(showsName: false)
@@ -1595,7 +1657,42 @@ struct NowPlayingView: View {
 
     private func artworkView(size: CGFloat, cornerRadius: CGFloat? = nil) -> some View {
         Group {
-            if let album = player.currentTrack?.album, album.id != 0, !album.name.isEmpty {
+            if size > 120 {
+                // Large artwork on iPad/landscape/Mac, same as
+                // the phone page: tap plays/pauses (centre glyph
+                // flashes, vinyl stops/starts with playback),
+                // swipe left/right skips. The album stays
+                // reachable from the … menu / metadata links.
+                artworkSurface(size: size, cornerRadius: cornerRadius)
+                    .overlay { artworkFlashOverlay }
+                    .contentShape(Rectangle())
+                    .onTapGesture { togglePlaybackFromArtwork() }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 18)
+                            .onEnded { value in
+                                let x = value.translation.width
+                                let y = value.translation.height
+                                guard abs(x) >= 64,
+                                      abs(x) > abs(y) * 1.5 else { return }
+                                if x < 0 {
+                                    player.next()
+                                } else if !player.isFMMode {
+                                    player.previous()
+                                }
+                            })
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+                    .accessibilityHint("点按播放或暂停，左右滑动切歌")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("iPadPlayPauseButton")
+                    .accessibilityAction { togglePlaybackFromArtwork() }
+                    .accessibilityAction(named: Text("下一首")) {
+                        player.next()
+                    }
+                    .accessibilityAction(named: Text("上一首")) {
+                        if !player.isFMMode { player.previous() }
+                    }
+            } else if let album = player.currentTrack?.album, album.id != 0, !album.name.isEmpty {
                 Button {
                     openTrackDestination(.album(album.id))
                 } label: {
@@ -1677,7 +1774,7 @@ struct NowPlayingView: View {
                     Button("重新加载") {
                         Task { await player.loadCurrentLyricsIfNeeded() }
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                     .tint(.white)
                 } else {
                     ProgressView().controlSize(.small).tint(.white)

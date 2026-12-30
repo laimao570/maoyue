@@ -270,6 +270,9 @@ struct ProviderPlaylist: Identifiable, Hashable, Codable, Sendable {
     var kugouTags: String? = nil
     var kugouSort: Int? = nil
     var ownerID: String? = nil
+    /// Playlist creator's avatar when the platform payload carries it
+    /// (NetEase creator.avatarUrl today; others fill in as verified).
+    var creatorAvatarURL: String? = nil
     var isOwned: Bool? = nil
     var isSubscribed: Bool? = nil
     let id: Int
@@ -299,6 +302,8 @@ struct ProviderPlaylist: Identifiable, Hashable, Codable, Sendable {
         let pic = json["coverImgUrl"] as? String ?? json["picUrl"] as? String ?? ""
         coverURL = pic.isEmpty ? nil : URL(string: pic)
         creatorName = (json["creator"] as? [String: Any])?["nickname"] as? String ?? ""
+        creatorAvatarURL = ((json["creator"] as? [String: Any])?["avatarUrl"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 }
         specialType = json["specialType"] as? Int ?? 0
         source = .netease
     }

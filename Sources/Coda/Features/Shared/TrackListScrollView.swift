@@ -593,6 +593,7 @@ struct MusicLibraryHeader: View {
 
     @State private var searchFocused = false
     @EnvironmentObject private var account: AccountStore
+    var phoneLayout = PhonePageLayout()
 
     var body: some View {
         PlaylistHeader(
@@ -601,7 +602,9 @@ struct MusicLibraryHeader: View {
             avatarURL: account.profile?.avatarUrl,
             metadataText: subtitle.map { "\(tracks.count) 首歌曲 · \($0)" } ?? "\(tracks.count) 首歌曲",
             filter: $filter, searchFocused: $searchFocused,
-            searchPlaceholder: String(localized: "搜索歌曲")
+            searchPlaceholder: String(localized: "搜索歌曲"),
+            dynamicTrack: tracks.first,
+            posterMoreMenu: { AnyView(moreActions) }
         ) {
             playlistActions()
         }
@@ -613,7 +616,8 @@ struct MusicLibraryHeader: View {
             isSaved: false, canSave: upload != nil && account.isLoggedIn, canPlay: !tracks.isEmpty,
             isSaving: isUploading, onToggleSaved: { upload?() }, onPlayAll: play,
             leadingIcon: isUploading ? "arrow.triangle.2.circlepath" : "square.and.arrow.up",
-            showsSaveButton: upload != nil, saveAccessibilityLabel: isUploading ? String(localized: "正在上传…") : String(localized: "上传音乐"),
+            showsSaveButton: upload != nil, showsMoreButton: !phoneLayout.isEnabled,
+            saveAccessibilityLabel: isUploading ? String(localized: "正在上传…") : String(localized: "上传音乐"),
             saveAccessibilityIdentifier: "cloud-upload", horizontalPadding: horizontalPadding
         ) {
             Menu { moreActions } label: { PlaylistMoreLabel() }

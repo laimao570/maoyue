@@ -71,6 +71,20 @@ struct ImageThumbnailTests {
         #expect(apple.path.hasSuffix("/1536x1536bb.jpg"))
     }
 
+    @Test func posterRequestsFetchHighestTierPerPlatform() throws {
+        // Playlist poster header asks resizedImageURL(3000): each CDN
+        // must answer with its highest supported tier, never a thumb.
+        let netease = try #require("https://p1.music.126.net/cover.jpg?param=140y140".resizedImageURL(3000))
+        #expect(netease.query == nil) // no param = original upload
+        #expect(netease.localImagePixelLimit == 2048) // decode still bounded
+        let apple = try #require("https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/ab/cd/300x300bb.jpg".resizedImageURL(3000))
+        #expect(apple.path.hasSuffix("/3000x3000bb.jpg"))
+        let bilibili = try #require("https://i0.hdslb.com/bfs/archive/cover.jpg@672w_378h_1c.jpg".resizedImageURL(3000))
+        #expect(bilibili.path == "/bfs/archive/cover.jpg") // original, no recipe
+        let bilibiliRow = try #require("https://i0.hdslb.com/bfs/archive/cover.jpg@672w_378h_1c.jpg".resizedImageURL(128))
+        #expect(bilibiliRow.path.hasSuffix("@672w_378h_1c.jpg")) // rows keep thumb
+    }
+
     #if os(macOS)
     @Test func qishuiThumbnailsReuseOriginalDiskCacheWithoutChangingTheCDNRequest() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

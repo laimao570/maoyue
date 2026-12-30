@@ -979,7 +979,7 @@ struct SidebarDestinationView: View {
             Text("登录后查看你喜欢的音乐")
                 .font(.headline)
             Button("登录") { openLogin() }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .tint(Theme.accent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

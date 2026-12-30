@@ -58,7 +58,7 @@ struct ProfileFollowListView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button("重试") { Task { await load(reset: true) } }
-                            .buttonStyle(.bordered)
+                            .compatGlassButtonStyle()
                     }
                     .padding()
                 } else if users.isEmpty {

@@ -3,9 +3,12 @@ import SwiftUI
 import AppKit
 #endif
 
-/// One material recipe for navigation and playback chrome on every platform.
-/// Native Liquid Glass owns its lighting on OS 26+. Older systems use a live
-/// backdrop material with a translucent face and directional edge highlights.
+/// One glass recipe for navigation and playback chrome on every platform.
+/// Native Liquid Glass owns its lighting on OS 26+ (赖猫软件源 standard,
+/// 2026-12-31: native glassEffect, extremely clear, coloured halo, never
+/// blur/frosted material passed off as glass). Older systems get an
+/// explicitly non-glass fallback: a clear translucent tint plus a
+/// blue-violet-pink rim, no backdrop material.
 enum GlassSurfaceStyle {
     static let lightFaceOpacity = 0.10
     static let darkFaceOpacity = 0.14
@@ -68,19 +71,23 @@ struct LegacyGlassBackground<S: Shape>: View {
             .overlay {
                 shape.fill(LinearGradient(
                     colors: [Theme.ColdGlass.highlight.opacity(dark ? 0.10 : 0.20),
-                             Theme.ColdGlass.glow.opacity(0.03),
+                             Theme.ColdGlass.glow.opacity(0.05),
+                             Theme.ColdGlass.haloViolet.opacity(0.04),
+                             Theme.ColdGlass.haloPink.opacity(0.03),
                              .black.opacity(dark ? 0.06 : 0.02)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             .overlay { spotlight(dark: dark) }
             .overlay {
-                // Keep the edge inside the surface even for a capsule or circle.
-                shape.stroke(LinearGradient(
-                    colors: [.white.opacity(min(0.85, GlassSurfaceStyle.highlightOpacity(dark: dark)
-                                                + (tier.isClear ? 0.18 : 0))),
-                             .white.opacity(dark ? 0.04 : 0.10),
-                             .white.opacity(dark ? 0.14 : 0.30)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                // Coloured halo rim (blue-violet-pink), kept inside the
+                // surface even for a capsule or circle; the soft shadow
+                // is the outer glow. Fallback only — native glass gets
+                // the same rim behind `glassEffect` below.
+                shape.stroke(Theme.ColdGlass.haloGradient(
+                    opacity: min(0.85, GlassSurfaceStyle.highlightOpacity(dark: dark)
+                                 + (tier.isClear ? 0.18 : 0.1))), lineWidth: 1.5)
+                    .shadow(color: Theme.ColdGlass.glow.opacity(dark ? 0.35 : 0.45),
+                            radius: tier.isClear ? 7 : 12, y: 2)
                     .clipShape(shape)
             }
             .allowsHitTesting(false)
@@ -111,7 +118,12 @@ struct LegacyGlassBackground<S: Shape>: View {
         // diffused and grey than iOS's. Keep this surface self-contained.
         shape.fill(Color(nsColor: .windowBackgroundColor))
         #else
-        shape.fill(.ultraThinMaterial)
+        // Pre-iOS 26 fallback, explicitly not glass and not frosted
+        // material: a clear translucent tint (slightly stronger than
+        // the old material's face so text stays readable without
+        // backdrop blur) under the gradient + halo rim above.
+        shape.fill(colorScheme == .dark
+                   ? Color.black.opacity(0.26) : Color.white.opacity(0.52))
         #endif
     }
 
@@ -367,18 +379,33 @@ private struct CompatibleGlassSurface<S: Shape>: ViewModifier {
         #elseif os(macOS)
         if #available(macOS 26.0, *) {
             content.glassEffect(nativeGlass, in: shape)
+                .background { haloRim }
         } else {
             content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         }
         #elseif os(iOS)
         if #available(iOS 26.0, *) {
             content.glassEffect(nativeGlass, in: shape)
+                .background { haloRim }
         } else {
             content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         }
         #else
         content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         #endif
+    }
+
+    /// Stronger coloured halo for native glass: a blue-violet-pink rim
+    /// stroke plus a soft glow behind the glass edge. Drawn in the
+    /// background so it never changes layout; the glass itself stays
+    /// extremely clear (clear tier for controls/badges, regular only
+    /// for large panels/chrome where text needs the native surface).
+    private var haloRim: some View {
+        shape.stroke(Theme.ColdGlass.haloGradient(), lineWidth: 1.5)
+            .shadow(color: Theme.ColdGlass.glow.opacity(0.45),
+                    radius: tier.isClear ? 7 : 12, y: 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     #if compiler(>=6.2) && (os(macOS) || os(iOS))
@@ -447,7 +474,10 @@ struct FloatingGlassSurface<S: Shape>: ViewModifier {
     private func nativeSurface(_ content: Content) -> some View {
         content.compatGlass(in: shape)
             .clipShape(shape)
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.09), radius: 12, y: 4)
+            // Coloured halo glow instead of a plain black shadow
+            // (赖猫软件源 standard: stronger coloured halo).
+            .shadow(color: Theme.ColdGlass.glow.opacity(colorScheme == .dark ? 0.40 : 0.50),
+                    radius: 14, y: 4)
     }
 }
 

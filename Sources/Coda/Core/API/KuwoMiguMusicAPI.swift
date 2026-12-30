@@ -204,7 +204,7 @@ final class KuwoMusicAPI: @unchecked Sendable {
             guard !id.isEmpty, !name.isEmpty else { return nil }
             var playlist = ProviderPlaylist(
                 id: Int(id) ?? 0, name: name,
-                coverURL: kmHTTPS(kmString(row["img"] ?? row["pic"] ?? row["img700"])),
+                coverURL: kmHTTPS([row["img700"], row["img"], row["pic"]].map(kmString).first { !$0.isEmpty } ?? ""),
                 trackCount: Int(kmString(row["total"] ?? row["songnum"])) ?? 0, source: .kuwo)
             playlist.kuwoPlaylistID = id
             return playlist
@@ -594,7 +594,7 @@ final class MiguMusicAPI: @unchecked Sendable {
             id: Int(kmString(row["songId"])) ?? 0, name: name,
             artists: artists.map(\.name).joined(separator: " / "),
             album: kmClean(row["album"]),
-            coverURL: cover(kmString(row["img1"] ?? row["img2"] ?? row["img3"])),
+            coverURL: cover([row["img1"], row["img2"], row["img3"]].map(kmString).first { !$0.isEmpty } ?? ""),
             duration: seconds, source: .migu,
             migu: MiguTrackReference(contentID: contentID,
                                      copyrightID: kmString(row["copyrightId"]).isEmpty ? nil : kmString(row["copyrightId"]),

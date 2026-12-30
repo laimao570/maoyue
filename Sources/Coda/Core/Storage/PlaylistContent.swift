@@ -173,6 +173,10 @@ final class PlaylistContent: ObservableObject {
             let known = Dictionary((tracks + response.songs).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             tracks = (self.detail?.trackIds ?? []).compactMap { known[$0.id] }
                 .filter { !reducedRecommendationIDs.contains($0.id) && !removedTrackIDs.contains($0.id) }
+            // The hero cover falls back to loaded tracks; keep detail.tracks
+            // in step while pages arrive or a coverless playlist stays grey
+            // even after its songs (with covers) have loaded.
+            if self.detail?.coverURL == nil { self.detail?.tracks = tracks }
             merge(privileges: response.privileges)
             await save(scope: scope, token: token)
         }

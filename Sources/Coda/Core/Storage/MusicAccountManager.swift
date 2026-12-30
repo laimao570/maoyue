@@ -283,10 +283,32 @@ final class MusicAccountManager: ObservableObject {
     }
 
     /// Membership line shown under an account in settings and the sidebar.
+    /// Apple Music gets its own wording: MusicKit only answers whether the
+    /// subscription can play catalog content (no nickname, avatar or expiry
+    /// date is exposed), so the states are 订阅会员 / 未订阅 / 订阅核验失败
+    /// instead of the generic 会员状态未知.
     func membershipTitle(for item: MusicAccount) -> String {
-        if refreshingMembershipIDs.contains(item.id), item.membership == nil { return "查询中…" }
-        let title = item.membership?.membership.rawValue ?? MusicMembership.unknown.rawValue
-        return failedMembershipIDs.contains(item.id) && item.membership != nil ? title + "（待更新）" : title
+        let failed = failedMembershipIDs.contains(item.id)
+        if refreshingMembershipIDs.contains(item.id), item.membership == nil {
+            return item.provider == .apple ? "订阅核验中…" : "查询中…"
+        }
+        guard let membership = item.membership?.membership else {
+            if item.provider == .apple {
+                return failed ? "订阅核验失败" : "订阅状态未知"
+            }
+            return MusicMembership.unknown.rawValue
+        }
+        let title: String
+        if item.provider == .apple {
+            switch membership {
+            case .appleMusic: title = membership.displayTitle
+            case .none: title = "未订阅"
+            default: title = "订阅状态未知"
+            }
+        } else {
+            title = membership.displayTitle
+        }
+        return failed ? title + "（待更新）" : title
     }
     /// Whether the active platform is already being browsed without an account.
     func isBrowsingAsGuest(_ provider: MusicProvider) -> Bool {

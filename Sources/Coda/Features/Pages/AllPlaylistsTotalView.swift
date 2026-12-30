@@ -97,6 +97,8 @@ struct AllPlaylistsTotalView: View {
     }
 
     @State private var rows: [Row] = []
+    @State private var filter = ""
+    @State private var searchFocused = false
     @State private var loadedCount = 0
     @State private var failedCount = 0
     @State private var isLoading = false
@@ -106,32 +108,51 @@ struct AllPlaylistsTotalView: View {
 
     private var totalTrackCount: Int { entries.reduce(0) { $0 + $1.playlist.trackCount } }
 
+    private var displayedRows: [Row] {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return rows }
+        return rows.filter {
+            $0.track.name.localizedCaseInsensitiveContains(query)
+                || $0.track.artistNames.localizedCaseInsensitiveContains(query)
+                || $0.track.album.name.localizedCaseInsensitiveContains(query)
+                || $0.playlistName.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var currentAccount: MusicAccount? {
+        accountManager.accounts.first { $0.id == accountManager.currentID }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("全部歌单总和")
-                        .font(.title2.weight(.bold))
-                    Text(headerSubtitle)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-
-                if !rows.isEmpty {
-                    Button {
-                        if let first = rows.first { play(first) }
-                    } label: {
-                        Label("播放全部", systemImage: "play.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color(red: 0.10, green: 0.43, blue: 0.88), in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 16)
+                // Same full-bleed poster header as every playlist detail:
+                // first merged track's cover is the poster (its official
+                // dynamic cover may play), search lives in the poster
+                // "…" menu, 重新合并 rides along in that menu too.
+                PlaylistHeader(
+                    artworkURL: rows.first.flatMap { CoverFallbackResolver.ownCoverURLString($0.track) },
+                    title: String(localized: "全部歌单总和"),
+                    subtitle: currentAccount?.nickname ?? String(localized: "我的音乐"),
+                    avatarURL: currentAccount?.avatarURL,
+                    metadataText: headerSubtitle,
+                    filter: $filter, searchFocused: $searchFocused,
+                    dynamicTrack: rows.first?.track,
+                    posterMoreMenu: { AnyView(
+                        Button {
+                            Task { await load(force: true) }
+                        } label: {
+                            Label("重新合并", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(isLoading)
+                    ) }
+                ) {
+                    PlaylistPrimaryActions(
+                        isSaved: false, canSave: false, canPlay: !rows.isEmpty,
+                        isSaving: false, onToggleSaved: {},
+                        onPlayAll: { if let first = rows.first { play(first) } },
+                        showsSaveButton: false, showsMoreButton: false
+                    ) { EmptyView() }
                 }
 
                 if isLoading {
@@ -154,8 +175,15 @@ struct AllPlaylistsTotalView: View {
                     .padding(.horizontal, 16)
                 }
 
+                if !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("找到 \(displayedRows.count) 首匹配歌曲")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                }
+
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(displayedRows.enumerated()), id: \.element.id) { index, row in
                         TrackRow(track: row.track, index: index + 1,
                                  trailingText: row.provider.name,
                                  isBrowseOnly: true) {
@@ -167,7 +195,13 @@ struct AllPlaylistsTotalView: View {
                 PlayerClearanceSpacer()
             }
         }
-        .navigationTitle("全部歌单总和")
+        .modifier(DetailArtworkBackground(
+            artworkURL: rows.first.flatMap { CoverFallbackResolver.ownCoverURLString($0.track) }))
+        .musicLibraryNavigationTitle(String(localized: "全部歌单总和"), enabled: true)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
         .task { if !didLoad { await load() } }
     }
 

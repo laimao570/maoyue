@@ -524,16 +524,41 @@ struct PlaylistDetailView: View {
         }
     }
 
+    /// 画圈处头像：创建者本人头像。平台歌单转模型时 creator 常只带
+    /// 昵称不带头像（灰色占位根因），依次兜底：creator 头像 → 自己的
+    /// 歌单用当前账号头像 → 浏览他人账号用那个账号的头像。都拿不到
+    /// 才占位，不拿歌手图冒充创建者。
+    private func creatorAvatarURL(_ detail: PlaylistDetail) -> String? {
+        if let avatar = detail.creator?.avatarUrl, !avatar.isEmpty { return avatar }
+        if isOwnPlaylist || isLikedPlaylist, let avatar = account.profile?.avatarUrl,
+           !avatar.isEmpty { return avatar }
+        if let avatar = browseOwner?.avatarURL, !avatar.isEmpty { return avatar }
+        return nil
+    }
+
+    /// Dynamic poster only when the poster artwork is the first
+    /// track's album cover (no custom playlist cover of its own);
+    /// a custom cover keeps its static poster, signature and all.
+    private func posterDynamicTrack(_ detail: PlaylistDetail) -> Track? {
+        guard let first = detail.firstTrack else { return nil }
+        let own = detail.coverImgUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if own.isEmpty { return first }
+        let trackCover = first.album.picUrl ?? first.platformSong?.coverURL?.absoluteString ?? ""
+        return own == trackCover ? first : nil
+    }
+
     private func collectionHeader(_ detail: PlaylistDetail) -> some View {
         PlaylistHeader(
             artworkURL: detail.coverURL,
             title: detail.name,
             subtitle: detail.creator?.nickname ?? browseOwner?.provider.name ?? account.provider.name,
-            avatarURL: detail.creator?.avatarUrl,
+            avatarURL: creatorAvatarURL(detail),
             metadataText: "\(detail.trackCount) 首歌曲 · \(Formatters.playCount(detail.playCount)) 次播放",
             filter: $model.filter, searchFocused: $searchFocused,
             onArtworkTap: coverTapAction,
-            artworkMenuAccessibilityLabel: String(localized: "更换封面")
+            artworkMenuAccessibilityLabel: String(localized: "更换封面"),
+            dynamicTrack: posterDynamicTrack(detail),
+            posterMoreMenu: { AnyView(playlistMoreMenuItems(detail)) }
         ) {
             detailActions(detail)
         }
@@ -555,13 +580,18 @@ struct PlaylistDetailView: View {
                                 context: .playlist(id: playlistID, name: detail.name))
                 }
             },
+            showsMoreButton: !usesPhoneHeader,
             horizontalPadding: horizontalPadding
         ) {
             playlistMoreMenu(detail)
         }
     }
-    private func playlistMoreMenu(_ detail: PlaylistDetail) -> some View {
-        Menu {
+    /// Menu items shared by the poster "…" (phone) and the action-row
+    /// "…" (wide header). The sheet stays on the wrapper below; on the
+    /// phone the wrapper is still mounted (hidden more button) so the
+    /// 简介 sheet presentation keeps working from the poster menu.
+    @ViewBuilder
+    private func playlistMoreMenuItems(_ detail: PlaylistDetail) -> some View {
                 if let description = detail.description, !description.isEmpty {
                     Button { showFullDescription = true } label: {
                         Label("歌单简介", systemImage: "text.alignleft")
@@ -610,6 +640,11 @@ struct PlaylistDetailView: View {
             DownloadCollectionButton(tracks: model.tracks, owner: "playlist:\(playlistID)", name: detail.name,
                                      enabled: model.canDownloadAll, menuPresentation: true)
             }
+    }
+
+    private func playlistMoreMenu(_ detail: PlaylistDetail) -> some View {
+        Menu {
+            playlistMoreMenuItems(detail)
         } label: {
             PlaylistMoreLabel()
         }

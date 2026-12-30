@@ -54,8 +54,10 @@ enum HomeDiscoverySlot: String, CaseIterable {
 
     /// Slots the platform only fills for signed-in accounts.
     /// QQ radios are personal stations; Qishui radios and the rest are public.
+    /// Apple MusicKit recommendations/charts need the system authorization.
     func requiresLogin(on provider: MusicProvider) -> Bool {
         (provider == .qq && self == .radios) || (provider == .bodian && self == .similarSongs)
+            || provider == .apple
     }
 }
 

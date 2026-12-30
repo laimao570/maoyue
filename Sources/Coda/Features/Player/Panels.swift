@@ -198,12 +198,8 @@ struct QueuePanel: View {
         }
         .frame(width: 340)
         .frame(maxHeight: .infinity)
-        .background(.regularMaterial)
+        .liquidGlass(.regular, in: RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
-        )
     }
 
     private var header: some View {

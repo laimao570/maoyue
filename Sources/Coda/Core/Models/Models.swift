@@ -49,7 +49,8 @@ struct PlaylistCreator: Codable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userId = (try? c.decode(Int.self, forKey: .userId)) ?? 0
         nickname = (try? c.decode(String.self, forKey: .nickname)) ?? ""
-        avatarUrl = try? c.decode(String.self, forKey: .avatarUrl)
+        let avatar = try? c.decode(String.self, forKey: .avatarUrl)
+        avatarUrl = (avatar?.isEmpty == false) ? avatar : nil
     }
 }
 
@@ -170,7 +171,16 @@ struct PlaylistDetail: Codable, Hashable {
     }
 
     var coverURL: String? {
-        PlaylistCoverSource.firstValid([coverImgUrl, firstTrack?.album.picUrl])
+        // Own cover first, then the first track's, then any loaded track's:
+        // library playlists (Apple Music 「喜爱歌曲」 etc.) often have no
+        // cover of their own, and the first track alone may lack one too.
+        // Both cover fields count — platform songs sometimes carry the
+        // cover only in platformSong, with an empty album picUrl.
+        PlaylistCoverSource.firstValid(
+            [coverImgUrl,
+             firstTrack?.album.picUrl,
+             firstTrack?.platformSong?.coverURL?.absoluteString]
+            + tracks.flatMap { [$0.album.picUrl, $0.platformSong?.coverURL?.absoluteString] })
     }
 
     init(summary: PlaylistSummary) {
@@ -289,10 +299,15 @@ struct ArtistSummary: Decodable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
-        picUrl = (try? c.decode(String.self, forKey: .picUrl))
-            ?? (try? c.decode(String.self, forKey: .cover))
-            ?? (try? c.decode(String.self, forKey: .avatar))
-            ?? (try? c.decode(String.self, forKey: .img1v1Url))
+        // Empty string must not block the fallback fields: several
+        // platforms send picUrl:"" with the real avatar in img1v1Url,
+        // which left the circled avatar grey on album pages.
+        picUrl = [try? c.decode(String.self, forKey: .picUrl),
+                  try? c.decode(String.self, forKey: .cover),
+                  try? c.decode(String.self, forKey: .avatar),
+                  try? c.decode(String.self, forKey: .img1v1Url)]
+            .compactMap { $0 }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         albumSize = (try? c.decode(Int.self, forKey: .albumSize)) ?? 0
         musicSize = (try? c.decode(Int.self, forKey: .musicSize)) ?? 0
         briefDesc = try? c.decode(String.self, forKey: .briefDesc)
@@ -597,6 +612,16 @@ extension String {
         // largest supported tier that covers the surface, and bound the
         // local decode with the fragment ImageCache already honours.
         func tier(_ tiers: [Int]) -> Int { tiers.first { $0 >= size } ?? tiers.last ?? size }
+        if host == "hdslb.com" || host.hasSuffix(".hdslb.com") {
+            // Bilibili image CDN: the @<w>w_<h>h suffix is a thumbnail
+            // recipe; dropping it serves the original upload. Only
+            // strip for poster-sized requests, small rows keep theirs.
+            if size >= 800, let at = components.path.firstIndex(of: "@") {
+                components.path = String(components.path[..<at])
+            }
+            components.fragment = "coda-image-pixels=\(size)"
+            return components.url
+        }
         if host == "kugou.com" || host.hasSuffix(".kugou.com") {
             // Kugou serves fixed tiers (…/stdmusic/480/…); an arbitrary
             // 1536 segment can 404 and leave the small preview in place.
@@ -645,7 +670,7 @@ extension String {
             // resize:960:960 construction) can ask for a bigger tier.
             let signed = components.percentEncodedQuery?.contains("x-signature") == true
             if !signed {
-                let px = min(size, 1200)
+                let px = min(size, 2048)
                 components.path = components.path.replacingOccurrences(
                     of: #"resize:\d+:\d+"#, with: "resize:\(px):\(px)",
                     options: .regularExpression)
@@ -682,6 +707,15 @@ extension String {
         var items = components.percentEncodedQuery?.components(separatedBy: "&").filter {
             $0.components(separatedBy: "=").first?.removingPercentEncoding != "param"
         } ?? []
+        if size >= 2048 {
+            // Poster request: no param at all = NetEase original
+            // upload (highest quality, signature on the official
+            // poster intact); the fragment still bounds local decode
+            // so a multi-MB original does not blow up memory.
+            components.percentEncodedQuery = items.isEmpty ? nil : items.joined(separator: "&")
+            components.fragment = "coda-image-pixels=2048"
+            return components.url
+        }
         items.append("param=\(size)y\(size)")
         components.percentEncodedQuery = items.joined(separator: "&")
         return components.url

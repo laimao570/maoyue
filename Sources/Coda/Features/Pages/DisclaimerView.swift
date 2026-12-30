@@ -107,7 +107,7 @@ struct DisclaimerView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .tint(Theme.accent)
                 Button("不同意") {
                     if let onDecline { onDecline() } else { showsDeclineNotice = true }
@@ -125,7 +125,7 @@ struct DisclaimerView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
             }
-            .buttonStyle(.bordered)
+            .compatGlassButtonStyle()
         }
     }
 }

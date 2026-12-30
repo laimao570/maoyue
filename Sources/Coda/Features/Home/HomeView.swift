@@ -56,7 +56,11 @@ final class HomeViewModel: ObservableObject {
     @Published var topArtists: [ArtistSummary] = []
     @Published var dailyFirstCover: String?
     @Published var refreshError: String?
-    func load(loggedIn: Bool, force: Bool = false) async {
+    /// Modules whose last refresh failed, with diagnosable copy per module.
+    /// Retry re-runs only these; successful shelves keep their content.
+    @Published private(set) var failedModules: Set<Module> = []
+    @Published private(set) var moduleErrors: [Module: String] = [:]
+    func load(loggedIn: Bool, force: Bool = false, only: Set<Module>? = nil) async {
         let binding = MusicProviderContext.shared.authenticationKey
         if binding != authentication {
             authentication = binding; refreshGate.invalidate()
@@ -67,6 +71,7 @@ final class HomeViewModel: ObservableObject {
             toplistRequests = [:]; toplistFetchedAt = [:]
             toplistTracks = [:]; toplistPreviousRanks = [:]; toplistGrowthRatios = [:]
             failedToplistIDs = []
+            failedModules = []; moduleErrors = [:]; refreshError = nil
         }
         guard let ticket = refreshGate.begin(key: binding ?? "guest", lifetime: 1800, force: force) else {
             for chart in toplists.prefix(3) { await loadToplistTracks(id: chart.id) }
@@ -76,8 +81,8 @@ final class HomeViewModel: ObservableObject {
         }
         var success = false
         defer { refreshGate.finish(ticket, success: success) }
-        albumPages.invalidate()
-        loadingModules = [.features, .toplists, .albums, .artists]
+        if only == nil || only!.contains(.albums) { albumPages.invalidate() }
+        loadingModules = only ?? [.features, .toplists, .albums, .artists]
         if toplists.isEmpty && newAlbums.isEmpty { state = .loading }
 
         let provider = MusicProviderContext.shared.current
@@ -89,7 +94,22 @@ final class HomeViewModel: ObservableObject {
         }
         @MainActor @Sendable func loadCharts() async -> Bool {
             defer { if refreshGate.isCurrent(ticket) { loadingModules.remove(.toplists) } }
-            guard let charts = try? await NeteaseAPI.toplists(), acceptContent() else { return false }
+            if let only, !only.contains(.toplists) { return !failedModules.contains(.toplists) }
+            // Platforms without a chart endpoint (e.g. Migu) skip the module
+            // like albums/artists do; firing it anyway failed every refresh
+            // and left a permanent failure banner over a blank page.
+            guard provider.supports(.toplists) else {
+                moduleErrors[.toplists] = nil
+                return true
+            }
+            let charts: [ToplistItem]
+            do {
+                charts = try await NeteaseAPI.toplists()
+            } catch {
+                if acceptContent() { moduleErrors[.toplists] = error.localizedDescription }
+                return false
+            }
+            guard acceptContent() else { return false }
             let leading = Self.homeToplistIDs.compactMap { id in charts.first { $0.id == id } }
             var seen = Set<Int>()
             let ordered = (leading + charts).filter { seen.insert($0.id).inserted }
@@ -100,27 +120,53 @@ final class HomeViewModel: ObservableObject {
             }
             guard acceptContent() else { return false }
             toplists = ordered
+            moduleErrors[.toplists] = nil
             state = .loaded
             return true
         }
         @MainActor @Sendable func loadAlbums() async -> Bool {
             defer { if refreshGate.isCurrent(ticket) { loadingModules.remove(.albums) } }
-            guard provider.supports(.newAlbums) else { return true }
-            guard let albums = try? await NeteaseAPI.newAlbums(limit: 20), acceptContent() else { return false }
+            if let only, !only.contains(.albums) { return !failedModules.contains(.albums) }
+            guard provider.supports(.newAlbums) else {
+                moduleErrors[.albums] = nil
+                return true
+            }
+            let albums: [AlbumSummary]
+            do {
+                albums = try await NeteaseAPI.newAlbums(limit: 20)
+            } catch {
+                if acceptContent() { moduleErrors[.albums] = error.localizedDescription }
+                return false
+            }
+            guard acceptContent() else { return false }
             newAlbums = albums
             albumPages.replace(albums, hasMore: albums.count == 20)
+            moduleErrors[.albums] = nil
             if !albums.isEmpty { state = .loaded }
             return true
         }
         @MainActor @Sendable func loadArtists() async -> Bool {
             defer { if refreshGate.isCurrent(ticket) { loadingModules.remove(.artists) } }
-            guard provider.supports(.topArtists) else { return true }
-            guard let artists = try? await NeteaseAPI.topArtists(), acceptContent() else { return false }
+            if let only, !only.contains(.artists) { return !failedModules.contains(.artists) }
+            guard provider.supports(.topArtists) else {
+                moduleErrors[.artists] = nil
+                return true
+            }
+            let artists: [ArtistSummary]
+            do {
+                artists = try await NeteaseAPI.topArtists()
+            } catch {
+                if acceptContent() { moduleErrors[.artists] = error.localizedDescription }
+                return false
+            }
+            guard acceptContent() else { return false }
             topArtists = artists.shuffled()
+            moduleErrors[.artists] = nil
             return true
         }
         @MainActor @Sendable func loadFeatures() async {
             defer { if refreshGate.isCurrent(ticket) { loadingModules.remove(.features) } }
+            if let only, !only.contains(.features) { return }
             async let daily: Void = refreshDailyCover(loggedIn: loggedIn, force: force)
             async let radar: Void = refreshRadarPlaylists(loggedIn: loggedIn, force: force)
             _ = await (daily, radar)
@@ -133,8 +179,26 @@ final class HomeViewModel: ObservableObject {
         await featuresTask
         guard refreshGate.accepts(ticket), binding == MusicProviderContext.shared.authenticationKey else { return }
         success = charts && albums && artists
-        refreshError = success ? nil : String(localized: "部分推荐刷新失败，请重试")
-        state = toplists.isEmpty && newAlbums.isEmpty ? .error(String(localized: "网络连接失败")) : .loaded
+        failedModules = Set([Module.toplists, .albums, .artists].filter { module in
+            switch module {
+            case .toplists: return !charts
+            case .albums: return !albums
+            case .artists: return !artists
+            case .features: return false
+            }
+        })
+        if success {
+            refreshError = nil
+        } else if let detail = [Module.toplists, .albums, .artists]
+            .compactMap({ moduleErrors[$0] }).first {
+            refreshError = String(localized: "部分推荐刷新失败：\(detail)")
+        } else {
+            refreshError = String(localized: "部分推荐刷新失败，请重试")
+        }
+        // One failed module never marks the whole page as an error while
+        // other shelves (or last successful content) are on screen.
+        state = toplists.isEmpty && newAlbums.isEmpty && topArtists.isEmpty && !success
+            ? .error(refreshError ?? String(localized: "网络连接失败")) : .loaded
     }
 
     private func refreshDailyCover(loggedIn: Bool, force: Bool) async {
@@ -147,8 +211,10 @@ final class HomeViewModel: ObservableObject {
         dailyFirstCover = SidebarResources.daily.value.first?.album.picUrl
     }
 
+    /// Banner retry re-runs only the failed modules, not the whole page.
     func reload(loggedIn: Bool) async {
-        await load(loggedIn: loggedIn, force: true)
+        await load(loggedIn: loggedIn, force: true,
+                   only: failedModules.isEmpty ? nil : failedModules)
     }
 
     /// Cache previews and request additional charts only as they become visible.
@@ -364,6 +430,45 @@ private struct StandardHomeView: View {
         return []
     }
 
+    /// Why Apple home content is gated, in plain words per grant state.
+    private var appleAuthorizationMessage: String {
+        switch AppleMusicAPI.shared.authorizationState {
+        case .denied:
+            return String(localized: "Apple Music 授权已被拒绝，请在系统设置中允许后，再点下方按钮重试")
+        case .restricted:
+            return String(localized: "此设备限制了 Apple Music 访问，暂时无法读取推荐与资料库")
+        case .authorized, .notDetermined, .unsupported:
+            return String(localized: "授权后可查看 Apple Music 推荐、我的歌单与最近播放")
+        }
+    }
+
+    /// Apple library playlists for the home shelf, deduped by id.
+    private var myPlaylists: [PlaylistSummary] {
+        var seen = Set<Int>()
+        return account.userPlaylists.filter { seen.insert($0.id).inserted }
+    }
+
+    /// One shelf's failure: title, diagnosable reason, retry for that
+    /// shelf only. Same section rhythm as the shelves it stands in for.
+    private func shelfFailure(title: LocalizedStringKey, message: String,
+                              retry: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: title)
+                .padding(.horizontal, Theme.Layout.contentInset)
+            HStack(spacing: Theme.Spacing.control) {
+                Text(message)
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.Spacing.small)
+                Button("重试", action: retry)
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
     /// 热门歌曲：先取 .trending；没有时用当前平台的歌曲型栏位补上
     ///（酷狗专属好歌/小众宝藏/新歌速递，波点偶遇心动单曲/相似推荐）。
     private var trendingSongs: [Track] {
@@ -378,8 +483,19 @@ private struct StandardHomeView: View {
         // Home order: 每日推荐 (top) → 最近播放 → 根据你喜爱的歌曲推荐 → 根据「X」为你推荐 → 推荐歌单 → 热门歌曲 → 雷达歌单 → 排行榜 → 新碟上架 → 推荐歌手.
         // Sections render only when their data is present.
         LazyVStack(alignment: .leading, spacing: 30) {
+            // Apple MusicKit content needs the system grant: show the
+            // authorization entry instead of a blank page.
+            if account.provider == .apple, !account.isLoggedIn {
+                HomeLoginPrompt(message: appleAuthorizationMessage)
+                    .padding(.horizontal, Theme.Layout.contentInset)
+            }
+
             if !recents.value.isEmpty {
                 recentTracksShelf
+            } else if account.isLoggedIn, let message = recents.error {
+                shelfFailure(title: "最近播放", message: message) {
+                    Task { await loadRecents(force: true) }
+                }
             }
 
             if account.provider.supports(.personalizedSuggestions) { HomeSongRecommendationLists(model: suggestions) }
@@ -400,12 +516,45 @@ private struct StandardHomeView: View {
                 }
             }
 
+            // A failed shelf explains itself and retries alone; it never
+            // hides the shelves around it.
+            if recommendedPlaylists.isEmpty, account.isLoggedIn,
+               discovery.failedSlots.contains(.playlists) {
+                shelfFailure(title: "推荐歌单",
+                             message: discovery.slotErrors[.playlists] ?? String(localized: "推荐加载失败，请重试")) {
+                    Task { await discovery.retry(slot: .playlists, loggedIn: account.isLoggedIn) }
+                }
+            }
+
+            // Apple 我的歌单（资料库歌单）与推荐同架式；数据来自账号资料库，
+            // 刷新失败时保留上次列表（AccountStore 不清空）。
+            if account.provider == .apple, account.isLoggedIn, !myPlaylists.isEmpty {
+                Shelf(title: "我的歌单", rowHeight: Theme.Layout.coverShelfHeight,
+                      itemCount: myPlaylists.count, resetKey: myPlaylists.first?.id) { visibleCount in
+                    ForEach(myPlaylists.prefix(visibleCount)) { playlist in
+                        NavigationLink(value: Destination.playlist(playlist.id)) {
+                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(1024),
+                                          title: playlist.name, subtitle: playlist.copywriter,
+                                          playCount: playlist.playCount) {
+                                playPlaylist(playlist.id)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             if !trendingSongs.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeader(title: "热门歌曲")
                         .padding(.horizontal, Theme.Layout.contentInset)
                     TrackListView(tracks: Array(trendingSongs.prefix(30)))
                         .padding(.horizontal, Theme.Layout.contentInset - 10)
+                }
+            } else if account.isLoggedIn, discovery.failedSlots.contains(.trending) {
+                shelfFailure(title: "热门歌曲",
+                             message: discovery.slotErrors[.trending] ?? String(localized: "推荐加载失败，请重试")) {
+                    Task { await discovery.retry(slot: .trending, loggedIn: account.isLoggedIn) }
                 }
             }
 
@@ -484,7 +633,7 @@ private struct StandardHomeView: View {
                         Label("猜你喜欢", systemImage: "music.note")
                             .font(Theme.Typography.secondary.weight(.medium))
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
                 }
@@ -493,7 +642,7 @@ private struct StandardHomeView: View {
                         Label("私人漫游", systemImage: "wave.3.right")
                             .font(Theme.Typography.secondary.weight(.medium))
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
                 }

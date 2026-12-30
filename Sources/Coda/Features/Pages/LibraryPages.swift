@@ -58,7 +58,7 @@ struct RecentsView: View {
                     VStack(spacing: Theme.Spacing.control) {
                         EmptyStateView(icon: "wifi.exclamationmark", title: "最近播放加载失败")
                         Button("重试") { Task { await load() } }
-                            .buttonStyle(.borderedProminent)
+                            .compatGlassButtonStyle(prominent: true)
                     }
                     .frame(maxWidth: .infinity, minHeight: 300)
                 } else if records.isEmpty {
@@ -163,7 +163,7 @@ struct CloudView: View {
                             .padding(.horizontal, Theme.Spacing.component)
                             .padding(.vertical, Theme.Spacing.small)
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                     .disabled(isUploading || cloudSession == nil)
                     .accessibilityIdentifier("cloud-upload")
                     }
@@ -250,7 +250,7 @@ struct CloudView: View {
                     ProgressView().controlSize(.small)
                     Text("正在上传音乐，请保持应用打开…").font(Theme.Typography.caption)
                 }
-                .padding().background(.regularMaterial, in: Capsule())
+                .padding().liquidGlass(.clear, in: Capsule())
                 .padding(.bottom, 90)
             }
         }

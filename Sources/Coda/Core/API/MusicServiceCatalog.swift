@@ -51,8 +51,8 @@ enum MusicServiceCatalog {
         .profileUpdate: .init(netease: "userUpdate / avatarUpload", qq: nil, kugou: nil),
         .playRanking: .init(netease: "playRecords", qq: "ListenReportSvr.GetRank", kugou: "listeningRanking / v2/get_list"),
         .accountSync: .init(netease: "SyncService", qq: nil, kugou: nil),
-        .recommendedPlaylists: .init(netease: "personalizedPlaylists / recommendResource", qq: "PlaylistSquare.GetRecommendFeed", kugou: "recommendPlaylists", qishui: "luna/discover/mix", bodian: "service/finds/playlist", kuwo: "api/www/rcm/index/playlist"),
-        .recommendedSongs: .init(netease: "homeDiscovery / homeTopSongs", qq: "GetRadarSong / get_radio_track", kugou: "everydayRecommend", bodian: "service/home/aiPlaylistDetail (index 0)", bilibili: "x/web-interface/wbi/index/top/feed/rcmd"),
+        .recommendedPlaylists: .init(netease: "personalizedPlaylists / recommendResource", qq: "PlaylistSquare.GetRecommendFeed", kugou: "recommendPlaylists", qishui: "luna/discover/mix", bodian: "service/finds/playlist", kuwo: "api/www/rcm/index/playlist", apple: "MusicPersonalRecommendationsRequest (chart playlists fallback)"),
+        .recommendedSongs: .init(netease: "homeDiscovery / homeTopSongs", qq: "GetRadarSong / get_radio_track", kugou: "everydayRecommend", bodian: "service/home/aiPlaylistDetail (index 0)", bilibili: "x/web-interface/wbi/index/top/feed/rcmd", apple: "MusicCatalogChartsRequest<Song>"),
         .personalizedSuggestions: .init(netease: "similarSongs", qq: "GetSimilarSongs", kugou: nil),
         .regionalSongs: .init(netease: "homeTopSongs(areaID:)", qq: nil, kugou: nil),
         .radarPlaylists: .init(netease: "radarPlaylists", qq: nil, kugou: nil),
@@ -65,7 +65,7 @@ enum MusicServiceCatalog {
         .intelligenceList: .init(netease: "intelligenceList", qq: nil, kugou: nil),
         .newAlbums: .init(netease: "newAlbums", qq: "get_new_album_info", kugou: "newAlbums / mobile_newalbum_sp", kugouNote: "每个地区仅返回少量新碟，不支持翻页"),
         .topArtists: .init(netease: "topArtists", qq: "SingerList.GetSingerListIndex", kugou: "hotSingers / ocean/v6/singer/list"),
-        .toplists: .init(netease: "toplists", qq: "topLists", kugou: "topLists", qishui: "luna/pc/discover", bodian: "service/home/bangNew", bilibili: "x/web-interface/ranking/v2 (rid 3/0)"),
+        .toplists: .init(netease: "toplists", qq: "topLists", kugou: "topLists", qishui: "luna/pc/discover", bodian: "service/home/bangNew", bilibili: "x/web-interface/ranking/v2 (rid 3/0)", apple: "MusicCatalogChartsRequest<Playlist>"),
         .toplistSongs: .init(netease: "toplistPreviewTracks / playlistDetail", qq: "topListSongs", kugou: "rankSongs", qishui: "luna/pc/charts/{id}", bodian: "service/bang/{id}/musics", bilibili: "x/web-interface/ranking/v2 list"),
         .playlistDetail: .init(netease: "playlistDetail", qq: "playlistSongs", kugou: "playlistSongs", qishui: "luna/playlist/detail", bodian: "service/playlist/info / {id}/musicList", kuwo: "api/www/playlist/playListInfo", bilibili: "x/v3/fav/resource/list", apple: "MusicLibraryRequest<Playlist>.with([.tracks])"),
         .songDetails: .init(netease: "songDetails", qq: "catalog / embedded platformSong", kugou: "catalog / embedded platformSong", qishui: "embedded qishui track", bodian: "embedded bodian track", kuwo: "embedded kuwo track", migu: "embedded migu track", bilibili: "embedded bilibili track", apple: "embedded apple track", qqNote: "从已返回的歌曲元数据恢复", kugouNote: "从已返回的歌曲元数据恢复"),
@@ -110,12 +110,14 @@ extension MusicProvider {
         if self == .qq { return [.playlists, .trending, .newSongs, .radios] }
         if self == .kugou { return [.playlists, .trending, .forYou, .newSongs, .hiddenGems] }
         // Only shelves with a real endpoint behind them: Kuwo recommended
-        // playlists, Bilibili home feed. Migu/Apple have no verified home
-        // recommendation endpoint yet, so they show no shelf rather than
+        // playlists, Bilibili home feed, Apple MusicKit personal
+        // recommendations + catalog charts. Migu has no verified home
+        // recommendation endpoint yet, so it shows no shelf rather than
         // a permanently failing one.
         if self == .kuwo { return [.playlists] }
         if self == .bilibili { return [.trending] }
-        if self == .migu || self == .apple { return [] }
+        if self == .apple { return [.playlists, .trending] }
+        if self == .migu { return [] }
         return [.playlists, .trending]
     }
     var dailySongsTitle: String { self == .qq ? String(localized: "每日 30 首") : String(localized: "每日推荐") }

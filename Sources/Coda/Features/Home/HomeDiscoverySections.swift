@@ -41,9 +41,11 @@ struct HomeDiscoverySections: View {
 
                 if model.failedSlots.contains(slot), account.isLoggedIn || !slot.requiresLogin(on: account.provider) {
                     HStack(spacing: Theme.Spacing.control) {
-                        Text("推荐加载失败，请重试").foregroundStyle(.secondary)
+                        Text(model.slotErrors[slot] ?? String(localized: "推荐加载失败，请重试"))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Button("重试") {
-                            Task { await model.load(loggedIn: account.isLoggedIn, force: true) }
+                            Task { await model.retry(slot: slot, loggedIn: account.isLoggedIn) }
                         }
                     }
                     .font(Theme.Typography.secondary)

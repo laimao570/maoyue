@@ -113,7 +113,7 @@ struct SongRecognitionView: View {
             } label: {
                 Label(String(localized: "开始识别"), systemImage: prefs.audioSource.systemImage)
             }
-            .buttonStyle(.borderedProminent)
+            .compatGlassButtonStyle(prominent: true)
 
             Text(String(localized: "目前只能识别网易云曲库"))
                 .font(.footnote)
@@ -148,7 +148,7 @@ struct SongRecognitionView: View {
             Button(String(localized: "取消"), role: .cancel) {
                 recognition.cancel()
             }
-            .buttonStyle(.bordered)
+            .compatGlassButtonStyle()
 
             Spacer()
         }
@@ -173,7 +173,7 @@ struct SongRecognitionView: View {
                     Button(String(localized: "停止识别"), role: .cancel) {
                         recognition.stopContinuousRecognition()
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
@@ -295,7 +295,7 @@ struct SongRecognitionView: View {
             } label: {
                 Label(String(localized: "再试一次"), systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.borderedProminent)
+            .compatGlassButtonStyle(prominent: true)
 
             Spacer()
         }
@@ -331,21 +331,21 @@ struct SongRecognitionView: View {
                 } label: {
                     Label(String(localized: "打开系统设置"), systemImage: "gear")
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
 
                 Button {
                     startRecognition()
                 } label: {
                     Label(String(localized: "重试"), systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
+                .compatGlassButtonStyle()
             } else {
                 Button {
                     startRecognition()
                 } label: {
                     Label(String(localized: "重试"), systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
             }
 
             Spacer()
@@ -370,7 +370,7 @@ struct SongRecognitionView: View {
             Button(String(localized: "取消"), role: .cancel) {
                 recognition.cancel()
             }
-            .buttonStyle(.bordered)
+            .compatGlassButtonStyle()
             .padding(.top, 4)
         }
         .padding()

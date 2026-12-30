@@ -13,7 +13,16 @@
          compatibility mode (#71). The generation setting is removed in
          Shared.xcconfig in favour of this flat, correct declaration. -->
     <key>UILaunchScreen</key>
-    <dict/>
+    <dict>
+        <!-- Deep-blue launch fallback (#1B2F5D, the cat-series blue):
+             colour only, no image/logo — the splash stays removed.
+             Without this the empty launch screen flashed white before
+             the first frame. iOS caches the launch screen, so an
+             already-installed copy may keep flashing until the old
+             version is deleted and the app reinstalled. -->
+        <key>UIColorName</key>
+        <string>LaunchBackground</string>
+    </dict>
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>

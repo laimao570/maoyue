@@ -340,7 +340,7 @@ final class PlatformMusicAPI {
         return try register(song)
     }
     func tracks(_ songs: [ProviderSong]) throws -> [Track] { try songs.map(register) }
-    func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false, creator: (userId: Int, nickname: String)? = nil) throws -> PlaylistSummary {
+    func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false, creator: (userId: Int, nickname: String, avatarURL: String?)? = nil) throws -> PlaylistSummary {
         let kind = item.qishui?.radio != nil || item.isQQRadio == true ? "radio" : (chart ? "chart" : "playlist")
         let id = Self.identifier(provider: source(item.source), kind: kind, value: item.kuwoPlaylistID ?? item.bilibiliFavoriteID ?? item.applePlaylistID ?? item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
         var metadata = item
@@ -354,9 +354,26 @@ final class PlatformMusicAPI {
             "trackCount": item.trackCount, "specialType": liked ? 5 : 0]
         object["subscribed"] = item.isSubscribed ?? false
         if let creator {
-            object["creator"] = ["userId": creator.userId, "nickname": creator.nickname]
+            var creatorObject: [String: Any] = ["userId": creator.userId, "nickname": creator.nickname]
+            if let avatar = creator.avatarURL, !avatar.isEmpty {
+                creatorObject["avatarUrl"] = avatar
+            }
+            object["creator"] = creatorObject
         } else if (item.isOwned ?? owned), let profile = AccountStore.shared.profile {
-            object["creator"] = ["userId": profile.userId, "nickname": profile.nickname]
+            // Own playlist: the circled avatar is the account's own.
+            // Dropping avatarUrl here was the grey-avatar bug on
+            // 我喜欢/自建歌单 across every platform.
+            var creatorObject: [String: Any] = ["userId": profile.userId, "nickname": profile.nickname]
+            if let avatar = profile.avatarUrl, !avatar.isEmpty {
+                creatorObject["avatarUrl"] = avatar
+            }
+            object["creator"] = creatorObject
+        } else if !item.creatorName.isEmpty || item.creatorAvatarURL != nil {
+            var creatorObject: [String: Any] = ["userId": 0, "nickname": item.creatorName]
+            if let avatar = item.creatorAvatarURL, !avatar.isEmpty {
+                creatorObject["avatarUrl"] = avatar
+            }
+            object["creator"] = creatorObject
         }
         return try Self.decode(PlaylistSummary.self, object)
     }
@@ -364,7 +381,24 @@ final class PlatformMusicAPI {
         guard provider.supports(.recommendedPlaylists) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         let items: [ProviderPlaylist]
-        if provider == .kuwo { items = try await KuwoMusicAPI.shared.recommendedPlaylists(limit: limit) }
+        if provider == .apple {
+            // 个性化推荐优先；为空或失败时用目录歌单榜兜底，两边都失败
+            // 才把个性化推荐的诊断错误抛给首页区块显示。
+            do {
+                items = try await AppleMusicAPI.shared.personalRecommendationPlaylists(limit: limit)
+                if items.isEmpty {
+                    items = try await AppleMusicAPI.shared.catalogChartPlaylists(limit: limit)
+                }
+            } catch {
+                if let charts = try? await AppleMusicAPI.shared.catalogChartPlaylists(limit: limit),
+                   !charts.isEmpty {
+                    items = charts
+                } else {
+                    throw error
+                }
+            }
+        }
+        else if provider == .kuwo { items = try await KuwoMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .qishui { items = try await QishuiMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .bodian { items = try await BodianMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .qq { items = try await qqRecommendedPlaylists(limit: limit) }
@@ -392,7 +426,9 @@ final class PlatformMusicAPI {
         guard provider.supports(.toplists) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         let items: [ProviderPlaylist]
-        if provider == .bilibili {
+        if provider == .apple {
+            items = try await AppleMusicAPI.shared.catalogChartPlaylists(limit: 30)
+        } else if provider == .bilibili {
             items = [("3", "哔哩哔哩音乐排行榜"), ("0", "哔哩哔哩全站排行榜")].map { rid, name in
                 var item = ProviderPlaylist(id: Int(rid) ?? 0, name: name, coverURL: nil, source: .bilibili)
                 item.bilibiliFavoriteID = "ranking:\(rid)"
@@ -603,12 +639,20 @@ final class PlatformMusicAPI {
             }
         } else if effectiveProvider == .apple {
             guard let playlistID = item.applePlaylistID else { throw MusicProviderError.missingTrack }
-            let response = try await AppleMusicAPI.shared.libraryPlaylistSongs(id: playlistID)
+            // 我的歌单在资料库里；个性化推荐 / 榜单歌单是目录歌单，
+            // 资料库查不到（missingTrack）时改走目录请求，别误报不存在。
+            let response: (playlist: ProviderPlaylist, songs: [ProviderSong])
+            do {
+                response = try await AppleMusicAPI.shared.libraryPlaylistSongs(id: playlistID)
+                item.isOwned = true
+            } catch MusicProviderError.missingTrack {
+                response = try await AppleMusicAPI.shared.catalogPlaylistSongs(id: playlistID)
+                item.isOwned = false
+            }
             songs = response.songs
             if !response.playlist.name.isEmpty { item.name = response.playlist.name }
             item.coverURL = response.playlist.coverURL ?? item.coverURL
             item.ownerID = response.playlist.ownerID
-            item.isOwned = true
         } else if catalog.charts.contains(id) {
             songs = try await (effectiveProvider == .qq ? qqAPI.topListSongs(topid: item.id, limit: 100) : kugouAPI.rankSongs(rankID: item.id))
         } else {
@@ -621,6 +665,14 @@ final class PlatformMusicAPI {
         }
         if browsing, let summary { item.isSubscribed = summary.subscribed }
         if !browsing { try MusicProviderContext.shared.check(ticket) }
+        // Cover backfill for every platform on this path: a playlist with
+        // no cover of its own (Apple Music library lists especially) takes
+        // its first track cover once the tracks are loaded. playlist(item)
+        // below persists it to the catalog, so the list card, the detail
+        // hero and later summary placeholders all show the same cover.
+        if item.coverURL == nil {
+            item.coverURL = songs.compactMap(\.coverURL).first
+        }
         let mapped = try tracks(songs)
         let liked = summary?.isLikedSongsList
             ?? (effectiveProvider == .qq ? item.id == QQMusicAPI.qqLikedPlaylistID : isFavoritesPlaylist(item))
@@ -632,16 +684,16 @@ final class PlatformMusicAPI {
             case .qishui: owned = qishuiAPI.isLoggedIn && (liked || item.ownerID == qishuiAPI.userID)
             case .bodian: owned = bodianAPI.isLoggedIn && (liked || item.ownerID == bodianAPI.userID)
             case .bilibili: owned = bilibiliAPI.isLoggedIn && (liked || item.ownerID == bilibiliAPI.userID)
-            case .apple: owned = AppleMusicAPI.shared.isLoggedIn && item.applePlaylistID != nil
+            case .apple: owned = AppleMusicAPI.shared.isLoggedIn && item.isOwned == true
             default: owned = item.id == QQMusicAPI.qqLikedPlaylistID
             }
         }
         // While browsing, the creator is the playlist's owner account, not
         // whoever is currently active. The hashed id matches the profile id
         // that account gets once it becomes active.
-        let creator: (userId: Int, nickname: String)? = browsing && owned
+        let creator: (userId: Int, nickname: String, avatarURL: String?)? = browsing && owned
             ? (Self.identifier(provider: effectiveProvider, kind: "account", value: ownerUserID),
-               browseOwner?.nickname ?? "")
+               browseOwner?.nickname ?? "", browseOwner?.avatarURL)
             : nil
         var detail = PlaylistDetail(summary: try playlist(item, owned: owned, liked: liked, chart: isQishuiChart(id), creator: creator))
         detail.qishuiFeed = feed
@@ -750,6 +802,8 @@ final class PlatformMusicAPI {
             songs = try await fm ? BodianMusicAPI.shared.personalFM() : BodianMusicAPI.shared.aiPlaylist(index: 0, passRecName: "").songs
         } else if provider == .bilibili {
             songs = try await BilibiliMusicAPI.shared.recommendedSongs(limit: 30)
+        } else if provider == .apple {
+            songs = try await AppleMusicAPI.shared.catalogChartSongs(limit: 30)
         } else { songs = try await (fm ? KugouMusicAPI.shared.personalFM() : KugouMusicAPI.shared.everydayRecommend()) }
         try MusicProviderContext.shared.check(ticket)
         return try tracks(songs)
@@ -1581,8 +1635,25 @@ extension PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             return songs.isEmpty ? [:] : [.trending: .songs(songs)]
         }
-        // Migu/Apple: no verified home recommendation endpoint yet.
-        if provider == .migu || provider == .apple { return [:] }
+        if provider == .apple {
+            // 推荐歌单与热门歌曲各自独立拉取：一边失败另一边照常显示，
+            // 两边都失败才抛第一个诊断错误（首页再按区块各自重试）。
+            var content: [HomeDiscoverySlot: HomeDiscoveryContent] = [:]
+            var firstError: Error?
+            do {
+                let playlists = try await recommendedPlaylists(limit: 30)
+                if !playlists.isEmpty { content[.playlists] = .playlists(playlists) }
+            } catch { firstError = error }
+            do {
+                let songs = try await recommendations()
+                if !songs.isEmpty { content[.trending] = .songs(songs) }
+            } catch { if firstError == nil { firstError = error } }
+            try MusicProviderContext.shared.check(ticket)
+            guard !content.isEmpty else { throw firstError ?? URLError(.cannotLoadFromNetwork) }
+            return content
+        }
+        // Migu: no verified home recommendation endpoint yet.
+        if provider == .migu { return [:] }
         async let playlists = try? recommendedPlaylists(limit: 30)
         async let songs = try? recommendations()
         async let radios = try? qqHomeRadios()

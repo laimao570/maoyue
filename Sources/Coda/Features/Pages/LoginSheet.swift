@@ -103,7 +103,7 @@ struct NeteaseLoginSheet: View {
                             Button("刷新") {
                                 startLogin()
                             }
-                            .buttonStyle(.borderedProminent)
+                            .compatGlassButtonStyle(prominent: true)
                             .tint(Theme.accent)
                             .controlSize(.small)
                         case .scanned(let nickname):
@@ -120,7 +120,7 @@ struct NeteaseLoginSheet: View {
                         }
                     }
                     .padding(Theme.Spacing.control)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .liquidGlass(.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
 
@@ -192,7 +192,7 @@ struct NeteaseLoginSheet: View {
                     Button(smsCountdown > 0 ? "\(smsCountdown)s后重发" : "获取验证码") {
                         Task { await sendCode() }
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                     .controlSize(.small)
                     .disabled(phone.isEmpty || smsCountdown > 0 || phoneBusy)
                 }
@@ -213,7 +213,7 @@ struct NeteaseLoginSheet: View {
                         Text("登录")
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .tint(Theme.accent)
                 .disabled(phone.isEmpty || captcha.isEmpty || phoneBusy)
             }

@@ -399,8 +399,20 @@ struct IOSMiniPlayerBar: View {
     private var phoneCapsuleContent: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30,
                                 paused: !player.isPlaying)) { _ in
+            #if os(iOS)
+            if let nowPlayingSource {
+                MiniCapsuleFlightVisibility(source: nowPlayingSource) {
+                    phoneCapsuleBody(position: isScrubbingCapsule
+                                     ? scrubPosition : player.livePlaybackTime)
+                }
+            } else {
+                phoneCapsuleBody(position: isScrubbingCapsule
+                                 ? scrubPosition : player.livePlaybackTime)
+            }
+            #else
             phoneCapsuleBody(position: isScrubbingCapsule
                              ? scrubPosition : player.livePlaybackTime)
+            #endif
         }
         .onAppear { publishCapsuleSnapshot() }
         .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in cancelCapsuleScrub() }
@@ -529,7 +541,10 @@ struct IOSMiniPlayerBar: View {
             duration: player.duration,
             isPlaying: player.isPlaying,
             liked: player.currentTrack.map { account.likedTrackIDs.contains($0.id) } ?? false,
-            capturedAt: Date())
+            capturedAt: Date(),
+            coverURL: player.currentTrack.flatMap {
+                CoverFallbackResolver.ownCoverURLString($0)
+            }?.resizedImageURL(128))
         #endif
     }
 
@@ -579,10 +594,13 @@ struct IOSMiniPlayerBar: View {
     private func trackSummary(position: TimeInterval) -> some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
+                .aspectRatio(1, contentMode: .fit)
                 .frame(
                     width: artworkSize,
                     height: artworkSize
                 )
+                .fixedSize()
+                .layoutPriority(1)
                 .clipShape(presentation == .phoneCapsule
                            ? AnyShape(Circle())
                            : AnyShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)))
@@ -782,6 +800,9 @@ struct IOSMiniPlayerBar: View {
     private func showNowPlaying() {
         // The bar stays visible while idle; there is no player page to open yet.
         guard player.hasCurrentTrack, !tapSuppressed else { return }
+        // Fresh flight-clone snapshot at takeoff, not whenever the
+        // lyric last changed.
+        publishCapsuleSnapshot()
         #if os(iOS)
         if #available(iOS 18.0, *) {
             player.showNowPlaying = true
@@ -810,3 +831,22 @@ private struct TrackCapsuleGlass: ViewModifier {
         }
     }
 }
+
+
+#if os(iOS)
+/// Hides the real outside capsule while its flight clone is
+/// airborne, so clone + real never show together (double
+/// capsule). Layout/frame stay valid for landing; only opacity
+/// and hit testing switch, with no implicit animation.
+private struct MiniCapsuleFlightVisibility<Content: View>: View {
+    @ObservedObject var source: IMusicNowPlayingSource
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .opacity(source.isMiniCapsuleHidden ? 0 : 1)
+            .animation(nil, value: source.isMiniCapsuleHidden)
+            .allowsHitTesting(!source.isMiniCapsuleHidden)
+    }
+}
+#endif

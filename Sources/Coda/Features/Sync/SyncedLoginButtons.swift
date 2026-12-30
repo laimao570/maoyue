@@ -19,7 +19,7 @@ struct SyncedLoginButtons: View {
                             if sync.importingLogin { ProgressView().controlSize(.small) }
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                     .disabled(sync.importingLogin)
                 }
             }

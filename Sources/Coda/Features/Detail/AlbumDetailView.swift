@@ -153,7 +153,7 @@ struct AlbumDetailView: View {
             album = response.album
             tracks = response.songs
             // 专辑接口常不带歌手头像（画圈处灰色占位），去歌手页补本人头像。
-            if (response.album.artist?.picUrl ?? "").isEmpty, let artistID = response.album.artist?.id,
+            if (response.album.artist?.picUrl ?? "").trimmingCharacters(in: .whitespaces).isEmpty, let artistID = response.album.artist?.id,
                let artist = try? await NeteaseAPI.artist(id: artistID) {
                 if refreshGate.accepts(ticket) { artistAvatarURL = artist.artist.picUrl }
             }
@@ -190,7 +190,9 @@ struct AlbumDetailView: View {
             metadataText: album.publishTime > 0 ? "\(tracks.count) 首歌曲 · \(totalDuration) · \(Formatters.date(fromMS: album.publishTime))" : "\(tracks.count) 首歌曲 · \(totalDuration)",
             filter: $filter, searchFocused: $searchFocused,
             searchPlaceholder: String(localized: "在专辑中搜索"),
-            posterStyle: true
+            posterStyle: true,
+            dynamicTrack: tracks.first,
+            posterMoreMenu: { AnyView(albumMoreMenuItems(album)) }
         ) {
             PlaylistPrimaryActions(
                 isSaved: isSubscribed, canSave: account.provider.supports(.collectionAlbums) && account.isLoggedIn && !isLoading,
@@ -200,22 +202,12 @@ struct AlbumDetailView: View {
                     player.play(tracks: displayedTracks, source: .album(albumID),
                                 context: .album(id: albumID, name: album.name))
                 },
+                showsMoreButton: !usesPlaylistStyle,
                 saveAccessibilityLabel: isSubscribed ? String(localized: "取消收藏专辑") : String(localized: "收藏专辑"),
                 saveAccessibilityIdentifier: "albumSubscribe"
             ) {
                 Menu {
-                    if let artist = album.artist {
-                        NavigationLink(value: Destination.artist(artist.id)) {
-                            Label("查看歌手", systemImage: "person.fill")
-                        }
-                    }
-                    if let description = album.description, !description.isEmpty {
-                        Button { showFullDescription = true } label: {
-                            Label("专辑简介", systemImage: "text.alignleft")
-                        }
-                    }
-                    DownloadCollectionButton(tracks: tracks, owner: "album:\(albumID)",
-                                             name: album.name, menuPresentation: true)
+                    albumMoreMenuItems(album)
                 } label: { PlaylistMoreLabel() }
                 .accessibilityLabel("更多操作")
                 .accessibilityIdentifier("albumMoreActions")
@@ -237,6 +229,22 @@ struct AlbumDetailView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func albumMoreMenuItems(_ album: AlbumDetail) -> some View {
+        if let artist = album.artist {
+            NavigationLink(value: Destination.artist(artist.id)) {
+                Label("查看歌手", systemImage: "person.fill")
+            }
+        }
+        if let description = album.description, !description.isEmpty {
+            Button { showFullDescription = true } label: {
+                Label("专辑简介", systemImage: "text.alignleft")
+            }
+        }
+        DownloadCollectionButton(tracks: tracks, owner: "album:\(albumID)",
+                                 name: album.name, menuPresentation: true)
     }
 
     private var totalDuration: String {

@@ -23,6 +23,12 @@ enum MusicMembership: String, Codable {
 
     var isMember: Bool { self != .unknown && self != .none }
 
+    /// Badge wording. The raw values are persisted in saved accounts and
+    /// login transfers, so they must not change; Apple Music's stored
+    /// 「Apple Music 订阅」 reads as a grey feature label on the card, so
+    /// the badge says 「订阅会员」 like every other platform's member tier.
+    var displayTitle: String { self == .appleMusic ? "订阅会员" : rawValue }
+
     static func netease(_ response: [String: Any], now: Date = Date()) -> Self {
         guard integer(response["code"]) == 200, let data = response["data"] as? [String: Any] else { return .unknown }
         let products: [(String, Self)] = [("redplus", .neteaseSVIP), ("associator", .neteaseVIP), ("musicPackage", .neteasePackage)]

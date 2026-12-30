@@ -166,6 +166,60 @@ extension ButtonStyle where Self == ChipButtonStyle {
     static func chip(isSelected: Bool) -> ChipButtonStyle { ChipButtonStyle(isSelected: isSelected) }
 }
 
+/// Native Liquid Glass button style for the main/secondary actions that
+/// used `.bordered` / `.borderedProminent` (赖猫软件源 standard,
+/// 2026-12-31): `.glassProminent` for the primary action, `.glass` for
+/// secondary, on OS 26+; the bordered styles remain the pre-OS 26
+/// fallback. Native glass brings its own press deformation and
+/// disabled dimming, so these buttons lose nothing — they had no
+/// custom press response before.
+///
+/// Deliberately NOT used for the icon/transport buttons on
+/// `PressableButtonStyle`: a Button takes exactly one style, and
+/// swapping in `.glass` would drop the 1.4.5 unified interaction
+/// (0.97 press scale, light haptic on touch-down, dimmed disabled
+/// state) and double the glass (their labels already carry
+/// `liquidGlass(.clearInteractive)`). Those keep Pressable + native
+/// glassEffect on the label, which is the same native glass surface.
+private struct CompatGlassButtonStyle: ViewModifier {
+    let prominent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(<6.2)
+        fallback(content)
+        #else
+        if #available(iOS 26.0, macOS 26.0, *) {
+            if prominent {
+                content.buttonStyle(.glassProminent)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else {
+            fallback(content)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallback(_ content: Content) -> some View {
+        if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
+    }
+}
+
+extension View {
+    /// `.buttonStyle(.glass)` / `.glassProminent` on OS 26+, bordered
+    /// fallback below. See `CompatGlassButtonStyle` for the trade-off
+    /// with `PressableButtonStyle`.
+    func compatGlassButtonStyle(prominent: Bool = false) -> some View {
+        modifier(CompatGlassButtonStyle(prominent: prominent))
+    }
+}
+
 
 /// Shared symbol changes, with the same meaning on the iPadOS 16 fallback.
 struct PlayerSymbolTransition: ViewModifier {

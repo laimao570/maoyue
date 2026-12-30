@@ -103,6 +103,12 @@ final class CrossPlaylistStore: ObservableObject {
         persist()
     }
 
+    func removeEntry(_ entryID: String, in id: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[index].entries.removeAll { $0.id == entryID }
+        persist()
+    }
+
     func moveEntries(_ id: UUID, from source: IndexSet, to destination: Int) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
         playlists[index].entries.move(fromOffsets: source, toOffset: destination)
@@ -256,6 +262,9 @@ struct CrossPlaylistDetailView: View {
     @State private var showRename = false
     @State private var renameDraft = ""
     @State private var showDelete = false
+    @State private var filter = ""
+    @State private var searchFocused = false
+    @ObservedObject private var accountManager = MusicAccountManager.shared
 
     private var playlist: CrossPlaylist? { store.playlist(playlistID) }
 
@@ -264,27 +273,52 @@ struct CrossPlaylistDetailView: View {
             if let playlist {
                 List {
                     Section {
-                        HStack(spacing: 14) {
-                            CrossPlaylistCover(playlist: playlist, size: 84)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(playlist.name).font(.title3.weight(.bold))
-                                Text(playlist.subtitle)
-                                    .font(.footnote).foregroundStyle(.secondary)
-                                Text("整队跨平台连续播放，不用手动换平台")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
+                        // Same full-bleed poster header as every playlist
+                        // detail: first track's cover is the poster (its
+                        // official dynamic cover may play), search +
+                        // rename/delete live in the poster "…" menu.
+                        PlaylistHeader(
+                            artworkURL: playlist.entries.first.flatMap {
+                                CoverFallbackResolver.ownCoverURLString($0.track)
+                            },
+                            title: playlist.name,
+                            subtitle: accountManager.accounts
+                                .first { $0.id == accountManager.currentID }?.nickname
+                                ?? String(localized: "我的音乐"),
+                            avatarURL: accountManager.accounts
+                                .first { $0.id == accountManager.currentID }?.avatarURL,
+                            metadataText: playlist.subtitle,
+                            filter: $filter, searchFocused: $searchFocused,
+                            dynamicTrack: playlist.entries.first?.track,
+                            posterMoreMenu: { AnyView(Group {
+                                Button {
+                                    renameDraft = playlist.name
+                                    showRename = true
+                                } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    showDelete = true
+                                } label: {
+                                    Label("删除歌单", systemImage: "trash")
+                                }
+                            }) }
+                        ) {
+                            PlaylistPrimaryActions(
+                                isSaved: false, canSave: false,
+                                canPlay: !playlist.entries.isEmpty,
+                                isSaving: false, onToggleSaved: {},
+                                onPlayAll: {
+                                    if let first = playlist.entries.first {
+                                        play(first, in: playlist)
+                                    }
+                                },
+                                showsSaveButton: false, showsMoreButton: false
+                            ) { EmptyView() }
                         }
+                        .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
-
-                        Button {
-                            if let first = playlist.entries.first { play(first, in: playlist) }
-                        } label: {
-                            Label("播放全部", systemImage: "play.fill")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                        }
-                        .disabled(playlist.entries.isEmpty)
+                        .listRowBackground(Color.clear)
                     }
 
                     Section {
@@ -292,7 +326,7 @@ struct CrossPlaylistDetailView: View {
                             Text("还没有歌。去搜索、歌单或播放页，点「添加到歌单」就能把任意平台的歌加进来。")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
-                        ForEach(Array(playlist.entries.enumerated()), id: \.element.id) { index, entry in
+                        ForEach(Array(displayedEntries(playlist).enumerated()), id: \.element.id) { index, entry in
                             Button {
                                 play(entry, in: playlist)
                             } label: {
@@ -315,25 +349,31 @@ struct CrossPlaylistDetailView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        .onDelete { store.removeEntries(playlistID, at: $0) }
-                        .onMove { store.moveEntries(playlistID, from: $0, to: $1) }
-                    }
-                }
-                .navigationTitle(playlist.name)
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu {
-                            Button("重命名", systemImage: "pencil") {
-                                renameDraft = playlist.name
-                                showRename = true
+                        .onDelete { offsets in
+                            // Offsets are into the displayed (maybe
+                            // filtered) list; delete by entry id so a
+                            // search filter can never delete wrong songs.
+                            let displayed = displayedEntries(playlist)
+                            for offset in offsets where displayed.indices.contains(offset) {
+                                store.removeEntry(displayed[offset].id, in: playlistID)
                             }
-                            Button("删除歌单", systemImage: "trash", role: .destructive) {
-                                showDelete = true
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
+                        }
+                        .onMove { source, destination in
+                            // Reordering a filtered subset would scramble
+                            // the real order; only move unfiltered.
+                            guard filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            else { return }
+                            store.moveEntries(playlistID, from: source, to: destination)
                         }
                     }
+                }
+                .listStyle(.plain)
+                .modifier(DetailArtworkBackground(
+                    artworkURL: playlist.entries.first.flatMap {
+                        CoverFallbackResolver.ownCoverURLString($0.track)
+                    }))
+                .navigationTitle(playlist.name)
+                .toolbar {
                     ToolbarItem(placement: .primaryAction) { EditButton() }
                 }
                 .alert("重命名歌单", isPresented: $showRename) {
@@ -355,6 +395,16 @@ struct CrossPlaylistDetailView: View {
             } else {
                 Text("歌单已删除").foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private func displayedEntries(_ playlist: CrossPlaylist) -> [CrossPlaylist.Entry] {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return playlist.entries }
+        return playlist.entries.filter {
+            $0.track.name.localizedCaseInsensitiveContains(query)
+                || $0.track.artistNames.localizedCaseInsensitiveContains(query)
+                || $0.track.album.name.localizedCaseInsensitiveContains(query)
         }
     }
 

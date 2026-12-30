@@ -190,7 +190,7 @@ struct FMView: View {
                 .font(Theme.Typography.secondary)
                 .foregroundStyle(.secondary)
             Button("登录") { openLogin() }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .tint(Theme.accent)
         }
     }

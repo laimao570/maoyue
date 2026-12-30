@@ -480,7 +480,7 @@ struct PodcastDetailView: View {
                         .font(.title3.weight(.bold))
                         .frame(minWidth: 116)
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .disabled(!programs.contains { Track.podcastPlaybackTrack(for: $0) != nil })
@@ -496,7 +496,7 @@ struct PodcastDetailView: View {
                     }
                     .frame(width: 30, height: 30)
                 }
-                .buttonStyle(.bordered)
+                .compatGlassButtonStyle()
                 .compatCircleButtonBorderShape()
                 .controlSize(.large)
                 .disabled(isSubscribing)
@@ -574,7 +574,7 @@ struct PodcastDetailView: View {
                                         .foregroundStyle(.secondary)
                                         .multilineTextAlignment(.center)
                                     Button("重新加载") { Task { await loadMore() } }
-                                        .buttonStyle(.bordered)
+                                        .compatGlassButtonStyle()
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 16)
@@ -774,7 +774,7 @@ struct PodcastCategoryView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Button("重新加载") { Task { await loadMore() } }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
@@ -911,7 +911,7 @@ struct PodcastProgramDetailView: View {
                           systemImage: isCurrent && player.isPlaying ? "pause.fill" : "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .disabled(Track.podcastPlaybackTrack(for: program) == nil)
             }
             .frame(maxWidth: .infinity)

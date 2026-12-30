@@ -35,9 +35,29 @@ enum Theme {
         /// Inactive glyph on artwork: still clearly readable.
         /// (Was white 0.48, which read as blurred over warm covers.)
         static let inactiveOnArtwork = highlight.opacity(0.82)
+        /// Coloured halo accents (2026-12-31, 赖猫软件源 liquid-glass
+        /// standard: extremely clear glass, stronger coloured halo).
+        /// The cold base above is unchanged; violet/pink only ride the
+        /// rim gradient and the soft outer glow, never the fill, so the
+        /// global tone stays cold and clear.
+        static let haloViolet = Color(red: 0.545, green: 0.486, blue: 1.0) // #8B7CFF
+        static let haloPink = Color(red: 1.0, green: 0.494, blue: 0.714) // #FF7EB6
+        /// Blue -> violet -> pink rim light shared by native glass and
+        /// the pre-OS 26 fallback, so both light the same colours.
+        static func haloGradient(opacity: Double = 0.55) -> LinearGradient {
+            LinearGradient(
+                colors: [glow.opacity(opacity),
+                         haloViolet.opacity(opacity * 0.85),
+                         haloPink.opacity(opacity * 0.7),
+                         highlight.opacity(opacity)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
     }
 
-    /// Shared translucent surface for the iPad navigation and playback bars.
+    /// System sheet/bar surface only (presentationBackground, pre-16.4
+    /// sheet fallback). This is the OS's own material for surfaces the
+    /// system owns; it is never presented as Liquid Glass. Floating
+    /// chrome uses `liquidGlass` (native glassEffect on OS 26+).
     static let barMaterial: Material = .regular
 
     enum LikedMusic {

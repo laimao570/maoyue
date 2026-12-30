@@ -835,7 +835,7 @@ private struct CustomSourceLinkPrompt: View {
                     presentation.importLink(presentation.link)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .compatGlassButtonStyle(prominent: true)
                 .disabled(presentation.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

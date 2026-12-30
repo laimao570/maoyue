@@ -304,7 +304,8 @@ struct SidebarView: View {
                         if let membership = identity.membership {
                             Text(" · ").foregroundStyle(.tertiary)
                             Text(membership)
-                                .foregroundStyle(identity.isMember ? Theme.accent : .secondary)
+                                .foregroundStyle(identity.isMember ? identity.provider.brandColor : .secondary)
+                                .fontWeight(identity.isMember ? .semibold : .regular)
                                 .lineLimit(1)
                                 .layoutPriority(1)
                         }
@@ -327,12 +328,8 @@ struct SidebarView: View {
             .frame(width: 40, height: 40)
         } else {
             CachedAsyncImage(url: identity.avatarURL.flatMap { $0.isEmpty ? nil : URL(string: $0) }) {
-                ZStack {
-                    Circle().fill(.quaternary.opacity(0.5))
-                    Text(String(identity.nickname.prefix(1)))
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
+                AccountAvatarPlaceholder(provider: identity.provider,
+                                         nickname: identity.nickname, size: 40)
             }
             .frame(width: 40, height: 40)
             .clipShape(Circle())
@@ -647,7 +644,7 @@ struct AccountDetailsView: View {
                     Label("登录后查看账户信息", systemImage: "person.crop.circle")
                         .foregroundStyle(.secondary)
                     Button("登录\(account.provider.name)", action: openLogin)
-                        .buttonStyle(.borderedProminent)
+                        .compatGlassButtonStyle(prominent: true)
                     if account.provider.supports(.accountSync) { SyncedLoginButtons() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

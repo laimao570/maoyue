@@ -62,7 +62,6 @@ struct NowPlayingSplitColumnPlan: Equatable {
     static let baseVolumeHeight: CGFloat = 32
     static let baseArtworkGap: CGFloat = 32
     static let baseMetadataGap: CGFloat = 12
-    static let baseProgressGap: CGFloat = 12
     static let baseTransportGap: CGFloat = 25
     static let footerHeight: CGFloat = 44
     static let minimumFooterGap: CGFloat = 16
@@ -82,7 +81,6 @@ struct NowPlayingSplitColumnPlan: Equatable {
     let volumeHeight: CGFloat
     let artworkGap: CGFloat
     let metadataGap: CGFloat
-    let progressGap: CGFloat
     let transportGap: CGFloat
     let topPadding: CGFloat
     let footerGap: CGFloat
@@ -93,7 +91,10 @@ struct NowPlayingSplitColumnPlan: Equatable {
     var controlsWidth: CGFloat { coverSize }
     /// Cover plus controls, without the padding above and the footer below.
     var blockHeight: CGFloat {
-        coverSize + artworkGap + metadataHeight + metadataGap + progressHeight + progressGap
+        // The scrubber lives inside the transport row now
+        // (previous/play/next removed), so no separate
+        // progress row/gap is reserved.
+        coverSize + artworkGap + metadataHeight + metadataGap
             + transportHeight + (showsVolume ? transportGap + volumeHeight : 0)
     }
     var totalHeight: CGFloat { topPadding + blockHeight + footerGap + footerHeight }
@@ -110,9 +111,9 @@ struct NowPlayingSplitColumnPlan: Equatable {
         let minimumInset = min(preferredInset, max(32, size.width * 0.03))
 
         func stack(_ s: CGFloat, volume: Bool) -> CGFloat {
-            let rows = metadataHeight + Self.baseProgressHeight + Self.baseTransportHeight
+            let rows = metadataHeight + Self.baseTransportHeight
                 + (volume ? Self.baseVolumeHeight : 0)
-            let gaps = Self.baseArtworkGap + Self.baseMetadataGap + Self.baseProgressGap
+            let gaps = Self.baseArtworkGap + Self.baseMetadataGap
                 + (volume ? Self.baseTransportGap : 0)
             return (rows + gaps) * s + Self.minimumFooterGap + Self.footerHeight
         }
@@ -148,7 +149,7 @@ struct NowPlayingSplitColumnPlan: Equatable {
         let s = solved.scale
         let coverSize = solved.cover
         let surplus = max(0, content - coverSize - stack(s, volume: showsVolume))
-        let baseGaps = (Self.baseArtworkGap + Self.baseMetadataGap + Self.baseProgressGap
+        let baseGaps = (Self.baseArtworkGap + Self.baseMetadataGap
             + (showsVolume ? Self.baseTransportGap : 0)) * s
         let gapGrowth = baseGaps > 0
             ? min(surplus * Self.gapSurplusShare, baseGaps * Self.maximumGapGrowth) / baseGaps : 0
@@ -166,7 +167,6 @@ struct NowPlayingSplitColumnPlan: Equatable {
         self.volumeHeight = showsVolume ? Self.baseVolumeHeight * s : 0
         self.artworkGap = Self.baseArtworkGap * gapScale
         self.metadataGap = Self.baseMetadataGap * gapScale
-        self.progressGap = Self.baseProgressGap * gapScale
         self.transportGap = showsVolume ? Self.baseTransportGap * gapScale : 0
         self.topPadding = remaining * 0.5
         self.footerGap = Self.minimumFooterGap + remaining * 0.5

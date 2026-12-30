@@ -552,7 +552,7 @@ struct SearchView: View {
                     Button { applyKeyword(keyword) } label: {
                         Text(keyword).frame(minWidth: 52)
                     }
-                    .buttonStyle(.bordered)
+                    .compatGlassButtonStyle()
                 }
             }
             .padding(.horizontal, Theme.Layout.contentInset)

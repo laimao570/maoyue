@@ -431,31 +431,23 @@ struct IPadDockedPlayerBar: View {
 
 #endif
 
-/// One transport row for iPhone and iPad, in either orientation.
-struct PlayerTransportControls: View {
+/// Scrubber centred in the old transport row (previous/play/
+/// next are gone on every player page: swipe the artwork to
+/// skip, tap it to play/pause). Shuffle/repeat keep their edge
+/// slots flanking the scrubber; the landscape player drops the
+/// edges and the scrubber takes the full width.
+struct PlayerScrubberTransportRow<Scrubber: View>: View {
     @EnvironmentObject private var player: PlayerService
     let width: CGFloat
     var height: CGFloat = 64
-    /// The split player lets glyphs grow with its cover.
-    var maxGlyphScale: CGFloat = 1
-    /// Hide the shuffle/repeat edge buttons, leaving clear slots so
-    /// previous/play/next stay centred in slots 2-4. The landscape
-    /// player drops the edges; portrait and the split/compact layouts
-    /// keep them.
     var showsEdgeButtons: Bool = true
-    /// Full player page only: play/pause, previous and next are
-    /// one family of clear Liquid Glass discs with the same rim
-    /// and cold tint (play 68pt, skip 56pt, same glyph weight and
-    /// #F4FBFF colour). 1.4.4 device feedback: a glass play disc
-    /// beside bare skip glyphs read as two different controls.
-    /// Edge buttons stay bare and dimmer. The docked bar keeps
-    /// the plain glyphs.
     var glassStyle: Bool = false
+    @ViewBuilder let scrubber: () -> Scrubber
 
-    private var glyphScale: CGFloat { min(maxGlyphScale, width / 280) }
-    private var skipSize: CGFloat { glassStyle ? 24 : 28 * glyphScale }
-    private var skipTint: Color { glassStyle ? Theme.ColdGlass.highlight : PlayerControlAppearance.tint }
-    private var edgeTint: Color { glassStyle ? Theme.ColdGlass.inactiveOnArtwork : PlayerControlAppearance.tint }
+    private var edgeTint: Color {
+        glassStyle ? Theme.ColdGlass.inactiveOnArtwork
+                   : PlayerControlAppearance.tint
+    }
 
     private var orderIcon: String {
         #if os(macOS)
@@ -482,46 +474,33 @@ struct PlayerTransportControls: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: showsEdgeButtons ? 10 : 0) {
             if showsEdgeButtons {
                 PlayerTransportButton(
                     icon: player.isFMMode ? "trash" : orderIcon,
                     label: player.isFMMode ? "不喜欢" : "随机播放",
-                    size: 17 * glyphScale, width: width / 5,
+                    size: 17, width: 52,
                     tint: !player.isFMMode && orderActive && glassStyle
                         ? Theme.ColdGlass.glow : edgeTint, height: height,
                     active: !player.isFMMode && orderActive
                 ) {
                     if player.isFMMode { player.fmTrash() } else { cycleOrder() }
                 }
-            } else {
-                Color.clear.frame(width: width / 5, height: height)
             }
-            PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipSize,
-                                  width: width / 5, tint: skipTint, height: height,
-                                  disabled: player.isFMMode,
-                                  glassDiscDiameter: glassStyle ? 56 : 0,
-                                  action: player.previous)
-            PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
-                                  size: glassStyle ? 26 : 40 * glyphScale, width: width / 5, height: height,
-                                  glassStyle: glassStyle,
-                                  action: player.togglePlayPause)
-                .accessibilityIdentifier("iPadPlayPauseButton")
-            PlayerTransportButton(icon: "forward.fill", label: "下一首", size: skipSize,
-                                  width: width / 5, tint: skipTint, height: height,
-                                  glassDiscDiameter: glassStyle ? 56 : 0,
-                                  action: player.next)
+            scrubber()
+                .frame(maxWidth: .infinity)
             if showsEdgeButtons {
-                PlayerTransportButton(icon: player.repeatMode == .one ? "repeat.1" : "repeat",
-                                      label: "循环模式", size: 17 * glyphScale, width: width / 5,
-                                      tint: player.repeatMode != .off && glassStyle
-                                          ? Theme.ColdGlass.glow : edgeTint, height: height,
-                                      active: player.repeatMode != .off, disabled: player.isFMMode,
-                                      action: player.cycleRepeatMode)
-            } else {
-                Color.clear.frame(width: width / 5, height: height)
+                PlayerTransportButton(
+                    icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                    label: "循环模式", size: 17, width: 52,
+                    tint: player.repeatMode != .off && glassStyle
+                        ? Theme.ColdGlass.glow : edgeTint, height: height,
+                    active: player.repeatMode != .off,
+                    disabled: player.isFMMode,
+                    action: player.cycleRepeatMode)
             }
         }
+        .frame(width: width, height: height)
     }
 }
 

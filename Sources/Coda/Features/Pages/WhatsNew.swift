@@ -51,6 +51,21 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.6", date: "2026-12-31", sections: [
+            Section(kind: .fixed, items: [
+                "Apple Music 歌单有封面了，首页推荐能刷出来，账号显示订阅会员徽章。",
+                "外面胶囊点开进播放页有过渡动画了，不再重影，小圆封面不再压成一条线。",
+                "播放页最下面一排按钮不再发糊，玻璃通透、图标清楚；冷启动不再闪白（删旧版重装才刷新）。",
+            ]),
+            Section(kind: .improved, items: [
+                "全软件液态玻璃更清澈通透，边缘带彩色光晕。",
+                "播放页去掉五角星和上下一曲、暂停三键：左右滑封面切歌，点封面暂停，进度条居中。",
+                "所有歌单换成大海报铺满，封面最高画质，有动态封面就播动态，头像换成对应头像。",
+            ]),
+            Section(kind: .added, items: [
+                "Apple Music 首页推荐和我的歌单架，和原来五家一样用。",
+            ]),
+        ]),
         Entry(version: "1.4.5", date: "2026-12-31", sections: [
             Section(kind: .fixed, items: [
                 "播放页下方三个按钮不再发糊，玻璃更清澈、图标更清楚。",
