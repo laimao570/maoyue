@@ -978,7 +978,7 @@ final class PlayerService: ObservableObject {
     /// account on that platform. Nil means guest playback on that platform.
     private static func savedOwner(for track: Track) -> MusicAccount? {
         guard !track.isLocalSourceTrack else { return nil }
-        let provider = track.platformSong?.source ?? .netease
+        let provider = track.platformSong.flatMap { MusicProvider(rawValue: $0.source.rawValue) } ?? .netease
         let manager = MusicAccountManager.shared
         if let currentID = manager.currentID,
            let current = manager.accounts.first(where: { $0.id == currentID }),
@@ -2769,7 +2769,7 @@ final class PlayerService: ObservableObject {
             // (the queue's owning account when known, else a saved account
             // on that platform, else guest there), then play. The user is
             // never asked to switch platforms first.
-            let provider = track.platformSong?.source ?? .netease
+            let provider = track.platformSong.flatMap { MusicProvider(rawValue: $0.source.rawValue) } ?? .netease
             let owner = universalOwnerByIdentity[track.playbackIdentityKey]
                 .flatMap { ownerID in MusicAccountManager.shared.accounts.first { $0.id == ownerID } }
                 ?? Self.savedOwner(for: track)

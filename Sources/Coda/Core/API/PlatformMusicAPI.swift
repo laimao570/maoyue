@@ -1108,7 +1108,7 @@ final class PlatformMusicAPI {
                   let quality = AudioQuality(rawValue: served.quality.rawValue) else { return [] }
             try MusicProviderContext.shared.check(ticket)
             return [.init(quality: quality, title: AudioQualityOption.unifiedTitle(
-                quality: quality, reportedBitrate: served.bitrate.map { Double($0 * 1000) }))]
+                quality: quality, bitrate: served.bitrate.map { Double($0 * 1000) }))]
         }
         if item.source == .apple {
             // No guest stream and no faked lossless/master tier: the badge
