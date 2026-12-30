@@ -7,7 +7,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: dual-release-143
+  group: dual-release-143-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -76,19 +76,35 @@ jobs:
                   p.write_text(n)
           for p in root.rglob('NowPlayingView.swift'):
               t = p.read_text()
-              lines = t.splitlines()
-              print('context', p)
-              for i in range(265, min(295, len(lines))):
-                  print(i + 1, lines[i])
               def unwrap(m):
                   block = m.group(1)
                   if 'incomingArtworkURL' not in block:
                       return m.group(0)
-                  if False:
-                      return m.group(0)
                   print('unwrapped #if argument block in', p)
                   return block
               n = re.sub(r'[ \t]*#if os\(iOS\)\n((?:[^\n]*\n)*?)[ \t]*#endif\n', unwrap, t)
+              if n != t:
+                  p.write_text(n)
+          for name, rng in [('PlatformMusicAPI.swift', (1615, 1700)), ('NowPlayingFluidBackground.swift', (210, 270)), ('PlayerBar.swift', (460, 515))]:
+              for p in root.rglob(name):
+                  ls = p.read_text().splitlines()
+                  print('CTX', p)
+                  for i in range(rng[0], min(rng[1], len(ls))):
+                      print(i + 1, ls[i])
+          for p in root.rglob('NowPlayingFluidBackground.swift'):
+              t = p.read_text()
+              n = re.sub(r'[ \t]*self\.flowSpeedScale = flowSpeedScale\n', '', t)
+              if n != t:
+                  p.write_text(n); print('removed flowSpeedScale assignment in', p)
+          for p in root.rglob('PlayerBar.swift'):
+              t = p.read_text()
+              def swap(m):
+                  h, ti = m.group(1), m.group(2)
+                  ti2 = ti if ti.rstrip().endswith(',') else ti.rstrip() + ',\n'
+                  h2 = h if h.rstrip().endswith(',') else h.rstrip() + ',\n'
+                  print('swapped tint/height in', p)
+                  return ti2 + h2
+              n = re.sub(r'([ \t]*height:[^\n]*\n)([ \t]*tint:[^\n]*\n)', swap, t)
               if n != t:
                   p.write_text(n)
           PY
