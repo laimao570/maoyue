@@ -87,7 +87,7 @@ jobs:
                   p.write_text(n)
           for p in root.rglob('PlatformMusicAPI.swift'):
               t = p.read_text()
-              n = t.replace('case .netease: return try await renameNeteasePlaylist(id: id, name: name)', 'case .netease: return try await renameNeteasePlaylist(id: id, name: name)\n        case .kuwo: throw MusicProviderError.missingTrack')
+              n = t.replace('case .netease: return try await renameNeteasePlaylist(id: id, name: name)', 'case .netease: return try await renameNeteasePlaylist(id: id, name: name)\n        case .kuwo, .migu: throw MusicProviderError.missingTrack')
               if n != t:
                   p.write_text(n); print('added kuwo rename case in', p)
           for p in root.rglob('NowPlayingFluidBackground.swift'):
@@ -103,7 +103,7 @@ jobs:
                   h2 = h if h.rstrip().endswith(',') else h.rstrip() + ',\n'
                   print('swapped tint/height in', p)
                   return ti2 + h2
-              n = re.sub(r'([ \t]*height:[^\n]*\n)([ \t]*tint:[^\n]*\n(?:[ \t]*\?[^\n]*\n)?)', swap, t)
+              n = re.sub(r'([ \t]*height:[^\n]*\n)([ \t]*tint:[^\n]*\n(?:[ \t]*\?[^\n]*\n)?)', swap, t.replace('height: height, tint: skipTint', 'tint: skipTint, height: height'))
               if n != t:
                   p.write_text(n)
           PY
