@@ -385,10 +385,10 @@ final class PlatformMusicAPI {
             // 个性化推荐优先；为空或失败时用目录歌单榜兜底，两边都失败
             // 才把个性化推荐的诊断错误抛给首页区块显示。
             do {
-                items = try await AppleMusicAPI.shared.personalRecommendationPlaylists(limit: limit)
-                if items.isEmpty {
-                    items = try await AppleMusicAPI.shared.catalogChartPlaylists(limit: limit)
-                }
+                let recommended = try await AppleMusicAPI.shared.personalRecommendationPlaylists(limit: limit)
+                items = recommended.isEmpty
+                    ? try await AppleMusicAPI.shared.catalogChartPlaylists(limit: limit)
+                    : recommended
             } catch {
                 if let charts = try? await AppleMusicAPI.shared.catalogChartPlaylists(limit: limit),
                    !charts.isEmpty {
