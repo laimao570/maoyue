@@ -1,5 +1,46 @@
+import AVFoundation
 import Foundation
 import os
+
+/// Shared quality gate for official dynamic covers (洋洋
+/// 2026-12-25, reaffirmed 2026-12-30): a low-quality SQUARE
+/// official dynamic is worse than no dynamic — old albums get
+/// a 720x720, ~300kbps AI-animated cover whose faces warp and
+/// cover text turns to mush, and upscaling only blurs it
+/// further. Every surface (player page, lock screen) and
+/// every source (Apple square cut, NetEase, QQ head video)
+/// passes through here, so a rejected file falls through to
+/// the next source instead of showing on one surface while
+/// the other rejects it. Tall (3:4) official files and sharp
+/// square files pass untouched.
+enum MotionCoverQuality {
+    /// True when the file is a square official dynamic below
+    /// the quality floor and must not be shown. An unreadable
+    /// file is not judged here; mount/show validation refuses
+    /// it separately.
+    static func isLowQualitySquare(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              let transform = try? await track.load(.preferredTransform)
+        else { return false }
+        let rect = CGRect(origin: .zero, size: size).applying(transform)
+        let width = abs(rect.width), height = abs(rect.height)
+        guard width > 0, height > 0, abs(width / height - 1) <= 0.06
+        else { return false }
+        if min(width, height) < 600 { return true }
+        let trackRate = Double((try? await track.load(.estimatedDataRate)) ?? 0)
+        var bitrate = trackRate
+        if bitrate <= 0, let duration = try? await asset.load(.duration),
+           duration.seconds > 0 {
+            let bytes = (try? FileManager.default
+                .attributesOfItem(atPath: url.path)[.size] as? NSNumber)?
+                .int64Value ?? 0
+            bitrate = Double(bytes) * 8 / duration.seconds
+        }
+        return bitrate > 0 && bitrate < 700_000
+    }
+}
 
 /// Motion covers on disk, and what is known about the albums that have none.
 /// Lookups run in the background; until one succeeds the still cover shows.
@@ -75,7 +116,14 @@ final class MotionCoverStore {
     /// Includes track/album ids and the cover URL so different covers
     /// never collide in cache.
     nonisolated static func artworkKey(_ track: Track) -> String {
-        "\(coverKey(track))|track:\(track.id)|album:\(track.album.id)|pic:\(track.album.picUrl ?? "")"
+        // playbackIdentityKey carries platform + title + artist:
+        // the bare numeric id recurs across platforms (and B站/
+        // Apple tracks can share an album picture), so without
+        // it two different songs produced the same key — the
+        // gate token, the player model and the lock manager all
+        // treated the switch as "same song" and kept the
+        // previous song's dynamic cover mounted （串图/残留）.
+        "\(coverKey(track))|\(track.playbackIdentityKey)|track:\(track.id)|album:\(track.album.id)|pic:\(track.album.picUrl ?? "")"
     }
 
     /// One key for every song of an album; nil when the album is unknown.
@@ -111,6 +159,13 @@ final class MotionCoverStore {
         if token.isCancelled { return nil }
         guard let album = Self.albumKey(track) else { return nil }
         if let url = cached(for: track) {
+            // A cached low-quality square cut must not block
+            // the NetEase/QQ lookup behind it: reject here so
+            // the caller falls through to the next source.
+            if await MotionCoverQuality.isLowQualitySquare(url) {
+                diagnose("《\(track.name)》Apple方形低清已拒绝，转网易/QQ")
+                return nil
+            }
             try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
             return url
         }
@@ -151,6 +206,11 @@ final class MotionCoverStore {
                 return nil
             }
             entries[album] = Entry(file: name, matched: true, checkedAt: now(), matcherVersion: Self.matcherVersion)
+            if await MotionCoverQuality.isLowQualitySquare(url) {
+                diagnose("《\(track.name)》Apple方形低清已拒绝，转网易/QQ")
+                save()
+                return nil
+            }
             diagnose("《\(track.name)》Apple命中")
             trim(keeping: name)
             save()

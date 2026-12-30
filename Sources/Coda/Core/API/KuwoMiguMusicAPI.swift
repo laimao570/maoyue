@@ -1,12 +1,22 @@
 import Foundation
 
-// Kuwo (酷我音乐) and Migu (咪咕音乐) guest catalog access, first batch.
+// Kuwo (酷我音乐) and Migu (咪咕音乐) catalog access.
 // Endpoint shapes learned from the public Coda plugin index descriptions
 // (kuwo 1.20.6 / migu 0.9.7, GJY1026/coda-plugins); implementation here is
-// independent. No account login yet: search, album/artist/playlist detail,
-// lyrics and playback use the platforms' public guest endpoints only, and
-// anything the guest tier cannot play surfaces as no-stream so the source
-// race can fall through to other platforms. Nothing is faked.
+// independent. Search, album/artist/playlist detail, lyrics and playback
+// use the platforms' public guest endpoints, and anything the guest tier
+// cannot play surfaces as no-stream so the source race can fall through
+// to other platforms. Nothing is faked.
+//
+// Account side (honest scope): both platforms log in by importing the web
+// cookie the user pastes （酷我 Cookie / 咪咕 pacmtoken), stored in the
+// keychain and sent on later requests. There is NO verified account
+// endpoint yet for 我的歌单 / 我喜欢 / 关注歌手 / 会员 on either platform,
+// so those are deliberately not registered in MusicServiceCatalog and no
+// data is invented for them — 待真机抓包确认接口后再接入. What is real
+// today: credential storage + structural validation + logout, Kuwo home
+// recommended playlists (api/www/rcm/index/playlist, guest-readable) and
+// Kuwo song comments (comment.kuwo.cn public endpoint).
 
 struct KuwoTrackReference: Codable, Hashable, Sendable {
     let rid: String
@@ -23,11 +33,12 @@ struct MiguTrackReference: Codable, Hashable, Sendable {
 }
 
 enum KuwoMiguError: LocalizedError {
-    case invalidResponse, noStream(String)
+    case invalidResponse, noStream(String), authRequired(String)
     var errorDescription: String? {
         switch self {
         case .invalidResponse: return "平台返回了无法识别的数据，请稍后重试"
         case .noStream(let message): return message
+        case .authRequired(let message): return message
         }
     }
 }
@@ -79,20 +90,176 @@ private let kmMobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)
 
 final class KuwoMusicAPI: @unchecked Sendable {
     static let shared = KuwoMusicAPI()
+    private static let credentialKey = "kuwo.session.v1"
     private let session: URLSession
+    private let lock = NSLock()
+    private var storedCredentials: [String: String] = [:]
     private init() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
         session = URLSession(configuration: configuration)
+        if let saved = ProviderCredentialDefaults.shared.dictionary(forKey: Self.credentialKey) as? [String: String],
+           Self.validSession(saved) {
+            storedCredentials = saved
+        }
+    }
+
+    // MARK: Account (web cookie import; account playlists 待真机抓包）
+
+    var credentials: [String: String] { lock.withLock { storedCredentials } }
+    var userID: String { credentials["userid"] ?? "" }
+    var nickname: String { credentials["nickname"] ?? "" }
+    var avatarURL: String? { credentials["avatar"].flatMap { $0.isEmpty ? nil : $0 } }
+    var isLoggedIn: Bool { Self.validSession(credentials) }
+
+    /// A usable Kuwo web session carries a numeric userid plus at least one
+    /// session cookie (websid / kw_token). Anything else is rejected at
+    /// import instead of being stored as a pretend login.
+    static func validSession(_ value: [String: String]) -> Bool {
+        let uid = value["userid"] ?? ""
+        guard !uid.isEmpty, uid.allSatisfy(\.isNumber) else { return false }
+        return ProviderCookieImport.validValue(value["websid"])
+            || ProviderCookieImport.validValue(value["kw_token"])
+    }
+
+    /// Parses a pasted kuwo.cn Cookie header into a credential record.
+    static func parseImport(_ text: String) throws -> [String: String] {
+        let cookies = ProviderCookieImport.parse(text)
+        var record: [String: String] = [:]
+        for name in ["userid", "websid", "kw_token", "Hm_lvt_26863f11915b455db9c39f3f8c8d7c87"] {
+            if let value = cookies[name] { record[name] = value }
+        }
+        if record["userid"] == nil, let uid = cookies["uid"] { record["userid"] = uid }
+        guard validSession(record) else {
+            throw KuwoMiguError.authRequired("没有识别到酷我登录 Cookie，请粘贴 kuwo.cn 登录后的完整 Cookie（需含 userid 与 websid/kw_token）")
+        }
+        return record
+    }
+
+    func restore(_ value: [String: String]) throws {
+        guard Self.validSession(value) else {
+            throw KuwoMiguError.authRequired("酷我登录 Cookie 无效，请重新导入")
+        }
+        guard ProviderCredentialDefaults.shared.set(value, forKey: Self.credentialKey) else {
+            throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
+        }
+        lock.withLock { storedCredentials = value }
+    }
+
+    func logout() throws {
+        ProviderCredentialDefaults.shared.removeObject(forKey: Self.credentialKey)
+        if let error = ProviderCredentialDefaults.shared.lastError {
+            throw MusicProviderError.storage(error)
+        }
+        lock.withLock { storedCredentials = [:] }
+    }
+
+    /// No verified Kuwo profile endpoint exists yet （待真机抓包）, and the
+    /// guest-readable recommend endpoint cannot prove a login, so validity
+    /// is structural only: malformed = invalid, well-formed = unknown.
+    static func validity(credentials: [String: String]) -> MusicAccountValidity {
+        validSession(credentials) ? .unknown : .invalid
+    }
+
+    private func authHeaders(_ request: inout URLRequest) {
+        let account = credentials
+        guard Self.validSession(account) else { return }
+        let cookie = ["userid", "websid", "kw_token"].compactMap { name in
+            account[name].map { "\(name)=\($0)" }
+        }.joined(separator: "; ")
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        // The web client mirrors kw_token into a csrf header.
+        if let token = account["kw_token"] { request.setValue(token, forHTTPHeaderField: "csrf") }
     }
 
     private func webJSON(_ path: String, _ query: [String: String], referer: String) async throws -> [String: Any] {
         guard let url = kmURL("https://www.kuwo.cn" + path, query) else { throw KuwoMiguError.invalidResponse }
-        let (data, response) = try await session.data(for: kmRequest(url, userAgent: kmMobileUA, referer: referer))
+        var request = kmRequest(url, userAgent: kmMobileUA, referer: referer)
+        authHeaders(&request)
+        let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let json = try kmJSON(data) as? [String: Any] else { throw KuwoMiguError.invalidResponse }
         return json
+    }
+
+    /// Home recommended playlists; guest-readable, personalised by cookie
+    /// when signed in. Response nesting varies, so list rows are read from
+    /// whichever of the known containers the platform actually sent.
+    func recommendedPlaylists(limit: Int = 30) async throws -> [ProviderPlaylist] {
+        let json = try await webJSON("/api/www/rcm/index/playlist", [
+            "pn": "1", "rn": String(max(1, min(limit, 50))), "httpsStatus": "1",
+        ], referer: "https://www.kuwo.cn/")
+        let data = json["data"]
+        let rows: [[String: Any]]
+        if let list = data as? [[String: Any]] { rows = list }
+        else if let dict = data as? [String: Any] {
+            rows = dict["list"] as? [[String: Any]]
+                ?? dict["playList"] as? [[String: Any]]
+                ?? dict["data"] as? [[String: Any]] ?? []
+        } else { rows = [] }
+        return rows.compactMap { row in
+            let id = kmString(row["id"] ?? row["pid"])
+            let name = kmClean(row["name"] ?? row["title"])
+            guard !id.isEmpty, !name.isEmpty else { return nil }
+            var playlist = ProviderPlaylist(
+                id: Int(id) ?? 0, name: name,
+                coverURL: kmHTTPS(kmString(row["img"] ?? row["pic"] ?? row["img700"])),
+                trackCount: Int(kmString(row["total"] ?? row["songnum"])) ?? 0, source: .kuwo)
+            playlist.kuwoPlaylistID = id
+            return playlist
+        }
+    }
+
+    /// Song comments from the public comment service (digest 15 = song).
+    func comments(rid: String, offset: Int, limit: Int)
+        async throws -> (comments: [ProviderSongComment], total: Int) {
+        guard let url = kmURL("https://comment.kuwo.cn/com.s", [
+            "f": "web", "type": "get_rec_comment", "digest": "15", "sid": rid,
+            "start": String(max(0, offset)), "rows": String(max(1, min(limit, 50))),
+            "uid": userID.isEmpty ? "0" : userID, "prod": "newWeb",
+            "httpsStatus": "1", "format": "json", "encoding": "utf8",
+        ]) else { throw KuwoMiguError.invalidResponse }
+        var request = kmRequest(url, userAgent: kmMobileUA,
+                                referer: "https://www.kuwo.cn/play_detail/" + rid)
+        authHeaders(&request)
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw KuwoMiguError.invalidResponse
+        }
+        let json = try kmJSON(data)
+        let dict = json as? [String: Any] ?? [:]
+        let rows = dict["rows"] as? [[String: Any]]
+            ?? (dict["data"] as? [String: Any])?["rows"] as? [[String: Any]]
+            ?? (json as? [[String: Any]]) ?? []
+        let total = Int(kmString(dict["total"] ?? (dict["data"] as? [String: Any])?["total"])) ?? rows.count
+        let comments = rows.compactMap { row -> ProviderSongComment? in
+            let content = kmClean(row["msg"] ?? row["content"] ?? row["comment"])
+            guard !content.isEmpty else { return nil }
+            return ProviderSongComment(
+                id: Int(kmString(row["id"] ?? row["comment_id"])) ?? 0,
+                content: content,
+                nickname: kmClean(row["u_name"] ?? row["nickname"] ?? row["user_name"]),
+                avatarURL: kmHTTPS(kmString(row["u_pic"] ?? row["avatar"])),
+                time: Self.commentDate(row["time"] ?? row["create_time"]),
+                likedCount: Int(kmString(row["like_num"] ?? row["likeCount"])) ?? 0)
+        }
+        return (comments, total)
+    }
+
+    private static func commentDate(_ value: Any?) -> Date {
+        let text = kmString(value)
+        if let epoch = Double(text), epoch > 0 {
+            return Date(timeIntervalSince1970: epoch > 10_000_000_000 ? epoch / 1000 : epoch)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: text) { return date }
+        }
+        return Date(timeIntervalSince1970: 0)
     }
 
     static func song(_ row: [String: Any]) -> ProviderSong? {
@@ -246,7 +413,9 @@ final class KuwoMusicAPI: @unchecked Sendable {
                 "type": "convert_url", "format": format, "response": "url",
                 "rid": "MUSIC_" + rid, "br": br,
             ]) else { continue }
-            guard let (data, response) = try? await session.data(for: kmRequest(url, userAgent: kmMobileUA)),
+            var playbackRequest = kmRequest(url, userAgent: kmMobileUA)
+            authHeaders(&playbackRequest)
+            guard let (data, response) = try? await session.data(for: playbackRequest),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
             let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard text.hasPrefix("http"), let address = kmHTTPS(text) else { continue }
@@ -292,21 +461,105 @@ private final class MiguRedirectCapture: NSObject, URLSessionTaskDelegate {
 
 final class MiguMusicAPI: @unchecked Sendable {
     static let shared = MiguMusicAPI()
+    private static let credentialKey = "migu.session.v1"
     private let session: URLSession
     private let redirectSession: URLSession
+    private let lock = NSLock()
+    private var storedCredentials: [String: String] = [:]
     private init() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
         session = URLSession(configuration: configuration)
         redirectSession = URLSession(configuration: configuration, delegate: MiguRedirectCapture(), delegateQueue: nil)
+        if let saved = ProviderCredentialDefaults.shared.dictionary(forKey: Self.credentialKey) as? [String: String],
+           Self.validSession(saved) {
+            storedCredentials = saved
+        }
+    }
+
+    // MARK: Account (pacmtoken cookie import; account playlists 待真机抓包）
+
+    var credentials: [String: String] { lock.withLock { storedCredentials } }
+    var userID: String { credentials["userid"] ?? "" }
+    var nickname: String { credentials["nickname"] ?? "" }
+    var avatarURL: String? { credentials["avatar"].flatMap { $0.isEmpty ? nil : $0 } }
+    var isLoggedIn: Bool { Self.validSession(credentials) }
+
+    static func validSession(_ value: [String: String]) -> Bool {
+        ProviderCookieImport.validValue(value["pacmtoken"])
+            && !(value["userid"] ?? "").isEmpty
+    }
+
+    /// Parses a pasted music.migu.cn Cookie header (or a bare pacmtoken
+    /// value). When the cookie carries no userid, the account id is a
+    /// local placeholder derived from the token — labelled as such in the
+    /// record, never presented as the real Migu uid （待真机抓包确认）.
+    static func parseImport(_ text: String) throws -> [String: String] {
+        var cookies = ProviderCookieImport.parse(text)
+        if cookies["pacmtoken"] == nil {
+            let bare = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if ProviderCookieImport.validValue(bare), !bare.contains("=") {
+                cookies["pacmtoken"] = bare
+            }
+        }
+        guard let token = cookies["pacmtoken"], ProviderCookieImport.validValue(token) else {
+            throw KuwoMiguError.authRequired("没有识别到咪咕 pacmtoken，请粘贴 music.migu.cn 登录后的 Cookie（需含 pacmtoken）")
+        }
+        var record = ["pacmtoken": token]
+        if let uid = cookies["userid"] ?? cookies["uid"], !uid.isEmpty {
+            record["userid"] = uid
+        } else {
+            record["userid"] = "pacm-" + String(Data(token.utf8).md5Hex().prefix(12))
+            record["useridIsPlaceholder"] = "1"
+        }
+        guard validSession(record) else {
+            throw KuwoMiguError.authRequired("咪咕 pacmtoken 无效，请重新导入")
+        }
+        return record
+    }
+
+    func restore(_ value: [String: String]) throws {
+        guard Self.validSession(value) else {
+            throw KuwoMiguError.authRequired("咪咕 pacmtoken 无效，请重新导入")
+        }
+        guard ProviderCredentialDefaults.shared.set(value, forKey: Self.credentialKey) else {
+            throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
+        }
+        lock.withLock { storedCredentials = value }
+    }
+
+    func logout() throws {
+        ProviderCredentialDefaults.shared.removeObject(forKey: Self.credentialKey)
+        if let error = ProviderCredentialDefaults.shared.lastError {
+            throw MusicProviderError.storage(error)
+        }
+        lock.withLock { storedCredentials = [:] }
+    }
+
+    /// No verified Migu profile endpoint yet （待真机抓包）: structural
+    /// validation only, well-formed reads unknown rather than 有效.
+    static func validity(credentials: [String: String]) -> MusicAccountValidity {
+        validSession(credentials) ? .unknown : .invalid
+    }
+
+    private func authHeaders(_ request: inout URLRequest) {
+        let account = credentials
+        guard Self.validSession(account), let token = account["pacmtoken"] else { return }
+        var cookie = "pacmtoken=\(token)"
+        if account["useridIsPlaceholder"] != "1", let uid = account["userid"] {
+            cookie += "; userid=\(uid)"
+        }
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
     }
 
     private static let webUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
     private func pcJSON(_ path: String, _ query: [String: String]) async throws -> Any {
         guard let url = kmURL("https://app.u.nf.migu.cn" + path, query) else { throw KuwoMiguError.invalidResponse }
-        let (data, response) = try await session.data(for: kmRequest(url, userAgent: Self.webUA, referer: "https://music.migu.cn/"))
+        var request = kmRequest(url, userAgent: Self.webUA, referer: "https://music.migu.cn/")
+        authHeaders(&request)
+        let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw KuwoMiguError.invalidResponse }
         return try kmJSON(data)
     }
@@ -443,13 +696,17 @@ final class MiguMusicAPI: @unchecked Sendable {
         case .lossless: tone = "SQ"
         case .hires: tone = "ZQ"
         }
+        // A real imported userid rides along; the placeholder id never does.
+        let accountUserID = credentials["useridIsPlaceholder"] == "1" ? "" : userID
         guard let url = kmURL("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do", [
-            "toneFlag": tone, "netType": "00", "userId": "", "ua": "Android_migu",
+            "toneFlag": tone, "netType": "00", "userId": accountUserID, "ua": "Android_migu",
             "version": "5.1", "channel": "0146951",
             "copyrightId": reference.copyrightID ?? "", "contentId": reference.contentID,
             "resourceType": "2",
         ]) else { throw KuwoMiguError.invalidResponse }
-        let (data, response) = try await redirectSession.data(for: kmRequest(url, userAgent: "Android_migu", referer: "https://music.migu.cn/"))
+        var playbackRequest = kmRequest(url, userAgent: "Android_migu", referer: "https://music.migu.cn/")
+        authHeaders(&playbackRequest)
+        let (data, response) = try await redirectSession.data(for: playbackRequest)
         if let http = response as? HTTPURLResponse, (300...399).contains(http.statusCode),
            let location = http.value(forHTTPHeaderField: "Location"), let address = kmHTTPS(location) {
             var served = quality

@@ -528,6 +528,7 @@ public class RemoteAudioSource: AudioStreamSource {
         for header in additionalRequestHeaders {
             urlRequest.addValue(header.value, forHTTPHeaderField: header.key)
         }
+        BilibiliStreamHeaders.apply(to: &urlRequest)
         urlRequest.addValue("*/*", forHTTPHeaderField: "Accept")
         urlRequest.addValue("1", forHTTPHeaderField: "Icy-MetaData")
         urlRequest.addValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -549,6 +550,7 @@ public class RemoteAudioSource: AudioStreamSource {
         for header in additionalRequestHeaders {
             urlRequest.addValue(header.value, forHTTPHeaderField: header.key)
         }
+        BilibiliStreamHeaders.apply(to: &urlRequest)
         urlRequest.addValue("*/*", forHTTPHeaderField: "Accept")
         urlRequest.addValue("1", forHTTPHeaderField: "Icy-MetaData")
         urlRequest.addValue("identity", forHTTPHeaderField: "Accept-Encoding")

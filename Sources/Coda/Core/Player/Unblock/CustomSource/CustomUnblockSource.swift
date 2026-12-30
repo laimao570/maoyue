@@ -179,7 +179,7 @@ struct CustomUnblockSource: UnblockSource {
         case .qishui: "qs"
         case .kuwo: "kw"
         case .migu: "mg"
-        case .bodian: nil
+        case .bilibili, .apple, .bodian: nil
         }
         // Stored capabilities from before the alias was normalised
         // may still say qsvip; it is the same platform as qs.

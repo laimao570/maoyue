@@ -982,10 +982,10 @@ final class PlayerService: ObservableObject {
         let manager = MusicAccountManager.shared
         if let currentID = manager.currentID,
            let current = manager.accounts.first(where: { $0.id == currentID }),
-           current.provider.rawValue == provider.rawValue {
+           current.provider == provider {
             return current
         }
-        return manager.accounts.first { $0.provider.rawValue == provider.rawValue }
+        return manager.accounts.first { $0.provider == provider }
     }
 
     /// Every song is playable from wherever the user taps it: startPlaying
@@ -2791,7 +2791,7 @@ final class PlayerService: ObservableObject {
                     if let owner {
                         try await MusicAccountManager.shared.select(owner, preservePlayback: true)
                     } else {
-                        try await MusicAccountManager.shared.browseAsGuest(MusicProvider(rawValue: provider.rawValue) ?? .netease, preservePlayback: true)
+                        try await MusicAccountManager.shared.browseAsGuest(provider, preservePlayback: true)
                     }
                 } catch {
                     if generation == universalSwitchGeneration {
@@ -3354,8 +3354,11 @@ final class PlayerService: ObservableObject {
         // Skip a CDN host that just failed to connect (see NeteaseCDNHost).
         let remote = url.isFileURL ? url : NeteaseCDNHost.preferred(for: url)
 
+        // Bilibili DASH audio needs a bilibili.com Referer (403 without);
+        // the streaming downloader applies the same headers per request.
         return await installResolvedAsset(
-            AVURLAsset(url: remote), for: track, generation: generation,
+            AVURLAsset(url: remote, options: BilibiliStreamHeaders.assetOptions(for: remote)),
+            for: track, generation: generation,
             durationMS: durationMS, remoteURL: remote.isFileURL ? nil : remote, resumeAt: resumeAt
         )
     }
@@ -3486,7 +3489,11 @@ final class PlayerService: ObservableObject {
         offlinePlaybackLease = offlineLease
         let installationID = engineInstallationID
         let sourceID = currentUnblockSourceID
-        if let remoteURL, SettingsManager.shared.enableAudioCache, !isTrial {
+        // Bilibili streams stay out of the song cache: the cache writer
+        // cannot replay the Referer-gated CDN fetch, so caching one
+        // would only store a dead entry. Playback itself is unaffected.
+        if let remoteURL, SettingsManager.shared.enableAudioCache, !isTrial,
+           !BilibiliStreamHeaders.isBilibiliCDN(remoteURL) {
             let writer = await StreamingAudioCacheWriter.make(
                 url: remoteURL, track: track,
                 requestedQuality: SettingsManager.shared.alwaysHighestAudioQuality

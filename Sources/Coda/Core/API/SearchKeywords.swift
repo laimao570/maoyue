@@ -22,7 +22,10 @@ enum SearchKeywords {
         case .migu:
             if keyword.isEmpty { return [] }
             return unique(try await MiguMusicAPI.shared.suggestions(keyword: keyword), excluding: keyword, limit: limit)
-        case .kuwo:
+        case .bilibili:
+            if keyword.isEmpty { return [] }
+            return unique(try await BilibiliMusicAPI.shared.suggestions(keyword: keyword), excluding: keyword, limit: limit)
+        case .kuwo, .apple:
             return []
         case .netease:
             if keyword.isEmpty { return try await NeteaseAPI.searchDefaultKeyword().map { [$0] } ?? [] }

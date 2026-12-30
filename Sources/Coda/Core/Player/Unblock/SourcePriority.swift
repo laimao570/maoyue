@@ -18,7 +18,7 @@ enum SourcePriorityEntry: Identifiable, Hashable {
 final class SourcePriorityStore: ObservableObject {
     static let shared = SourcePriorityStore()
     /// 参与选源竞速的官方平台（波点无跨平台音源，不混排）。
-    static let platforms: [MusicProvider] = [.netease, .qq, .kugou, .qishui, .kuwo, .migu]
+    static let platforms: [MusicProvider] = [.netease, .qq, .kugou, .qishui, .kuwo, .migu, .bilibili, .apple]
 
     @Published var preferOriginal: Bool {
         didSet { UserDefaults.standard.set(preferOriginal, forKey: SourcePriority.preferOriginalKey) }

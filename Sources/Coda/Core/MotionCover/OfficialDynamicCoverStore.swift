@@ -228,10 +228,15 @@ final class OfficialDynamicCoverStore {
     /// negative entry.
     func video(for track: Track, token: CoverWorkToken) async -> URL? {
         if token.isCancelled { return nil }
-        if let url = cached(for: track) {
+        if let url = cached(for: track),
+           !(await MotionCoverQuality.isLowQualitySquare(url)) {
             try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
             return url
         }
+        // A cached low-quality square (usually NetEase's) falls
+        // through to the full lookup below, where the load
+        // orchestration rejects it again and tries QQ instead
+        // of letting it block a sharper cover forever.
         let key = Self.trackKey(track)
         let coolingDown = failures[key].map {
             now().timeIntervalSince($0) < Self.failureLifetime
@@ -244,7 +249,8 @@ final class OfficialDynamicCoverStore {
             // negative entry or the cooldown stands. Without either, the
             // lookup below runs NetEase first, as priority requires.
             if let albumMID = Self.qqAlbumMID(track),
-               let url = existingFile(Self.qqFileName(albumMID)) {
+               let url = existingFile(Self.qqFileName(albumMID)),
+               !(await MotionCoverQuality.isLowQualitySquare(url)) {
                 return url
             }
             return nil
@@ -306,15 +312,29 @@ final class OfficialDynamicCoverStore {
         let started = generation
         let info = TrackInfo(track)
 
-        let netease = try await neteaseCover(track, info: info)
+        var netease = try await neteaseCover(track, info: info)
         if case .video(let url) = netease {
-            return finish(url, source: "netease", key: key, started: started)
+            if await MotionCoverQuality.isLowQualitySquare(url) {
+                // Rejected, not shown: QQ may hold a sharp cut
+                // of the same release. Counted as a definitive
+                // "no usable cover" from NetEase so the negative
+                // bookkeeping below stays honest.
+                diagnose("《\(info.title)》网易方形低清已拒绝，转QQ")
+                netease = .none(exact: true)
+            } else {
+                return finish(url, source: "netease", key: key, started: started)
+            }
         }
         try Task.checkCancellation()
 
-        let qq = try await qqCover(track, info: info)
+        var qq = try await qqCover(track, info: info)
         if case .video(let url) = qq {
-            return finish(url, source: "qq", key: key, started: started)
+            if await MotionCoverQuality.isLowQualitySquare(url) {
+                diagnose("《\(info.title)》QQ方形低清已拒绝")
+                qq = .none(exact: true)
+            } else {
+                return finish(url, source: "qq", key: key, started: started)
+            }
         }
 
         guard generation == started else { return .cancelled }

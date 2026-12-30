@@ -344,6 +344,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qishui { return try await PlatformMusicAPI.shared.qishuiFollowedArtists() }
         if MusicProviderContext.shared.current == .kugou { return try await PlatformMusicAPI.shared.followedKugouArtists() }
         if MusicProviderContext.shared.current == .bodian { return try await PlatformMusicAPI.shared.bodianFollowedArtists() }
+        if MusicProviderContext.shared.current == .bilibili { return try await PlatformMusicAPI.shared.followedBilibiliArtists() }
         if MusicProviderContext.shared.current != .netease { return [] }
         try MusicProviderContext.shared.requireNetease()
         return try await eapi(SublistResponse<ArtistSummary>.self, "/artist/sublist",
@@ -759,6 +760,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qq { return try await PlatformMusicAPI.shared.createQQPlaylist(name: name, isPrivate: isPrivate) }
         if MusicProviderContext.shared.current == .qishui { return try await PlatformMusicAPI.shared.createQishuiPlaylist(name: name, isPrivate: isPrivate) }
         if MusicProviderContext.shared.current == .bodian { return try await PlatformMusicAPI.shared.createBodianPlaylist(name: name, isPrivate: isPrivate) }
+        if MusicProviderContext.shared.current == .bilibili { return try await PlatformMusicAPI.shared.createBilibiliPlaylist(name: name, isPrivate: isPrivate) }
         try MusicProviderContext.shared.requireNetease()
         let result = try await eapi(PlaylistCreateResponse.self, "/playlist/create",
                         ["name": name, "privacy": isPrivate ? 10 : 0, "type": "NORMAL"]).id
@@ -770,6 +772,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qq { try await PlatformMusicAPI.shared.deleteQQPlaylist(id: id); return }
         if MusicProviderContext.shared.current == .qishui { try await PlatformMusicAPI.shared.deleteQishuiPlaylist(id: id); return }
         if MusicProviderContext.shared.current == .bodian { try await PlatformMusicAPI.shared.deleteBodianPlaylist(id: id); return }
+        if MusicProviderContext.shared.current == .bilibili { try await PlatformMusicAPI.shared.deleteBilibiliPlaylist(id: id); return }
         if MusicProviderContext.shared.current == .kugou {
             try await PlatformMusicAPI.shared.deleteKugouPlaylist(id: id)
             await MainActor.run { SidebarResources.libraryChanged() }
@@ -876,6 +879,15 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .bodian {
             guard op == "add" || op == "del" else { throw MusicProviderError.unsupported }
             try await PlatformMusicAPI.shared.updateBodianPlaylistTracks(id: playlistID, trackIDs: trackIDs, adding: op == "add")
+            await MainActor.run {
+                SidebarResources.libraryChanged()
+                AccountStore.shared.syncLikedTrackIDs(playlistID: playlistID, trackIDs: trackIDs, adding: op == "add")
+            }
+            return
+        }
+        if MusicProviderContext.shared.current == .bilibili {
+            guard op == "add" || op == "del" else { throw MusicProviderError.unsupported }
+            try await PlatformMusicAPI.shared.updateBilibiliPlaylistTracks(id: playlistID, trackIDs: trackIDs, adding: op == "add")
             await MainActor.run {
                 SidebarResources.libraryChanged()
                 AccountStore.shared.syncLikedTrackIDs(playlistID: playlistID, trackIDs: trackIDs, adding: op == "add")
@@ -1463,6 +1475,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qishui { try await PlatformMusicAPI.shared.setQishuiCollection(.artist, id: id, saved: subscribe); return }
         if MusicProviderContext.shared.current == .bodian { try await PlatformMusicAPI.shared.setBodianCollection(.artist, id: id, saved: subscribe); return }
         if MusicProviderContext.shared.current == .kugou { try await PlatformMusicAPI.shared.followKugouArtist(id: id, follow: subscribe); return }
+        if MusicProviderContext.shared.current == .bilibili { try await PlatformMusicAPI.shared.followBilibiliArtist(id: id, follow: subscribe); return }
         try MusicProviderContext.shared.requireNetease()
         guard client.isLoggedIn else { throw NeteaseAPIError.needLogin }
         guard id > 0 else {

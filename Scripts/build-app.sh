@@ -171,6 +171,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSAppleMusicUsageDescription</key><string>授权后可读取你的 Apple Music 资料库歌单与最近播放。</string>
     <key>NSHumanReadableCopyright</key><string>© 2026 猫乐 contributors; based on Heartbeat and Coda © 2026 Wow-CaiCai</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>

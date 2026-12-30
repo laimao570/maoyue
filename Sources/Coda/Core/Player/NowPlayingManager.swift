@@ -737,21 +737,24 @@ final class NowPlayingManager {
         }
     }
 
-    /// Lock-screen dynamic cover (iOS 26+). The 锁屏大海报 switch
-    /// owns the presentation for EVERY layer, official motion and
-    /// included (device 2026-12-27, 《你瞒我瞒》: switch off
-    /// yet an auto-fullscreen cropped poster, because only the
-    /// framed still was gated and the official layer still
-    /// mounted the tall key): switch on mounts the tall 3:4 key
-    /// (iOS presents it as the fullscreen poster) with the
-    /// complete frame fitted over a blurred fill, never cropped;
-    /// switch off mounts only the square 1x1 key (small-cover
-    /// presentation; the iPhone lock screen ignores it and shows
-    /// the small static cover, tap to expand) and strips any
-    /// tall artwork a previous state left mounted. Lock layers,
-    /// best first: 1. official motion (Apple -> NetEase -> QQ),
-    /// 2. framed poster
-    /// (switch on) / static cover. iOS animated artwork only /// loops a short file on the system's own clock.
+    /// Lock-screen dynamic cover (iOS 26+). 定版 (洋洋
+    /// 2026-12-30): the official dynamic cover is the same
+    /// cover on the lock screen and the player page, and it
+    /// mounts on BOTH animated-artwork keys with the tall 3:4
+    /// key primary — the iPhone lock screen only honours the
+    /// 3:4 key and ignores a square-only mount, so the old
+    /// "switch off = square only" rule silently killed the
+    /// lock dynamic cover and left the static small cover for
+    /// every song (the settings text already promised
+    /// 官方动态不受影响）. The 锁屏大海报 switch (default off)
+    /// owns only the framed-still poster layer: on mounts the
+    /// framed complete cover as the auto-fullscreen poster,
+    /// off mounts no framed layer and the lock screen keeps
+    /// the small-cover presentation. Lock layers, best first:
+    /// 1. official motion (Apple -> NetEase -> QQ),
+    /// 2. framed poster (switch on) / static cover. iOS
+    /// animated artwork only loops a short file on the
+    /// system's own clock.
     ///
     /// Two phases, shared with the player page through CoverWorkGate:
     /// 1. Cache phase (instant, no settle wait): the best cached
@@ -799,23 +802,11 @@ final class NowPlayingManager {
                 // seek/resume realign must not resurrect the
                 // lyric layer over it.
                 lyricContext = nil
-                let presentation = settings.lockPosterEnabled
-                    ? "大海报完整画面" : "小封面，开关关不自动全屏"
-                Self.recordLockDiagnostic("官方动态已挂载（\(presentation)）")
+                Self.recordLockDiagnostic("官方动态已挂载（3:4主挂+1:1双挂，锁屏与播放页同一张）")
             }
             return mounted
         }
 
-        // Poster switch off: strip the tall key NOW, before any
-        // lookup. Toggling off used to leave the previous tall
-        // layer (framed still, official) on screen for the
-        // whole lookup — and forever when the chain returned
-        // early — so the lock screen stayed an auto-fullscreen
-        // poster with the switch off. The square variant (small
-        // cover) mounts below when a layer is found.
-        if !settings.lockPosterEnabled {
-            removeTallAnimatedArtwork()
-        }
         // Both layers off: drop any animated artwork a previous
         // setting mounted, or its segment keeps looping forever.
         if !settings.motionCoverEnabled, !settings.lockPosterEnabled {
@@ -833,6 +824,15 @@ final class NowPlayingManager {
                await mount(url, "official") { return }
             guard current() else { return }
         }
+        // No cached official mounted. With the poster switch
+        // off, strip any tall layer a previous state left
+        // (framed still from switch-on) before the lookup, so
+        // the lock screen cannot stay an auto-fullscreen
+        // poster while waiting; an official hit below re-mounts
+        // the tall key as part of its double mount.
+        if !settings.lockPosterEnabled {
+            removeTallAnimatedArtwork()
+        }
         // 锁屏大海报开关开：先挂装裱竖版循环，官方动态查到
         // 后照常升级替换；开关关则不挂（见下）。
         var mountedPoster = false
@@ -844,15 +844,11 @@ final class NowPlayingManager {
                 Self.recordLockDiagnostic("锁屏大海报已挂载（开关开启）")
             }
         }
-        // 开关关时不挂 framed-cover animated layer, and the
-        // official layers below mount square-only (see
-        // setAnimatedArtwork): ANY tall-key animated artwork —
-        // still loop, official motion — makes iOS
-        // present the lock screen as an automatic fullscreen
-        // poster (device: 《遐想》, 《你瞒我瞒》). Switch off is
-        // the small-cover presentation for every layer; the
-        // 512px static artwork is what the lock screen shows,
-        // tap to expand.
+        // 开关关时不挂 framed-cover animated layer; the
+        // official layers below still double-mount 3:4+1:1
+        // (see setAnimatedArtwork) — that is the only mount
+        // the iPhone lock screen honours, and the switch was
+        // never meant to disable the official dynamic cover.
         // Lyric layer first (1.1.7): with no cached official motion,
         // start the lyric cover immediately instead of after the
         // official lookups. Previously a song with no official
@@ -1694,20 +1690,23 @@ final class NowPlayingManager {
         publishInfo(reason: "锁屏大海报关，撤竖版动态封面")
     }
 
-    /// Mounts one video as animated artwork on exactly ONE key,
-    /// chosen by the 锁屏大海报 switch — the single choke point
-    /// every lock layer (official, framed, lyric) passes
-    /// through, so no layer can bypass the switch:
-    /// - Switch ON: the tall 3:4 key only. The iPhone lock
-    ///   screen honours it as the auto-fullscreen poster.
-    /// - Switch OFF: the square 1x1 key only. The iPhone lock
-    ///   screen ignores it (mounting square-only in 1.1.5 killed
-    ///   the lock dynamic cover entirely), so the lock screen
-    ///   keeps the small 512px static cover, tap to expand —
-    ///   the small-cover presentation, official included.
-    /// The opposite key is stripped in the same publish, so a
-    /// variant mounted under the other switch state (or a
-    /// previous layer) never lingers beside the new one.
+    /// Mounts one video as animated artwork — the single choke
+    /// point every lock layer (official, framed, lyric) passes
+    /// through:
+    /// - Official motion (Apple/NetEase/QQ) double-mounts:
+    ///   the tall 3:4 key primary plus the square 1x1 key, in
+    ///   ONE now-playing publish, whatever the 锁屏大海报
+    ///   switch says. The iPhone lock screen only honours the
+    ///   3:4 key and ignores square-only mounts, so gating the
+    ///   official cover behind the poster switch left the
+    ///   lock screen static for every song (2026-12-30 定版：
+    ///   锁屏和播放页同一张官方动态，必须主挂 3:4).
+    /// - The framed still poster mounts tall-only and only
+    ///   with the switch on; the switch owns that layer alone.
+    /// - Other layers keep the single-key rule per switch.
+    /// A single-key mount strips the opposite key in the same
+    /// publish, so a variant from another layer never lingers
+    /// beside the new one.
     ///
     /// Asset aspect must match its key or the system ignores it:
     /// a native-ratio video mounts as-is; anything else (square
@@ -1746,9 +1745,12 @@ final class NowPlayingManager {
         if posterEnabled, !supported.contains(tallKey) {
             Self.recordLockDiagnostic("系统只支持方形动态封面键，锁屏大海报可能不显示")
         }
-        if !posterEnabled, !supported.contains(squareKey) {
-            // No square key to mount small on: mount nothing
-            // rather than the tall poster the switch forbids.
+        let isOfficial = source == "official" || source == "motion"
+        if !isOfficial, !posterEnabled, !supported.contains(squareKey) {
+            // Non-official layers with the switch off mount
+            // square-only; without that key they mount nowhere
+            // rather than as the tall poster. Official motion
+            // is exempt: its primary key is the tall one.
             removeTallAnimatedArtwork()
             Self.recordLockDiagnostic("锁屏大海报关且系统不支持方形动态封面键，锁屏静态小封面")
             return false
@@ -1796,11 +1798,16 @@ final class NowPlayingManager {
         }
 
         // One variant: convert if needed, validate, extract the
-        // preview, stage the file, mount and publish. True
-        // when this key now holds exactly this artwork
-        // (including "already mounted").
+        // preview, stage the file and mount. True when this
+        // key now holds exactly this artwork (including
+        // "already mounted"). With `deferPublish` the caller
+        // owns the single publish (official double mount) and
+        // the opposite key is left alone — it holds the other
+        // half of the same cover, not a rival layer.
+        var mountChanged = false
         func mountVariant(_ variantKey: String, targetSize: CGSize,
-                          nativeRatio: Double) async -> Bool {
+                          nativeRatio: Double,
+                          deferPublish: Bool = false) async -> Bool {
             let oppositeKey = variantKey == tallKey ? squareKey : tallKey
             let url: URL
             // Tight native tolerance: a merely near-ratio file
@@ -1835,10 +1842,10 @@ final class NowPlayingManager {
                 key: key, source: source, targetSize: targetSize,
                 identity: Self.fileIdentity(url))
             if mountedArtworkIDs[variantKey] == artworkID {
-                // Already mounted, but an opposite-key variant
-                // from the other switch state may still sit
-                // beside it and win the presentation.
-                if info[oppositeKey] != nil {
+                // Already mounted. Single-key mounts still strip
+                // an opposite-key variant from another layer;
+                // a deferred double mount keeps it.
+                if !deferPublish, info[oppositeKey] != nil {
                     info[oppositeKey] = nil
                     mountedArtworkIDs[oppositeKey] = nil
                     publishInfo(reason: "动态封面挂载(\(source))")
@@ -1883,33 +1890,71 @@ final class NowPlayingManager {
                     return staged
                 }
             )
-            // Strip the opposite key in the same write: tall
-            // and square variants of (possibly different)
-            // layers must never coexist, or the system picks
-            // the presentation the switch did not ask for.
-            info[oppositeKey] = nil
-            mountedArtworkIDs[oppositeKey] = nil
+            if !deferPublish {
+                // Strip the opposite key in the same write: tall
+                // and square variants of different layers must
+                // never coexist. A deferred double mount keeps
+                // both keys — same cover, two presentations.
+                info[oppositeKey] = nil
+                mountedArtworkIDs[oppositeKey] = nil
+            }
             mountedArtworkIDs[variantKey] = artworkID
+            mountChanged = true
             Self.noteMount("\(source) id=\(artworkID) \(finalProbe.description)"
-                + (variantKey == tallKey ? "（大海报竖版）" : "（小封面方形）")
+                + (variantKey == tallKey ? "（3:4主挂）" : "（1:1双挂）")
                 + (finalProbe.duration > 30
                     ? "（超系统偏好的 30s，系统可能忽略）" : ""))
-            publishInfo(reason: "动态封面挂载(\(source))")
+            if !deferPublish {
+                publishInfo(reason: "动态封面挂载(\(source))")
+            }
             return true
         }
 
-        // Exactly one variant, per the switch (see the doc
-        // comment). Publishing both keys let the tall variant
-        // force the fullscreen poster with the switch off, and
-        // a second now-playing write can restart the video
-        // from frame zero behind the song.
+        if isOfficial {
+            // Double mount, tall primary, one publish. The
+            // square half is best-effort: if its conversion
+            // fails the tall mount still stands. A second
+            // now-playing write can restart the video from
+            // frame zero, so both keys land together or the
+            // already-mounted state is left untouched.
+            var mountedTall = false
+            var mountedSquare = false
+            if supported.contains(tallKey) {
+                mountedTall = await mountVariant(
+                    tallKey, targetSize: CGSize(width: 720, height: 960),
+                    nativeRatio: 0.75, deferPublish: true)
+            }
+            if supported.contains(squareKey) {
+                mountedSquare = await mountVariant(
+                    squareKey, targetSize: CGSize(width: 720, height: 720),
+                    nativeRatio: 1, deferPublish: true)
+            }
+            // One half failed: strip that key so a previous
+            // layer's variant cannot sit beside this cover.
+            if stillCurrent() {
+                if mountedTall, !mountedSquare, info[squareKey] != nil {
+                    info[squareKey] = nil
+                    mountedArtworkIDs[squareKey] = nil
+                    mountChanged = true
+                }
+                if !mountedTall, mountedSquare, info[tallKey] != nil {
+                    info[tallKey] = nil
+                    mountedArtworkIDs[tallKey] = nil
+                    mountChanged = true
+                }
+            }
+            if mountChanged, stillCurrent() {
+                publishInfo(reason: "动态封面挂载(\(source))")
+            }
+            // The tall key is the one the iPhone honours; the
+            // square alone only counts where tall is absent.
+            return supported.contains(tallKey) ? mountedTall : mountedSquare
+        }
         if posterEnabled, supported.contains(tallKey) {
             return await mountVariant(
                 tallKey, targetSize: CGSize(width: 720, height: 960),
                 nativeRatio: 0.75)
         }
-        // Switch off (square-only small cover), or switch on
-        // on a platform without the tall key.
         return await mountVariant(
             squareKey, targetSize: CGSize(width: 720, height: 720),
             nativeRatio: 1)
@@ -1991,8 +2036,10 @@ final class NowPlayingManager {
     /// Hard-links (or copies) the mounted file into Application
     /// Support under its artworkID, so cache pruning and Caches
     /// purges cannot delete it while the system holds the URL.
-    /// Keeps the three newest staged files; the just-mounted
-    /// one is never pruned.
+    /// Keeps the six newest staged files (an official double
+    /// mount stages two per song, and the system may still be
+    /// reading the previous song's pair during a transition);
+    /// the just-mounted one is never pruned.
     private static func stageArtworkFile(_ url: URL,
                                          artworkID: String) -> URL? {
         let directory = CodaPaths.applicationSupport
@@ -2026,7 +2073,7 @@ final class NowPlayingManager {
                 return a > b
             }
             for (index, file) in dated.enumerated()
-            where index >= 3 && file != staged {
+            where index >= 6 && file != staged {
                 try? manager.removeItem(at: file)
             }
         }

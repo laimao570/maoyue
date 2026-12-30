@@ -27,7 +27,10 @@ final class AccountStore: ObservableObject {
         case .qq: return QQMusicAuth.shared.isLoggedIn
         case .qishui: return QishuiMusicAPI.shared.isLoggedIn
         case .bodian: return BodianMusicAPI.shared.isLoggedIn
-        case .kuwo, .migu: return false
+        case .kuwo: return KuwoMusicAPI.shared.isLoggedIn
+        case .migu: return MiguMusicAPI.shared.isLoggedIn
+        case .bilibili: return BilibiliMusicAPI.shared.isLoggedIn
+        case .apple: return AppleMusicAPI.shared.isLoggedIn
         case .kugou: return KugouMusicAuth.shared.isLoggedIn
         }
     }
@@ -42,7 +45,10 @@ final class AccountStore: ObservableObject {
         case .qq: return QQMusicAuth.shared.uin
         case .qishui: return QishuiMusicAPI.shared.userID
         case .bodian: return BodianMusicAPI.shared.userID
-        case .kuwo, .migu: return ""
+        case .kuwo: return KuwoMusicAPI.shared.userID
+        case .migu: return MiguMusicAPI.shared.userID
+        case .bilibili: return BilibiliMusicAPI.shared.userID
+        case .apple: return AppleMusicAPI.shared.userID
         case .kugou: return KugouMusicAuth.shared.userId
         }
     }
@@ -72,12 +78,20 @@ final class AccountStore: ObservableObject {
 
     var createdPlaylists: [PlaylistSummary] {
         if provider == .qishui { return userPlaylists.filter { !$0.isLikedSongsList && !$0.subscribed } }
+        // Bilibili favourite folders / Apple library playlists are all the
+        // account's own; creator ids are hashed profile ids, so filter by
+        // the liked/subscribed flags instead of creator matching.
+        if provider == .bilibili || provider == .apple {
+            return userPlaylists.filter { !$0.isLikedSongsList && !$0.subscribed }
+        }
         guard let uid = profile?.userId else { return [] }
         return userPlaylists.filter { $0.creator?.userId == uid && !$0.isLikedSongsList }
     }
 
     var subscribedPlaylists: [PlaylistSummary] {
-        if provider == .qishui { return userPlaylists.filter(\.subscribed) }
+        if provider == .qishui || provider == .bilibili || provider == .apple {
+            return userPlaylists.filter(\.subscribed)
+        }
         guard let uid = profile?.userId else { return [] }
         return userPlaylists.filter { $0.creator?.userId != uid }
     }
@@ -295,7 +309,7 @@ final class AccountStore: ObservableObject {
             ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
             return
         }
-        let serialize = provider == .qishui || provider == .qq || provider == .bodian
+        let serialize = provider == .qishui || provider == .qq || provider == .bodian || provider == .bilibili
         let session = sessionRevision
         if serialize {
             guard pendingPlatformLikes[trackID] == nil else { return }
@@ -337,6 +351,10 @@ final class AccountStore: ObservableObject {
             else if provider == .bodian { try BodianMusicAPI.shared.logout() }
             else if provider == .qq { QQMusicAuth.shared.logout() }
             else if provider == .kugou { KugouMusicAuth.shared.logout() }
+            else if provider == .kuwo { try KuwoMusicAPI.shared.logout() }
+            else if provider == .migu { try MiguMusicAPI.shared.logout() }
+            else if provider == .bilibili { try BilibiliMusicAPI.shared.logout() }
+            else if provider == .apple { try AppleMusicAPI.shared.logout() }
             MusicProviderContext.shared.activate(provider)
             await changeProvider(provider)
             return
@@ -384,10 +402,12 @@ final class AccountStore: ObservableObject {
         guard let cached = platformProfile(), generation == bootstrapGeneration else { return }
         applyProfile(cached, binding: currentAuthenticationFingerprint)
         try? MusicAccountManager.shared.rememberCurrent()
-        if provider == .qq || provider == .qishui {
+        if provider == .qq || provider == .qishui || provider == .bilibili {
             // 先用缓存资料显示，再向平台拉取真实昵称和头像
             let active = provider
-            if active == .qq { await QQMusicAuth.shared.fetchProfile() } else { await QishuiMusicAPI.shared.refreshProfile() }
+            if active == .qq { await QQMusicAuth.shared.fetchProfile() }
+            else if active == .qishui { await QishuiMusicAPI.shared.refreshProfile() }
+            else { await BilibiliMusicAPI.shared.refreshProfile() }
             guard generation == bootstrapGeneration, provider == active, hasAuthCookie else { return }
             if let refreshed = platformProfile(), refreshed != cached {
                 applyProfile(refreshed, binding: currentAuthenticationFingerprint)
@@ -421,10 +441,17 @@ final class AccountStore: ObservableObject {
         case .qishui: (userID, nickname, avatar) = (QishuiMusicAPI.shared.userID, QishuiMusicAPI.shared.nickname, QishuiMusicAPI.shared.credentials["avatar"])
         case .bodian: (userID, nickname, avatar) = (BodianMusicAPI.shared.userID, BodianMusicAPI.shared.nickname, BodianMusicAPI.shared.avatarURL)
         case .qq: (userID, nickname, avatar) = (QQMusicAuth.shared.uin, QQMusicAuth.shared.nickname, QQMusicAuth.shared.exportedCredentials["logo"])
-        case .kuwo, .migu: (userID, nickname, avatar) = ("", provider.name, nil)
+        // Kuwo/Migu have no verified profile endpoint yet （待真机抓包）:
+        // the nickname is the imported one or a plain platform label with
+        // the account id, never an invented name.
+        case .kuwo: (userID, nickname, avatar) = (KuwoMusicAPI.shared.userID, KuwoMusicAPI.shared.nickname, KuwoMusicAPI.shared.avatarURL)
+        case .migu: (userID, nickname, avatar) = (MiguMusicAPI.shared.userID, MiguMusicAPI.shared.nickname, MiguMusicAPI.shared.avatarURL)
+        case .bilibili: (userID, nickname, avatar) = (BilibiliMusicAPI.shared.userID, BilibiliMusicAPI.shared.nickname, BilibiliMusicAPI.shared.avatarURL)
+        case .apple: (userID, nickname, avatar) = (AppleMusicAPI.shared.userID, AppleMusicAPI.shared.nickname, nil)
         case .kugou, .netease: (userID, nickname, avatar) = (KugouMusicAuth.shared.userId, KugouMusicAuth.shared.nickname, KugouMusicAuth.shared.avatarURL?.absoluteString)
         }
-        let vip = provider == .kugou ? KugouMusicAuth.shared.vipType : 0
+        let vip = provider == .kugou ? KugouMusicAuth.shared.vipType
+            : provider == .bilibili ? (BilibiliMusicAPI.shared.vipType > 0 ? 1 : 0) : 0
         let id = PlatformMusicAPI.identifier(provider: provider, kind: "account", value: userID)
         var object: [String: Any] = ["userId": id, "nickname": nickname.isEmpty ? "\(provider.name)用户 \(userID)" : nickname, "vipType": vip]
         object["avatarUrl"] = avatar
@@ -452,13 +479,15 @@ final class AccountStore: ObservableObject {
                 let favorites = try await PlatformMusicAPI.shared.playlistDetail(id: liked.id).playlist.tracks
                 try MusicProviderContext.shared.check(ticket)
                 guard libraryRefresh.accepts(refresh), mutation == mutationRevision,
-                      (provider != .qishui && provider != .bodian) || pendingPlatformLikes.isEmpty else { return }
+                      (provider != .qishui && provider != .bodian && provider != .bilibili) || pendingPlatformLikes.isEmpty else { return }
                 likedTrackIDs = Set(favorites.map(\.id))
-            } else if provider == .qishui {
+            } else if provider == .qishui || provider == .kuwo || provider == .migu || provider == .apple {
+                // No liked-songs list on these platforms (yet): clear rather
+                // than keep another account's stars.
                 guard mutation == mutationRevision, pendingPlatformLikes.isEmpty else { return }
                 likedTrackIDs = []
             }
-            if provider == .qishui || provider == .qq || provider == .bodian { NowPlayingManager.shared.refreshLikeState() }
+            if provider == .qishui || provider == .qq || provider == .bodian || provider == .bilibili { NowPlayingManager.shared.refreshLikeState() }
             success = true
             sublistsError = nil
             libraryRevision += 1

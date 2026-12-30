@@ -46,7 +46,7 @@ enum UnblockResolver {
 
     private static let log = Logger(subsystem: "com.5suodiaowei.heartbeat", category: "audio-source")
     private static let parallelSources: [any UnblockSource] = [
-        CustomUnblockSource(), NeteaseUnblockSource(), QQUnblockSource(), KugouUnblockSource(), KuwoUnblockSource(), MiguUnblockSource(),
+        CustomUnblockSource(), NeteaseUnblockSource(), QQUnblockSource(), KugouUnblockSource(), KuwoUnblockSource(), MiguUnblockSource(), BilibiliUnblockSource(), AppleUnblockSource(),
     ]
     private static let qishuiSource: any UnblockSource = QishuiUnblockSource()
 
@@ -1098,6 +1098,8 @@ enum StreamProbe {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        // Bilibili CDN 403s without its Referer; probe like playback.
+        BilibiliStreamHeaders.apply(to: &request)
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {

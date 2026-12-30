@@ -79,7 +79,7 @@ enum AudioPlaybackFormat {
     }
 
     private static func loadRemote(from url: URL) async -> AVAudioFormat? {
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url, options: BilibiliStreamHeaders.assetOptions(for: url))
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
               let description = try? await track.load(.formatDescriptions).first else { return nil }
         return converted(AVAudioFormat(cmAudioFormatDescription: description))

@@ -139,6 +139,7 @@ final class RemoteMp4Restructure {
         urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
         urlRequest.timeoutInterval = 60
 
+        BilibiliStreamHeaders.apply(to: &urlRequest)
         urlRequest.addValue("*/*", forHTTPHeaderField: "Accept")
         urlRequest.addValue("identity", forHTTPHeaderField: "Accept-Encoding")
         urlRequest.addValue("bytes=\(offset)-", forHTTPHeaderField: "Range")

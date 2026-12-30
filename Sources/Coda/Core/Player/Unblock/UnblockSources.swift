@@ -327,3 +327,41 @@ struct MiguUnblockSource: UnblockSource {
         await probeTiers(self, query, [.standard, .exhigh, .lossless, .hires])
     }
 }
+
+// MARK: - Bilibili / Apple Music (guest)
+
+struct BilibiliUnblockSource: UnblockSource {
+    let id = AudioSourceID.bilibili
+    func isAvailable() async -> Bool { true }
+    func isSignedIn() async -> Bool { false }
+    func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
+        // Strict same-recording matching: a Bilibili hit only wins when
+        // title, uploader-as-artist and duration all line up (official
+        // artist channels); loose MV uploads never substitute a song.
+        let song = try await UnblockMatchCache.shared.song(.bilibili, query) {
+            try await BilibiliMusicAPI.shared.searchSongs(keyword: query.keyword, limit: 10)
+        }
+        guard let song, let reference = song.bilibili else { return nil }
+        guard let served = try? await BilibiliMusicAPI.shared.playback(reference: reference),
+              let url = URL(string: served.url) else { throw AudioSourceProviderError.missingStreamURL }
+        let tier = AudioQuality(rawValue: served.quality.rawValue)
+        return UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
+                             title: tier.map { AudioQualityOption.unifiedTitle(
+                                quality: $0, reportedBitrate: served.bitrate.map { Double($0 * 1000) }) })
+    }
+    func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
+        await probeTiers(self, query, [.standard])
+    }
+}
+
+/// Apple Music is catalog-only as a guest: FairPlay tracks and the
+/// 30-second preview are never a stream, so this source is unavailable
+/// to the race and Apple-origin tracks match the same recording on the
+/// other platforms instead. It stays listed so priority/identity work.
+struct AppleUnblockSource: UnblockSource {
+    let id = AudioSourceID.apple
+    func isAvailable() async -> Bool { false }
+    func isSignedIn() async -> Bool { false }
+    func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? { nil }
+    func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] { [] }
+}

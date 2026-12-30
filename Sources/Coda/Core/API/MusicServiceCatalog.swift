@@ -23,20 +23,27 @@ struct MusicServiceMapping {
     var bodian: String? = nil
     var kuwo: String? = nil
     var migu: String? = nil
+    var bilibili: String? = nil
+    var apple: String? = nil
     /// Describes a semantic limitation, rather than presenting an approximation
     /// as the platform's original personalized/realtime/full-library endpoint.
     var qqNote = ""
     var kugouNote = ""
 
     func endpoint(for provider: MusicProvider) -> String? {
-        switch provider { case .netease: return netease; case .qq: return qq; case .kugou: return kugou; case .qishui: return qishui; case .bodian: return bodian; case .kuwo: return kuwo; case .migu: return migu }
+        switch provider { case .netease: return netease; case .qq: return qq; case .kugou: return kugou; case .qishui: return qishui; case .bodian: return bodian; case .kuwo: return kuwo; case .migu: return migu; case .bilibili: return bilibili; case .apple: return apple }
     }
 }
 
 enum MusicServiceCatalog {
+    // Kuwo/Migu deliberately have no userPlaylists / likedSongs /
+    // favoriteChanges / collectionArtists entries: no account endpoint for
+    // them has been verified yet （待真机抓包）, and registering one would
+    // light up UI that cannot work. Their login entries are real
+    // (cookie import + keychain storage + logout).
     static let mappings: [MusicServiceFeature: MusicServiceMapping] = [
-        .login: .init(netease: "qrKey / qrCheck / loginCellphone", qq: "QQMusicAuth.fetchQRCode / poll → QQConnectLogin.LoginServer.QQLogin", kugou: "qrKey / pollQR", qishui: "passport/web/get_qrcode / check_qrconnect", bodian: "ucenter/login/qrCode / qrCodeStatus / users/login"),
-        .profile: .init(netease: "userAccount", qq: "QQMusicAuth session profile", kugou: "KugouMusicAuth session profile", qishui: "luna/pc/me", bodian: "users/login userInfo"),
+        .login: .init(netease: "qrKey / qrCheck / loginCellphone", qq: "QQMusicAuth.fetchQRCode / poll → QQConnectLogin.LoginServer.QQLogin", kugou: "qrKey / pollQR", qishui: "passport/web/get_qrcode / check_qrconnect", bodian: "ucenter/login/qrCode / qrCodeStatus / users/login", kuwo: "web Cookie 导入 (userid+websid/kw_token)", migu: "pacmtoken Cookie 导入", bilibili: "passport-login/web/qrcode/generate + poll", apple: "MusicAuthorization.request"),
+        .profile: .init(netease: "userAccount", qq: "QQMusicAuth session profile", kugou: "KugouMusicAuth session profile", qishui: "luna/pc/me", bodian: "users/login userInfo", bilibili: "x/web-interface/nav (uname/face/vipStatus)", apple: "MusicAuthorization (MusicKit 无昵称/头像接口)"),
         .profileStatistics: .init(netease: "userDetail / playRecords", qq: nil, kugou: nil),
         /// Only NetEase exposes profile writes: nickname via /user/profile/update,
         /// avatar via the NOS upload flow. QQ/Kugou/Qishui/Bodian avatars and names
@@ -44,8 +51,8 @@ enum MusicServiceCatalog {
         .profileUpdate: .init(netease: "userUpdate / avatarUpload", qq: nil, kugou: nil),
         .playRanking: .init(netease: "playRecords", qq: "ListenReportSvr.GetRank", kugou: "listeningRanking / v2/get_list"),
         .accountSync: .init(netease: "SyncService", qq: nil, kugou: nil),
-        .recommendedPlaylists: .init(netease: "personalizedPlaylists / recommendResource", qq: "PlaylistSquare.GetRecommendFeed", kugou: "recommendPlaylists", qishui: "luna/discover/mix", bodian: "service/finds/playlist"),
-        .recommendedSongs: .init(netease: "homeDiscovery / homeTopSongs", qq: "GetRadarSong / get_radio_track", kugou: "everydayRecommend", bodian: "service/home/aiPlaylistDetail (index 0)"),
+        .recommendedPlaylists: .init(netease: "personalizedPlaylists / recommendResource", qq: "PlaylistSquare.GetRecommendFeed", kugou: "recommendPlaylists", qishui: "luna/discover/mix", bodian: "service/finds/playlist", kuwo: "api/www/rcm/index/playlist"),
+        .recommendedSongs: .init(netease: "homeDiscovery / homeTopSongs", qq: "GetRadarSong / get_radio_track", kugou: "everydayRecommend", bodian: "service/home/aiPlaylistDetail (index 0)", bilibili: "x/web-interface/wbi/index/top/feed/rcmd"),
         .personalizedSuggestions: .init(netease: "similarSongs", qq: "GetSimilarSongs", kugou: nil),
         .regionalSongs: .init(netease: "homeTopSongs(areaID:)", qq: nil, kugou: nil),
         .radarPlaylists: .init(netease: "radarPlaylists", qq: nil, kugou: nil),
@@ -58,35 +65,35 @@ enum MusicServiceCatalog {
         .intelligenceList: .init(netease: "intelligenceList", qq: nil, kugou: nil),
         .newAlbums: .init(netease: "newAlbums", qq: "get_new_album_info", kugou: "newAlbums / mobile_newalbum_sp", kugouNote: "每个地区仅返回少量新碟，不支持翻页"),
         .topArtists: .init(netease: "topArtists", qq: "SingerList.GetSingerListIndex", kugou: "hotSingers / ocean/v6/singer/list"),
-        .toplists: .init(netease: "toplists", qq: "topLists", kugou: "topLists", qishui: "luna/pc/discover", bodian: "service/home/bangNew"),
-        .toplistSongs: .init(netease: "toplistPreviewTracks / playlistDetail", qq: "topListSongs", kugou: "rankSongs", qishui: "luna/pc/charts/{id}", bodian: "service/bang/{id}/musics"),
-        .playlistDetail: .init(netease: "playlistDetail", qq: "playlistSongs", kugou: "playlistSongs", qishui: "luna/playlist/detail", bodian: "service/playlist/info / {id}/musicList", kuwo: "api/www/playlist/playListInfo"),
-        .songDetails: .init(netease: "songDetails", qq: "catalog / embedded platformSong", kugou: "catalog / embedded platformSong", qishui: "embedded qishui track", bodian: "embedded bodian track", kuwo: "embedded kuwo track", migu: "embedded migu track", qqNote: "从已返回的歌曲元数据恢复", kugouNote: "从已返回的歌曲元数据恢复"),
-        .userPlaylists: .init(netease: "userPlaylists", qq: "userPlaylists", kugou: "userPlaylists", qishui: "luna/pc/me/playlist", bodian: "service/playlist/userCreate / fond / collect/4/list", qqNote: "按来源区分创建与收藏", kugouNote: "区分创建与收藏的账号歌单"),
-        .likedSongs: .init(netease: "likedTrackIDs / likedSongsPlaylist", qq: "favoriteSongs / qqLikedPlaylistID", kugou: "userPlaylists → playlistSongs", qishui: "luna/pc/me/playlist (type 1) → playlist/detail", bodian: "service/playlist/fond → musicList"),
-        .favoriteChanges: .init(netease: "likeTrack", qq: "PlaylistDetailWrite / SongFavRead", kugou: "我喜欢 list: v6/add_song / v4/delete_songs", qishui: "luna/pc/me/collection/media[/delete]", bodian: "service/playlist/music[/delete] (我喜欢)"),
+        .toplists: .init(netease: "toplists", qq: "topLists", kugou: "topLists", qishui: "luna/pc/discover", bodian: "service/home/bangNew", bilibili: "x/web-interface/ranking/v2 (rid 3/0)"),
+        .toplistSongs: .init(netease: "toplistPreviewTracks / playlistDetail", qq: "topListSongs", kugou: "rankSongs", qishui: "luna/pc/charts/{id}", bodian: "service/bang/{id}/musics", bilibili: "x/web-interface/ranking/v2 list"),
+        .playlistDetail: .init(netease: "playlistDetail", qq: "playlistSongs", kugou: "playlistSongs", qishui: "luna/playlist/detail", bodian: "service/playlist/info / {id}/musicList", kuwo: "api/www/playlist/playListInfo", bilibili: "x/v3/fav/resource/list", apple: "MusicLibraryRequest<Playlist>.with([.tracks])"),
+        .songDetails: .init(netease: "songDetails", qq: "catalog / embedded platformSong", kugou: "catalog / embedded platformSong", qishui: "embedded qishui track", bodian: "embedded bodian track", kuwo: "embedded kuwo track", migu: "embedded migu track", bilibili: "embedded bilibili track", apple: "embedded apple track", qqNote: "从已返回的歌曲元数据恢复", kugouNote: "从已返回的歌曲元数据恢复"),
+        .userPlaylists: .init(netease: "userPlaylists", qq: "userPlaylists", kugou: "userPlaylists", qishui: "luna/pc/me/playlist", bodian: "service/playlist/userCreate / fond / collect/4/list", bilibili: "x/v3/fav/folder/created/list-all", apple: "MusicLibraryRequest<Playlist>", qqNote: "按来源区分创建与收藏", kugouNote: "区分创建与收藏的账号歌单"),
+        .likedSongs: .init(netease: "likedTrackIDs / likedSongsPlaylist", qq: "favoriteSongs / qqLikedPlaylistID", kugou: "userPlaylists → playlistSongs", qishui: "luna/pc/me/playlist (type 1) → playlist/detail", bodian: "service/playlist/fond → musicList", bilibili: "默认收藏夹 → x/v3/fav/resource/list"),
+        .favoriteChanges: .init(netease: "likeTrack", qq: "PlaylistDetailWrite / SongFavRead", kugou: "我喜欢 list: v6/add_song / v4/delete_songs", qishui: "luna/pc/me/collection/media[/delete]", bodian: "service/playlist/music[/delete] (我喜欢)", bilibili: "x/v3/fav/resource/deal (默认收藏夹, csrf bili_jct)"),
         .collectionAlbums: .init(netease: "likedAlbums / subscribeAlbum", qq: "favoriteAlbums / AlbumFavWrite", kugou: nil, qishui: "luna/me/collection/mixed / luna/pc/me/collection/album", bodian: "service/collect/4/list (sourceType 6) / service/collect (source 6) / collect/multipleState"),
-        .collectionArtists: .init(netease: "likedArtists / subscribeArtist", qq: "followedArtists / followArtist", kugou: "v4/follow_list / followservice/v3/(un)follow_singer", qishui: "luna/me/collection/artist / luna/pc/me/collection/artist", bodian: "service/collect/7/list / service/collect (source 7)"),
-        .searchSongs: .init(netease: "search(type: .songs)", qq: "searchSongs", kugou: "searchSongs", qishui: "luna/search/track", bodian: "search/music/list", kuwo: "searchMusicBykeyWord ft=music", migu: "pc/resource/song/item/search"),
-        .searchArtists: .init(netease: "search(type: .artists)", qq: "searchArtists", kugou: "searchArtists", qishui: "luna/search/artist", bodian: "search/artist/list", kuwo: "searchMusicBykeyWord ft=artist", migu: "pc/resource/search/singer"),
-        .searchAlbums: .init(netease: "search(type: .albums)", qq: "searchAlbums", kugou: "searchAlbums", qishui: "luna/search/album", bodian: "search/album/list", migu: "pc/bmw/album/search"),
+        .collectionArtists: .init(netease: "likedArtists / subscribeArtist", qq: "followedArtists / followArtist", kugou: "v4/follow_list / followservice/v3/(un)follow_singer", qishui: "luna/me/collection/artist / luna/pc/me/collection/artist", bodian: "service/collect/7/list / service/collect (source 7)", bilibili: "x/relation/followings + x/relation/modify (关注UP主)"),
+        .searchSongs: .init(netease: "search(type: .songs)", qq: "searchSongs", kugou: "searchSongs", qishui: "luna/search/track", bodian: "search/music/list", kuwo: "searchMusicBykeyWord ft=music", migu: "pc/resource/song/item/search", bilibili: "x/web-interface/wbi/search/type video", apple: "itunes.apple.com/search entity=song"),
+        .searchArtists: .init(netease: "search(type: .artists)", qq: "searchArtists", kugou: "searchArtists", qishui: "luna/search/artist", bodian: "search/artist/list", kuwo: "searchMusicBykeyWord ft=artist", migu: "pc/resource/search/singer", bilibili: "x/web-interface/wbi/search/type bili_user", apple: "itunes.apple.com/search entity=musicArtist"),
+        .searchAlbums: .init(netease: "search(type: .albums)", qq: "searchAlbums", kugou: "searchAlbums", qishui: "luna/search/album", bodian: "search/album/list", migu: "pc/bmw/album/search", bilibili: "wbi/search/type video (multi-P collection)", apple: "itunes.apple.com/search entity=album"),
         .searchPlaylists: .init(netease: "search(type: .playlists)", qq: "DoSearchForQQMusicLite", kugou: "searchPlaylists / v1/search/special", qishui: "luna/search/playlist", bodian: "search/playlist/list", kuwo: "searchMusicBykeyWord ft=playlist"),
-        .searchSuggestions: .init(netease: "searchSuggest / searchDefaultKeyword", qq: "GetSmartBoxResult / GetHotkeyForQQMusicMobile", kugou: "hotWords / v2/getSearchTip", qishui: "luna/suggest-words / luna/pc/sug", bodian: "search/tip/v2/list / search/topic/word/list", migu: "pc/resource/content/tone_search_suggest"),
-        .albumDetail: .init(netease: "album", qq: "albumSongs / GetAlbumSongList", kugou: "albumSongs / v1/album_audio/lite", qishui: "luna/pc/albums/{id}", bodian: "service/album/{id} / album/music/{id}", kuwo: "api/www/album/albumInfo", migu: "pc/resource/album/song", kugouNote: "缺少 album_id 时才按名称匹配唯一专辑"),
-        .artistDetail: .init(netease: "artist", qq: "artistHotSongs / GetSingerSongList", kugou: "artistSongs", qishui: "luna/pc/artists/{id}", bodian: "service/artist/{id} / artist/music/{id}", kuwo: "api/www/artist/artistMusic"),
-        .artistAlbums: .init(netease: "artistAlbums", qq: "artistAlbums / GetAlbumList", kugou: "searchAlbums → artist-name match", qishui: "luna/pc/artists/{id}/albums", bodian: "service/artist/album/{id}", kuwo: "api/www/artist/artistAlbum", kugouNote: "搜索匹配，非完整唱片目录"),
-        .playback: .init(netease: "songURL / preferredSongURL", qq: "songURLResult (songmid / media_mid)", kugou: "songURL (hash / album_audio_id)", qishui: "luna/pc/track_v2 / luna/h5/seo_track", bodian: "play/music/v2/checkRight / audioUrl", kuwo: "antiserver anti.s convert_url", migu: "listenSong.do toneFlag"),
+        .searchSuggestions: .init(netease: "searchSuggest / searchDefaultKeyword", qq: "GetSmartBoxResult / GetHotkeyForQQMusicMobile", kugou: "hotWords / v2/getSearchTip", qishui: "luna/suggest-words / luna/pc/sug", bodian: "search/tip/v2/list / search/topic/word/list", migu: "pc/resource/content/tone_search_suggest", bilibili: "s.search.bilibili.com/main/suggest"),
+        .albumDetail: .init(netease: "album", qq: "albumSongs / GetAlbumSongList", kugou: "albumSongs / v1/album_audio/lite", qishui: "luna/pc/albums/{id}", bodian: "service/album/{id} / album/music/{id}", kuwo: "api/www/album/albumInfo", migu: "pc/resource/album/song", bilibili: "x/web-interface/view pages (multi-P)", apple: "itunes.apple.com/lookup entity=song", kugouNote: "缺少 album_id 时才按名称匹配唯一专辑"),
+        .artistDetail: .init(netease: "artist", qq: "artistHotSongs / GetSingerSongList", kugou: "artistSongs", qishui: "luna/pc/artists/{id}", bodian: "service/artist/{id} / artist/music/{id}", kuwo: "api/www/artist/artistMusic", bilibili: "x/space/wbi/arc/search", apple: "itunes.apple.com/lookup entity=song"),
+        .artistAlbums: .init(netease: "artistAlbums", qq: "artistAlbums / GetAlbumList", kugou: "searchAlbums → artist-name match", qishui: "luna/pc/artists/{id}/albums", bodian: "service/artist/album/{id}", kuwo: "api/www/artist/artistAlbum", apple: "itunes.apple.com/lookup entity=album", kugouNote: "搜索匹配，非完整唱片目录"),
+        .playback: .init(netease: "songURL / preferredSongURL", qq: "songURLResult (songmid / media_mid)", kugou: "songURL (hash / album_audio_id)", qishui: "luna/pc/track_v2 / luna/h5/seo_track", bodian: "play/music/v2/checkRight / audioUrl", kuwo: "antiserver anti.s convert_url", migu: "listenSong.do toneFlag", bilibili: "x/player/playurl dash.audio", apple: "no guest stream (FairPlay); race matches same recording"),
         .playbackReporting: .init(netease: "PlaybackHistoryReporter / NCBL", qq: nil, kugou: "KugouPlaybackReporter / CSCC / upload_songs", qishui: "POST luna/pc/me/recently-played-media", bodian: "POST playlist/history/add", kugouNote: "按真实引擎进度上报；历史回读与排行入账分别确认"),
-        .audioQualities: .init(netease: "songAudioQualities", qq: nil, kugou: "songAudioQualities / songURL(quality:)", qishui: "luna/pc/track_v2 full streams", bodian: "play/music/v2/audioUrl (128kmp3 / 320kmp3 / 2000kflac)", kuwo: "anti.s br tiers, flac verified", migu: "listenSong toneFlag, size-verified tier", kugouNote: "提供标准、极高、无损与 Hi-Res 请求，实际可用音质由歌曲及账号决定"),
+        .audioQualities: .init(netease: "songAudioQualities", qq: nil, kugou: "songAudioQualities / songURL(quality:)", qishui: "luna/pc/track_v2 full streams", bodian: "play/music/v2/audioUrl (128kmp3 / 320kmp3 / 2000kflac)", kuwo: "anti.s br tiers, flac verified", migu: "listenSong toneFlag, size-verified tier", bilibili: "dash bandwidth tier (about 128k)", apple: "matched source real tier, never faked lossless", kugouNote: "提供标准、极高、无损与 Hi-Res 请求，实际可用音质由歌曲及账号决定"),
         .lyrics: .init(netease: "lyric", qq: "lyric(songmid:)", kugou: "lyric(hash:duration:)", qishui: "luna/h5/seo_track", bodian: "mlyric mobi.s (lrcx)", kuwo: "newh5 songinfoandlrc", migu: "lrcUrl"),
-        .comments: .init(netease: "songComments", qq: "comments(songID:)", kugou: "comments(mixSongID:hash:)", qishui: "luna/pc/comments", bodian: "comments/v3/hot / comments/v3/new (android)"),
+        .comments: .init(netease: "songComments", qq: "comments(songID:)", kugou: "comments(mixSongID:hash:)", qishui: "luna/pc/comments", bodian: "comments/v3/hot / comments/v3/new (android)", kuwo: "comment.kuwo.cn/com.s get_rec_comment digest=15", bilibili: "x/v2/reply/main type=1 oid=aid"),
         .commentChanges: .init(netease: "likeSongComment / sendSongComment / deleteSongComment", qq: nil, kugou: nil),
-        .playlistCreation: .init(netease: "createPlaylist", qq: "AddPlaylist / GetPlaylistByUin", kugou: "createPlaylist / v5/add_list", qishui: "POST luna/pc/me/playlist", bodian: "POST service/playlist"),
-        .playlistDeletion: .init(netease: "deletePlaylist", qq: "DelPlaylist", kugou: "deleteKugouPlaylist / v2/delete_list", qishui: "POST luna/pc/me/playlist/delete", bodian: "DELETE service/playlist"),
-        .playlistTrackAddition: .init(netease: "playlistTracks(add)", qq: "AddSonglist", kugou: "addSongs / v6/add_song", qishui: "POST luna/pc/me/playlist/media/append", bodian: "service/playlist/music"),
-        .playlistChanges: .init(netease: "createPlaylist / deletePlaylist / playlistTracks", qq: "AddPlaylist / EditPlaylist / DelPlaylist / PlaylistDetailWrite", kugou: "v4/delete_songs / v1/modify_list", qishui: "luna/pc/me/playlist/media/delete / playlist/update", bodian: "service/playlist/music/delete / PUT service/playlist"),
+        .playlistCreation: .init(netease: "createPlaylist", qq: "AddPlaylist / GetPlaylistByUin", kugou: "createPlaylist / v5/add_list", qishui: "POST luna/pc/me/playlist", bodian: "POST service/playlist", bilibili: "POST x/v3/fav/folder/add"),
+        .playlistDeletion: .init(netease: "deletePlaylist", qq: "DelPlaylist", kugou: "deleteKugouPlaylist / v2/delete_list", qishui: "POST luna/pc/me/playlist/delete", bodian: "DELETE service/playlist", bilibili: "POST x/v3/fav/folder/del"),
+        .playlistTrackAddition: .init(netease: "playlistTracks(add)", qq: "AddSonglist", kugou: "addSongs / v6/add_song", qishui: "POST luna/pc/me/playlist/media/append", bodian: "service/playlist/music", bilibili: "POST x/v3/fav/resource/deal add_media_ids"),
+        .playlistChanges: .init(netease: "createPlaylist / deletePlaylist / playlistTracks", qq: "AddPlaylist / EditPlaylist / DelPlaylist / PlaylistDetailWrite", kugou: "v4/delete_songs / v1/modify_list", qishui: "luna/pc/me/playlist/media/delete / playlist/update", bodian: "service/playlist/music/delete / PUT service/playlist", bilibili: "x/v3/fav/folder/edit + fav/resource/deal del_media_ids"),
         .playlistSubscriptions: .init(netease: "subscribePlaylist", qq: "PlaylistFavWrite", kugou: "createPlaylist(type: 1) / unsubscribePlaylist", qishui: "luna/me/collection/mixed / luna/pc/me/collection/playlist", bodian: "POST service/collect (source 4)"),
-        .recentPlays: .init(netease: "recentSongs / playRecords", qq: nil, kugou: "recentSongPlays / playhistory/v1/get_songs", qishui: "GET luna/pc/me/recently-played-media", bodian: "GET playlist/history/page (sourceType 1)"),
+        .recentPlays: .init(netease: "recentSongs / playRecords", qq: nil, kugou: "recentSongPlays / playhistory/v1/get_songs", qishui: "GET luna/pc/me/recently-played-media", bodian: "GET playlist/history/page (sourceType 1)", bilibili: "x/web-interface/history/cursor", apple: "MusicRecentlyPlayedRequest<Song>"),
         .cloud: .init(netease: "cloudSongs", qq: "WeiyunMusicRead.GetMatchAudio", kugou: "cloudLibrary / userCloudURL", kugouNote: "列表、容量与播放"),
         .cloudChanges: .init(netease: "cloudUpload / cloudDelete", qq: nil, kugou: "uploadCloudFile / deleteCloudSongs (add_files / del_files)"),
         .downloads: .init(netease: "songDownloadResource", qq: nil, kugou: "downloadResource / v5/url", kugouNote: "仅完整且可校验的曲库音频；不提供云盘下载"),
@@ -102,6 +109,13 @@ extension MusicProvider {
         if self == .bodian { return [.personalPlaylists, .encounterSongs, .treasurePlaylists, .similarSongs, .themePlaylists] }
         if self == .qq { return [.playlists, .trending, .newSongs, .radios] }
         if self == .kugou { return [.playlists, .trending, .forYou, .newSongs, .hiddenGems] }
+        // Only shelves with a real endpoint behind them: Kuwo recommended
+        // playlists, Bilibili home feed. Migu/Apple have no verified home
+        // recommendation endpoint yet, so they show no shelf rather than
+        // a permanently failing one.
+        if self == .kuwo { return [.playlists] }
+        if self == .bilibili { return [.trending] }
+        if self == .migu || self == .apple { return [] }
         return [.playlists, .trending]
     }
     var dailySongsTitle: String { self == .qq ? String(localized: "每日 30 首") : String(localized: "每日推荐") }
