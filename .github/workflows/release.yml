@@ -6,116 +6,150 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release (e.g. 1.0.0)"
+        description: "Version to release (e.g. 1.4.4)"
         required: true
-        default: "1.0.0"
+        default: "1.4.4"
 
 permissions:
   contents: write
 
 env:
-  # iOS only: no Mac app is built or published. Release asset filenames
-  # use the ASCII ASSET_PREFIX; the .app inside the IPA keeps its
-  # internal target name (Heartbeat.app) with display name 猫乐.
+  # iOS only. Release builds the same single IPA as local: unsigned,
+  # side-load via AltStore / Sideloadly.
+  # Five workflow_dispatch runs may queue for a runner at the same time;
+  # the first to publish wins and the rest skip via the guard step below,
+  # so only one IPA is released.
   APP_NAME: Meowlody
   ASSET_PREFIX: Meowlody
 
 jobs:
   release:
     runs-on: macos-26-intel
+    timeout-minutes: 120
     steps:
+      - name: Skip if this version is already published
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          IPA="${ASSET_PREFIX}-${VERSION}-unsigned.ipa"
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$IPA"; then
+            echo "$IPA is already published; another lane won, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.skip != 'true'
         with:
-          fetch-depth: 1 # build number is derived from the tag, not history
+          fetch-depth: 1
 
       - name: Select Xcode
+        if: steps.guard.outputs.skip != 'true'
         run: |
           sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
           xcodebuild -version
 
       - name: Validate release repository
+        if: steps.guard.outputs.skip != 'true'
         run: |
           source Scripts/app-identity.sh
           [ "$GITHUB_REPOSITORY" = "$REPO" ] || { echo "Release repository mismatch" >&2; exit 1; }
           echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
 
       - name: Derive version
+        if: steps.guard.outputs.skip != 'true'
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          # Build number derived from the version so 1.0.0 is build 1 and
-          # later versions always increase (minor/patch must stay < 100):
-          # 1.0.0 -> 1, 1.0.1 -> 2, 1.1.0 -> 101, 2.0.0 -> 10001.
+          # AltStore compares buildVersion; derive a monotonic number from
+          # the marketing version so every release is newer than the last.
           IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
           BUILD_NUMBER=$(( (MAJOR - 1) * 10000 + MINOR * 100 + PATCH + 1 ))
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Releasing $VERSION (build $BUILD_NUMBER)"
 
       - name: Extract release notes from CHANGELOG.md
+        if: steps.guard.outputs.skip != 'true'
         run: |
           bash Scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
-          echo "Release notes for $VERSION:"
+          echo "--- release notes ---"
           cat "$RUNNER_TEMP/notes.md"
 
       - name: Regenerate Xcode project
-        # The checked-in .xcodeproj can lag ios/project.yml (1.1.1 shipped
-        # without the MaoyueWidgets extension because the project was never
-        # regenerated after the target was added). Always regenerate so
-        # every target in project.yml is actually built and embedded.
+        if: steps.guard.outputs.skip != 'true'
         run: |
-          # No Homebrew bottle on the Intel runner: `brew install xcodegen`
-          # compiles from source and starves the runner. Use the official
-          # universal binary release instead.
-          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b *$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          # Pinned XcodeGen (checksum verified) so project generation is
+          # reproducible and independent of the runner's Homebrew.
+          XCODEGEN_VERSION="2.49.1"
+          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dist"
-          XCODEGEN="$(find "$RUNNER_TEMP/xcodegen-dist" -type f -name xcodegen | head -n 1)"
+          XCODEGEN="$(find "$RUNNER_TEMP/xcodegen-dist" -name xcodegen -type f | head -1)"
           test -n "$XCODEGEN"
           chmod +x "$XCODEGEN"
           "$XCODEGEN" --version
-          cd ios && "$XCODEGEN" generate
-          grep -q MaoyueWidgets Heartbeat.xcodeproj/project.pbxproj || {
-            echo "MaoyueWidgets target missing after xcodegen" >&2; exit 1; }
+          (cd ios && "$XCODEGEN" generate)
+          # The widget extension must survive generation (it once silently
+          # dropped out of the project).
+          grep -q MaoyueWidgets ios/Heartbeat.xcodeproj/project.pbxproj
 
-      - name: Build unsigned iOS IPA
+      - name: Build unsigned IPA
+        if: steps.guard.outputs.skip != 'true'
         run: |
           mkdir -p dist
-          xcodebuild -workspace ios/Heartbeat.xcworkspace -scheme Heartbeat \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+          xcodebuild -workspace ios/Heartbeat.xcworkspace -scheme Heartbeat -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-dd" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            build
+            CODE_SIGNING_ALLOWED=NO build
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/Heartbeat.app"
-          # Fail loudly instead of shipping without widgets / Live Activity.
-          test -d "$APP/PlugIns/MaoyueWidgets.appex" || {
-            echo "MaoyueWidgets.appex not embedded in app bundle" >&2
-            find "$APP" -maxdepth 2 >&2; exit 1; }
-          mkdir -p "$RUNNER_TEMP/payload/Payload"
-          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$ASSET_PREFIX-$VERSION-unsigned.ipa" Payload)
-          ls -la dist/
+          test -d "$APP"
+          test -d "$APP/PlugIns/MaoyueWidgets.appex"
+          IPA_NAME="${ASSET_PREFIX}-${VERSION}-unsigned.ipa"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+          rm -rf "$RUNNER_TEMP/Payload" && mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/dist/$IPA_NAME" Payload)
+          ls -la dist
 
       - name: Generate AltStore source
+        if: steps.guard.outputs.skip != 'true'
         env:
           BUILD_NUMBER: ${{ env.BUILD_NUMBER }}
         run: |
-          bash Scripts/altstore-source.sh "$VERSION" \
-            "dist/$ASSET_PREFIX-$VERSION-unsigned.ipa" "$RUNNER_TEMP/notes.md" \
-            > dist/altstore.json
+          bash Scripts/altstore-source.sh "$VERSION" "dist/$IPA_NAME" "$RUNNER_TEMP/notes.md" > dist/altstore.json
           cat dist/altstore.json
 
-      - name: Create GitHub release
+      - name: Publish GitHub Release
+        if: steps.guard.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ASSETS=("dist/$ASSET_PREFIX-$VERSION-unsigned.ipa" dist/altstore.json)
-          # Re-tagging a version replaces its earlier release instead of failing.
-          if gh release view "v$VERSION" > /dev/null 2>&1; then
-            gh release delete "v$VERSION" --yes
+          if gh release view "v${VERSION}" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$IPA_NAME"; then
+            echo "$IPA_NAME already published by another lane; skipping."
+            exit 0
           fi
-          gh release create "v$VERSION" --target "$GITHUB_SHA" \
-            --title "Meowlody $VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" \
-            "${ASSETS[@]}"
+          if gh release create "v${VERSION}" \
+              "dist/$IPA_NAME" \
+              dist/altstore.json \
+              --title "Meowlody ${VERSION}" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              --target "$GITHUB_SHA"; then
+            echo "Published v${VERSION}"
+          else
+            echo "Release create failed; checking whether another lane published it."
+            for i in 1 2 3 4 5 6; do
+              if gh release view "v${VERSION}" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$IPA_NAME"; then
+                echo "$IPA_NAME is published; done."
+                exit 0
+              fi
+              sleep 20
+            done
+            echo "v${VERSION} was not published by any lane" >&2
+            exit 1
+          fi
