@@ -31,8 +31,14 @@ enum GlassTier {
     case regular
     case clear
     case interactive
+    /// Clear glass that still reacts to touch: the phone bottom chrome,
+    /// where regular glass over a plain backdrop reads as opaque grey
+    /// instead of transparent. Same recipe as the original project's
+    /// regular tier, one step clearer so content shows through.
+    case clearInteractive
 
-    var isInteractive: Bool { self == .interactive }
+    var isInteractive: Bool { self == .interactive || self == .clearInteractive }
+    var isClear: Bool { self == .clear || self == .clearInteractive }
 }
 
 /// Fallback glass for systems without `glassEffect`. `light` is where the
@@ -54,7 +60,7 @@ struct LegacyGlassBackground<S: Shape>: View {
             .overlay {
                 if let tint {
                     shape.fill(tint)
-                } else if tier != .clear {
+                } else if !tier.isClear {
                     shape.fill((dark ? Color.black : .white)
                         .opacity(GlassSurfaceStyle.faceOpacity(dark: dark)))
                 }
@@ -70,7 +76,7 @@ struct LegacyGlassBackground<S: Shape>: View {
                 // Keep the edge inside the surface even for a capsule or circle.
                 shape.stroke(LinearGradient(
                     colors: [.white.opacity(min(0.85, GlassSurfaceStyle.highlightOpacity(dark: dark)
-                                                + (tier == .clear ? 0.18 : 0))),
+                                                + (tier.isClear ? 0.18 : 0))),
                              .white.opacity(dark ? 0.04 : 0.10),
                              .white.opacity(dark ? 0.14 : 0.30)],
                     startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
@@ -82,13 +88,13 @@ struct LegacyGlassBackground<S: Shape>: View {
 
     @ViewBuilder
     private var surface: some View {
-        if tier == .clear {
+        if tier.isClear {
             // Clear glass is a static translucent wash in the fallback, not a
             // live material: it is used on badges/chips that can appear by
             // the dozen in shelves, where per-badge backdrop sampling made
             // scrolling stutter. Native clear glass on OS 26+ still samples.
             shape.fill(tint == nil
-                ? (colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.28))
+                ? (colorScheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.16))
                 : Color.clear)
         } else {
             regularSurface
@@ -366,7 +372,7 @@ private struct CompatibleGlassSurface<S: Shape>: ViewModifier {
     #if compiler(>=6.2) && (os(macOS) || os(iOS))
     @available(macOS 26.0, iOS 26.0, *)
     private var nativeGlass: Glass {
-        var glass: Glass = tier == .clear ? .clear : .regular
+        var glass: Glass = tier.isClear ? .clear : .regular
         if let tint { glass = glass.tint(tint) }
         if tier.isInteractive { glass = glass.interactive() }
         return glass

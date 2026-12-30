@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Adapted from youshen2/MeloX NowPlayingPortraitArtwork.swift at
 // 09713edb847a0f0a3515a34f779cc630d4fe5985. See ThirdPartyNotices/MeloX.md.
+import Combine
 import CoreMotion
 import SwiftUI
 import UIKit
@@ -17,6 +18,10 @@ import UIKit
 ///   offset) so the cover feels like a physical card.
 struct NowPlayingPortraitArtwork: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.imusicPullDownState) private var pullDownState
+    /// Card is being pulled down: parallax tilt/highlight stop so the
+    /// cover cannot drift against the card transform (ghost fix).
+    @State private var isPullDownActive = false
 
     let image: PlatformImage?
     let isArtworkPage: Bool
@@ -43,6 +48,11 @@ struct NowPlayingPortraitArtwork: View {
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeHapticArmed = true
     @StateObject private var parallax = ArtworkParallaxModel()
+
+    private var pullDownPublisher: AnyPublisher<Bool, Never> {
+        pullDownState?.$isActive.eraseToAnyPublisher()
+            ?? Empty().eraseToAnyPublisher()
+    }
 
     private var swipeEnabled: Bool {
         isArtworkPage && !reduceMotion
@@ -79,6 +89,14 @@ struct NowPlayingPortraitArtwork: View {
                 swipeOffset = 0
             }
         }
+        .onReceive(pullDownPublisher) { active in
+            isPullDownActive = active
+            if active {
+                parallax.stop(immediate: true)
+            } else if isArtworkPage, !reduceMotion {
+                parallax.start()
+            }
+        }
         .onAppear {
             if isArtworkPage, !reduceMotion { parallax.start() }
         }
@@ -105,7 +123,7 @@ struct NowPlayingPortraitArtwork: View {
                     track: track,
                     cover: image,
                     isPlaying: isPlaying,
-                    motionEnabled: settings.motionCoverEnabled,
+                    motionEnabled: settings.motionCoverEnabled && !isPullDownActive,
                         lyricEnabled: false
                 )
             }
@@ -158,7 +176,7 @@ struct NowPlayingPortraitArtwork: View {
     /// Reduce Motion (the tilt itself is zero then anyway).
     @ViewBuilder
     private var parallaxHighlight: some View {
-        if isArtworkPage, !reduceMotion {
+        if isArtworkPage, !reduceMotion, !isPullDownActive {
             GeometryReader { proxy in
                 LinearGradient(
                     stops: [
@@ -228,14 +246,14 @@ struct NowPlayingPortraitArtwork: View {
     // MARK: - Parallax
 
     private var parallaxOffset: CGSize {
-        guard isArtworkPage, !reduceMotion else { return .zero }
+        guard isArtworkPage, !reduceMotion, !isPullDownActive else { return .zero }
         return CGSize(width: parallax.tilt.width * 6,
                       height: parallax.tilt.height * 6)
     }
 
     /// Tilt in degrees, max ~4° on each axis.
     private var parallaxTilt: CGSize {
-        guard isArtworkPage, !reduceMotion else { return .zero }
+        guard isArtworkPage, !reduceMotion, !isPullDownActive else { return .zero }
         return CGSize(width: parallax.tilt.width * 4,
                       height: -parallax.tilt.height * 4)
     }
@@ -312,14 +330,22 @@ private final class ArtworkParallaxModel: ObservableObject {
             height: tilt.height + (targetY - tilt.height) * 0.12)
     }
 
-    func stop() {
+    func stop(immediate: Bool = false) {
         if manager.isDeviceMotionActive {
             manager.stopDeviceMotionUpdates()
         }
         reference = nil
         if tilt != .zero {
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) {
-                tilt = .zero
+            if immediate {
+                // Pull-down: level the cover now, no spring drift
+                // against the card transform.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { tilt = .zero }
+            } else {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) {
+                    tilt = .zero
+                }
             }
         }
     }

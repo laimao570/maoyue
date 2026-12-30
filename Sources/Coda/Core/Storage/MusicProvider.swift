@@ -4,10 +4,14 @@ import Foundation
 import Security
 
 enum MusicProvider: String, Codable, CaseIterable, Identifiable {
-    case netease, qq, kugou, qishui, bodian, kuwo, migu
+    case netease, qq, kugou, qishui, bodian, kuwo, migu, bilibili, apple
     var id: String { rawValue }
-    /// Kuwo/Migu first batch is guest catalog + playback; account login lands later.
-    var supportsLogin: Bool { self != .kuwo && self != .migu }
+    /// Every platform has a real login entry now: Bilibili web QR scan,
+    /// Kuwo/Migu cookie import (account playlists still await a verified
+    /// endpoint, see KuwoMiguMusicAPI), Apple Music system authorization.
+    /// What each login actually unlocks is gated by MusicServiceCatalog,
+    /// never by this flag alone.
+    var supportsLogin: Bool { true }
     var supportsFavoriteChanges: Bool { supports(.favoriteChanges) }
     var supportsDownloads: Bool { supports(.downloads) }
     /// Renaming is wired per platform; NetEase uses `/weapi/batch` + `/api/playlist/update/name`.
@@ -16,7 +20,7 @@ enum MusicProvider: String, Codable, CaseIterable, Identifiable {
     /// platforms have no cover-change API at all.
     var supportsPlaylistCoverUpdate: Bool { self == .netease }
     var name: String {
-        switch self { case .netease: return "网易云音乐"; case .qq: return "QQ 音乐"; case .kugou: return "酷狗音乐"; case .qishui: return "汽水音乐"; case .bodian: return "波点音乐"; case .kuwo: return "酷我音乐"; case .migu: return "咪咕音乐" }
+        switch self { case .netease: return "网易云音乐"; case .qq: return "QQ 音乐"; case .kugou: return "酷狗音乐"; case .qishui: return "汽水音乐"; case .bodian: return "波点音乐"; case .kuwo: return "酷我音乐"; case .migu: return "咪咕音乐"; case .bilibili: return "哔哩哔哩"; case .apple: return "Apple Music" }
     }
 }
 
@@ -148,6 +152,36 @@ final class ProviderCredentialDefaults {
 extension Notification.Name {
     static let qqLoginDidUpdate = Notification.Name("coda.qqLoginDidUpdate")
     static let kugouLoginDidUpdate = Notification.Name("coda.kugouLoginDidUpdate")
+}
+
+/// Parses a pasted `Cookie:` header / `a=b; c=d` string for the cookie-import
+/// logins (Kuwo/Migu). Values are kept verbatim (percent-escapes included);
+/// anything that is not a plausible cookie pair is dropped, never guessed.
+enum ProviderCookieImport {
+    static func parse(_ text: String) -> [String: String] {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.lowercased().hasPrefix("cookie:") { body = String(body.dropFirst(7)) }
+        var result: [String: String] = [:]
+        for part in body.split(whereSeparator: { $0 == ";" || $0 == "\n" }) {
+            let pair = part.trimmingCharacters(in: .whitespaces)
+            guard let equal = pair.firstIndex(of: "=") else { continue }
+            let name = String(pair[..<equal]).trimmingCharacters(in: .whitespaces)
+            let value = String(pair[pair.index(after: equal)...])
+                .trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            guard !name.isEmpty, !value.isEmpty, value.utf8.count <= 8192,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_-.".contains($0)) }),
+                  !value.contains(where: { $0.isWhitespace }) else { continue }
+            result[name] = value
+        }
+        return result
+    }
+
+    /// A stored credential value is usable only as a single header token.
+    static func validValue(_ value: String?) -> Bool {
+        guard let value, !value.isEmpty, value.utf8.count <= 8192 else { return false }
+        return !value.contains { $0.isWhitespace || ($0.asciiValue.map { $0 < 32 || $0 == 127 } ?? false) }
+    }
 }
 
 extension Data {

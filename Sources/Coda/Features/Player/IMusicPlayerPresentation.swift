@@ -454,15 +454,78 @@ struct IMusicCollapseGeometry {
 // MARK: - Mini-player source anchor + artwork flight
 
 /// Owned by the main view, not shared across windows. The anchor supplies geometry only.
+/// Contents of the outside mini capsule at capture time. The flight
+/// clone extrapolates `position` while playing, so a snapshot taken
+/// when the lyric last changed still lands on the right second.
+struct IMusicCapsuleSnapshot {
+    let title: String
+    let subtitle: String
+    let position: TimeInterval
+    let duration: TimeInterval
+    let isPlaying: Bool
+    let liked: Bool
+    let capturedAt: Date
+
+    func position(at date: Date) -> TimeInterval {
+        let elapsed = isPlaying ? max(0, date.timeIntervalSince(capturedAt)) : 0
+        let value = position + elapsed
+        return duration > 0 ? min(max(value, 0), duration) : max(value, 0)
+    }
+}
+
 @MainActor
 final class IMusicNowPlayingSource: ObservableObject {
     weak var view: UIView?
+    /// Whole outside mini capsule (洋洋 2026-12-30): the player card
+    /// morphs from/to this frame, and the 胶囊唱片 flight clone
+    /// starts/lands exactly on it.
+    weak var capsuleView: UIView?
+    var snapshot: IMusicCapsuleSnapshot?
 
     func frame(in reference: UIView) -> CGRect? {
+        Self.frame(of: view, in: reference)
+    }
+
+    func capsuleFrame(in reference: UIView) -> CGRect? {
+        Self.frame(of: capsuleView, in: reference)
+    }
+
+    private static func frame(of view: UIView?, in reference: UIView) -> CGRect? {
         let referenceWindow = (reference as? UIWindow) ?? reference.window
         guard let view, let window = view.window, window === referenceWindow,
               !view.isHidden, IMusicCollapseGeometry.isUsableFrame(view.bounds) else { return nil }
         return view.convert(view.bounds, to: reference)
+    }
+}
+
+/// Registers the whole outside mini capsule with the source.
+@MainActor
+struct IMusicNowPlayingCapsuleAnchor: UIViewRepresentable {
+    let source: IMusicNowPlayingSource
+
+    final class Coordinator {
+        var source: IMusicNowPlayingSource
+        init(source: IMusicNowPlayingSource) { self.source = source }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(source: source) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = IMusicNowPlayingPassthroughView()
+        view.backgroundColor = .clear
+        source.capsuleView = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let previous = context.coordinator.source
+        if previous !== source, previous.capsuleView === view { previous.capsuleView = nil }
+        context.coordinator.source = source
+        source.capsuleView = view
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        if coordinator.source.capsuleView === view { coordinator.source.capsuleView = nil }
     }
 }
 
@@ -530,6 +593,58 @@ private final class IMusicNowPlayingPassthroughView: UIView {
 final class IMusicNowPlayingArtworkSource: ObservableObject {
     fileprivate weak var marker: IMusicNowPlayingArtworkAnchor.Marker?
     @Published fileprivate(set) var isLifted = false
+    /// Inside 胶囊唱片 bar (only present when that progress style is
+    /// selected): the flight clone's destination / departure frame.
+    fileprivate weak var capsuleMarker: IMusicNowPlayingArtworkAnchor.Marker?
+    @Published fileprivate(set) var isCapsuleLifted = false
+}
+
+/// Marks the inside 胶囊唱片 bar as the capsule flight's other end
+/// and hides the real bar while its clone is airborne, so the two
+/// never show side by side.
+struct IMusicCapsuleDestination: ViewModifier {
+    @Environment(\.nativeNowPlayingArtworkSource) private var source
+
+    func body(content: Content) -> some View {
+        if let source {
+            IMusicCapsuleDestinationLifted(source: source, content: content)
+        } else {
+            content
+        }
+    }
+}
+
+private struct IMusicCapsuleDestinationLifted<Content: View>: View {
+    @ObservedObject var source: IMusicNowPlayingArtworkSource
+    let content: Content
+
+    var body: some View {
+        content
+            .opacity(source.isCapsuleLifted ? 0 : 1)
+            .animation(nil, value: source.isCapsuleLifted)
+            .background {
+                IMusicCapsuleDestinationAnchor(source: source)
+            }
+    }
+}
+
+fileprivate struct IMusicCapsuleDestinationAnchor: UIViewRepresentable {
+    let source: IMusicNowPlayingArtworkSource
+
+    func makeUIView(context: Context) -> IMusicNowPlayingArtworkAnchor.Marker {
+        IMusicNowPlayingArtworkAnchor.Marker()
+    }
+
+    func updateUIView(_ view: IMusicNowPlayingArtworkAnchor.Marker, context: Context) {
+        view.source = source
+        source.capsuleMarker = view
+    }
+
+    static func dismantleUIView(_ view: IMusicNowPlayingArtworkAnchor.Marker, coordinator: Void) {
+        if let source = view.source, source.capsuleMarker === view {
+            source.capsuleMarker = nil
+        }
+    }
 }
 
 extension EnvironmentValues {
@@ -541,6 +656,28 @@ extension EnvironmentValues {
 
 private struct NativeNowPlayingArtworkSourceKey: EnvironmentKey {
     static let defaultValue: IMusicNowPlayingArtworkSource? = nil
+}
+
+/// True while the finger is pulling the player card down (and through
+/// the dismissal that follows a committed pull). The page freezes its
+/// decorative motion while this is set: the Metal fluid backdrop
+/// presents asynchronously (presentsWithTransaction = false), so a
+/// live backdrop lags one frame behind the card transform and smears
+/// into a ghost trail; a frozen last frame rides the transform 1:1.
+@MainActor
+final class IMusicPullDownState: ObservableObject {
+    @Published fileprivate(set) var isActive = false
+}
+
+extension EnvironmentValues {
+    var imusicPullDownState: IMusicPullDownState? {
+        get { self[IMusicPullDownStateKey.self] }
+        set { self[IMusicPullDownStateKey.self] = newValue }
+    }
+}
+
+private struct IMusicPullDownStateKey: EnvironmentKey {
+    static let defaultValue: IMusicPullDownState? = nil
 }
 
 struct IMusicNowPlayingArtwork: ViewModifier {
@@ -673,6 +810,165 @@ private final class IMusicNowPlayingArtworkFlight {
     }
 }
 
+// MARK: - 胶囊唱片 flight (outside mini capsule <-> inside progress capsule)
+
+/// A UIKit replica of the capsule that flies between the outside
+/// mini player and the player page's 胶囊唱片 progress bar
+/// (洋洋 2026-12-30: 两个做一个对应丝滑的过渡). Every element
+/// corresponds 1:1 — rotating circular cover, title, lyric line,
+/// progress fill, time, favourite heart — and cross-fades between
+/// the outside look (light glass, accent fill/lyric) and the
+/// inside look (dark glass, white fill); the heart stays the
+/// heart at both ends (洋洋 2026-12-30). The real
+/// inside bar hides while the clone is airborne; the outside mini
+/// capsule is covered exactly at takeoff/landing.
+@MainActor
+private final class IMusicCapsuleFlight {
+    private let artworkSource: IMusicNowPlayingArtworkSource
+    private let snapshot: IMusicCapsuleSnapshot
+    private let view = UIView()
+    private let lightBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let darkBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let fill = UIView()
+    private let cover = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let timeLabel = UILabel()
+    private let heartIcon = UIImageView()
+
+    private var position: TimeInterval { snapshot.position(at: Date()) }
+    private var progress: CGFloat {
+        snapshot.duration > 0 ? CGFloat(min(max(position / snapshot.duration, 0), 1)) : 0
+    }
+
+    init?(snapshot: IMusicCapsuleSnapshot?, image: UIImage?,
+          artworkSource: IMusicNowPlayingArtworkSource?,
+          start: CGRect?, container: UIView) {
+        guard let snapshot, let artworkSource, let start,
+              IMusicCollapseGeometry.isUsableFrame(start),
+              start.width >= 120, start.height >= 36 else { return nil }
+        self.snapshot = snapshot
+        self.artworkSource = artworkSource
+
+        view.frame = start
+        view.clipsToBounds = true
+        view.layer.cornerCurve = .continuous
+        view.layer.cornerRadius = start.height / 2
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+
+        for blur in [lightBlur, darkBlur] {
+            blur.frame = view.bounds
+            blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(blur)
+        }
+        view.addSubview(fill)
+
+        cover.image = image
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.layer.cornerCurve = .continuous
+        view.addSubview(cover)
+
+        titleLabel.text = snapshot.title
+        titleLabel.font = .preferredFont(forTextStyle: .callout).withWeight(.semibold)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.text = snapshot.subtitle
+        subtitleLabel.font = .preferredFont(forTextStyle: .caption1)
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        timeLabel.textAlignment = .right
+        for label in [titleLabel, subtitleLabel, timeLabel] { view.addSubview(label) }
+
+        heartIcon.image = UIImage(systemName: snapshot.liked ? "heart.fill" : "heart")
+        heartIcon.contentMode = .center
+        heartIcon.tintColor = snapshot.liked
+            ? UIColor(red: 0.996, green: 0.176, blue: 0.333, alpha: 1) : .white
+        view.addSubview(heartIcon)
+
+        container.addSubview(view)
+        artworkSource.isCapsuleLifted = true
+    }
+
+    /// Pose for one end of the flight. Call inside the spring's
+    /// animation block so frame, colours and alphas ride the same
+    /// spring as the player card.
+    func pose(frame: CGRect, inside: Bool) {
+        view.frame = frame
+        view.layer.cornerRadius = frame.height / 2
+        layout(in: frame.size)
+        lightBlur.alpha = inside ? 0 : 1
+        darkBlur.alpha = inside ? 1 : 0
+        fill.backgroundColor = inside
+            ? UIColor.white.withAlphaComponent(0.16)
+            : UIColor.systemBlue.withAlphaComponent(0.16)
+        titleLabel.textColor = inside ? .white : .label
+        subtitleLabel.textColor = inside
+            ? UIColor.white.withAlphaComponent(0.65) : .systemBlue
+        timeLabel.textColor = inside ? .white : .secondaryLabel
+        timeLabel.text = inside
+            ? "\(Formatters.duration(position))/\(Formatters.duration(snapshot.duration))"
+            : Formatters.duration(position)
+        heartIcon.tintColor = snapshot.liked
+            ? UIColor(red: 0.996, green: 0.176, blue: 0.333, alpha: 1)
+            : (inside ? .white : .label)
+        heartIcon.alpha = 1
+    }
+
+    private func layout(in size: CGSize) {
+        fill.frame = CGRect(x: 0, y: 0, width: size.width * progress, height: size.height)
+        let coverSize: CGFloat = 36
+        cover.frame = CGRect(x: 9, y: (size.height - coverSize) / 2,
+                             width: coverSize, height: coverSize)
+        cover.layer.cornerRadius = coverSize / 2
+        let actionWidth: CGFloat = 40
+        let timeWidth: CGFloat = 76
+        let textX = 9 + coverSize + 11
+        let textWidth = max(40, size.width - textX - timeWidth - actionWidth - 4)
+        titleLabel.frame = CGRect(x: textX, y: size.height / 2 - 20,
+                                  width: textWidth, height: 20)
+        subtitleLabel.frame = CGRect(x: textX, y: size.height / 2 + 1,
+                                     width: textWidth, height: 16)
+        timeLabel.frame = CGRect(x: size.width - actionWidth - timeWidth - 4,
+                                 y: (size.height - 18) / 2, width: timeWidth, height: 18)
+        let actionFrame = CGRect(x: size.width - actionWidth - 4,
+                                 y: (size.height - 36) / 2, width: actionWidth, height: 36)
+        heartIcon.frame = actionFrame
+    }
+
+    /// Keep the cover spinning at the capsule's own rate (one turn
+    /// per 10 s) for the length of the flight, starting from the
+    /// angle the real covers are at.
+    func spin(duration: TimeInterval) {
+        guard snapshot.isPlaying, duration > 0 else {
+            cover.transform = CGAffineTransform(rotationAngle: position * 36 * .pi / 180)
+            return
+        }
+        let from = position * 36 * .pi / 180
+        let animation = CABasicAnimation(keyPath: "transform.rotation.z")
+        animation.fromValue = from
+        animation.toValue = from + duration * 36 * .pi / 180
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: .linear)
+        cover.layer.add(animation, forKey: "capsuleSpin")
+        cover.transform = CGAffineTransform(rotationAngle: from + duration * 36 * .pi / 180)
+    }
+
+    func finish() {
+        artworkSource.isCapsuleLifted = false
+        view.removeFromSuperview()
+    }
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        let descriptor = fontDescriptor.addingAttributes([
+            .traits: [UIFontDescriptor.TraitKey.weight: weight]
+        ])
+        return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}
+
 // MARK: - The cover
 
 /// Install as a stable, zero-size background of app content. Content owns its opaque backdrop.
@@ -729,6 +1025,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
         private var collapseGeometry: IMusicCollapseGeometry?
         private weak var collapseWindow: UIWindow?
         private var artworkSource = IMusicNowPlayingArtworkSource()
+        private var pullDownState = IMusicPullDownState()
         private var artworkFlight: IMusicNowPlayingArtworkFlight?
         private var clippingBeforePull: Bool?
         private var initialCornerRadius: CGFloat = 0
@@ -758,6 +1055,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                 let id = UUID()
                 presentationID = id
                 artworkSource = IMusicNowPlayingArtworkSource()
+                pullDownState = IMusicPullDownState()
                 let close: () -> Void = { [weak self] in
                     guard let self, self.presentationID == id else { return }
                     self.close()
@@ -776,6 +1074,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                     .environment(\.dismissNowPlayingAction, close)
                     .environment(\.dismissNowPlayingDragAction, drag)
                     .environment(\.nativeNowPlayingArtworkSource, artworkSource)
+                    .environment(\.imusicPullDownState, pullDownState)
                     .environment(\.nowPlayingDismissRegion, { [weak self] view, tap, excluded in
                         guard let self, self.presentationID == id else { return }
                         self.host?.registerRegion(view, acceptsTap: tap, excluded: excluded)
@@ -870,7 +1169,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                       let initialTransform = IMusicNowPlayingCoordinates.transform(view.transform, from: superview, to: window),
                       let geometry = IMusicCollapseGeometry(
                         baseFrame: superview.convert(layoutFrame, to: window), viewport: window.bounds,
-                        sourceFrame: value.source.frame(in: window), grabY: host.panOriginY,
+                        sourceFrame: value.source.capsuleFrame(in: window) ?? value.source.frame(in: window), grabY: host.panOriginY,
                         initialTransform: initialTransform) else {
                     interactionEnding = true
                     restoreAfterPull()
@@ -881,10 +1180,13 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                 collapseWindow = window
                 initialCornerRadius = view.layer.cornerRadius
                 initialPullAlpha = view.alpha
-                if !UIAccessibility.isReduceMotionEnabled, !geometry.usesFallback, artworkFlight == nil {
-                    artworkFlight = IMusicNowPlayingArtworkFlight(source: artworkSource, player: view,
-                                                                  window: window, target: geometry.targetFrame)
-                }
+                // No artwork lift while the finger is down: lifting the
+                // cover into a separate flying copy left a see-through
+                // hole in the card plus a second cover travelling on a
+                // different path — the pull-down ghost. The cover rides
+                // the card 1:1 during the drag; the dismissal animator
+                // lifts it only once the pull commits.
+                pullDownState.isActive = true
                 interaction = true
                 syncContainerBackground()
             }
@@ -912,9 +1214,13 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             view.clipsToBounds = true
             view.layer.cornerCurve = .continuous
             view.layer.cornerRadius = reduced ? 0
-                : initialCornerRadius + (40 - initialCornerRadius) * min(1, pose.progress * 4)
-            let fade = min(1, pose.progress * (artworkFlight == nil ? 0.2 : 1.55))
-            view.alpha = reduced ? 1 : initialPullAlpha * (1 - fade)
+                : initialCornerRadius + (28 - initialCornerRadius) * min(1, pose.progress * 4)
+            // The card stays fully opaque under the finger. Fading it
+            // mid-drag made the whole page translucent over the library
+            // behind it, so two screens showed through each other —
+            // the other half of the pull-down ghost. Alpha only fades
+            // in the dismissal animator, after the finger lifts.
+            view.alpha = initialPullAlpha
             artworkFlight?.follow(progress: pose.progress)
         }
 
@@ -962,6 +1268,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
 
         private func restoreAfterPull() {
             guard let view = host?.view else {
+                pullDownState.isActive = false
                 finishArtworkFlight()
                 interactionEnding = false
                 collapseGeometry = nil
@@ -988,6 +1295,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                 guard let self, let animator, self.rebound === animator else { return }
                 self.rebound = nil
                 self.interactionEnding = false
+                self.pullDownState.isActive = false
                 self.finishArtworkFlight()
                 view.clipsToBounds = self.clippingBeforePull ?? false
                 self.collapseGeometry = nil
@@ -1007,6 +1315,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
 
         private func dismissalEnded(_ dismissed: IMusicNowPlayingHost<AnyView>, completed: Bool) {
             guard host === dismissed else { return }
+            pullDownState.isActive = false
             finishArtworkFlight()
             interaction = false
             interactionEnding = false
@@ -1040,7 +1349,7 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
 
         func animationController(forPresented presented: UIViewController,
                                  presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-            IMusicNowPlayingAnimator(opening: true, source: value.source)
+            IMusicNowPlayingAnimator(opening: true, source: value.source, artworkSource: artworkSource)
         }
 
         func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
@@ -1266,8 +1575,11 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
                   window.bounds == geometry.viewport else { return nil }
             return container.convert(geometry.targetFrame, from: window)
         }
+        // The card morphs from/to the whole outside capsule, not
+        // just its cover, so the two capsules correspond.
         let geometry = IMusicCollapseGeometry(baseFrame: frame, viewport: container.bounds,
-                                              sourceFrame: frozenTarget ?? source.frame(in: container))
+                                              sourceFrame: frozenTarget ?? source.capsuleFrame(in: container)
+                                                  ?? source.frame(in: container))
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let window = opening || reduceMotion ? nil : container.window
         let liveTarget = window.flatMap { window -> CGRect? in
@@ -1276,8 +1588,41 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             guard let geometry, !geometry.usesFallback else { return nil }
             return geometry.targetFrame
         }
+        // (liveTarget stays the cover frame for the artwork flight;
+        // the card geometry above targets the whole capsule.)
+        // 胶囊唱片 flight: outside mini capsule <-> inside progress
+        // capsule. Only when that style is selected (the inside bar
+        // registers its frame); otherwise the cover flight below
+        // carries the transition as before.
+        let capsuleFlight: IMusicCapsuleFlight?
+        let capsuleEnd: CGRect?
+        if reduceMotion {
+            capsuleFlight = nil
+            capsuleEnd = nil
+        } else if let artworkSource, let marker = artworkSource.capsuleMarker,
+                  marker.window === container.window,
+                  let miniFrame = source.capsuleFrame(in: container) {
+            let insideFrame = marker.convert(marker.bounds, to: container)
+            if IMusicCollapseGeometry.isUsableFrame(insideFrame), insideFrame.width >= 160 {
+                capsuleEnd = opening ? insideFrame : miniFrame
+                capsuleFlight = IMusicCapsuleFlight(
+                    snapshot: source.snapshot,
+                    image: artworkSource.marker?.image,
+                    artworkSource: artworkSource,
+                    start: opening ? miniFrame : insideFrame,
+                    container: container)
+                capsuleFlight?.pose(frame: opening ? miniFrame : insideFrame, inside: !opening)
+            } else {
+                capsuleFlight = nil
+                capsuleEnd = nil
+            }
+        } else {
+            capsuleFlight = nil
+            capsuleEnd = nil
+        }
+
         let artwork: IMusicNowPlayingArtworkFlight?
-        if opening || reduceMotion {
+        if opening || reduceMotion || capsuleFlight != nil {
             artworkFlight?.finish()
             artwork = nil
         } else if let artworkFlight {
@@ -1297,7 +1642,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         if opening {
             player.transform = collapsed
             player.alpha = 0
-            player.layer.cornerRadius = reduceMotion ? 0 : 18
+            player.layer.cornerRadius = reduceMotion ? 0 : 28
         }
         let spring = reduceMotion
             ? UIViewPropertyAnimator(duration: transitionDuration(using: context), curve: .easeOut)
@@ -1305,10 +1650,14 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
                 duration: transitionDuration(using: context),
                 dampingRatio: IMusicPresentationMetrics.transitionSpringDamping
             )
+        capsuleFlight?.spin(duration: transitionDuration(using: context))
         spring.addAnimations {
             player.transform = self.opening ? .identity : collapsed
-            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : 18
+            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : 28
             artwork?.land(at: liveTarget, in: window)
+            if let capsuleEnd {
+                capsuleFlight?.pose(frame: capsuleEnd, inside: self.opening)
+            }
         }
         if opening {
             spring.addAnimations(
@@ -1330,6 +1679,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             if self.opening && !completed { player.removeFromSuperview() }
             context.completeTransition(completed)
             artwork?.finish()
+            capsuleFlight?.finish()
             self.frameRate.stop()
             self.animator = nil
             self.completion?(completed)

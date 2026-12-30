@@ -218,6 +218,9 @@ struct PhoneBottomChrome: View {
             circleButton(tab: .library, title: "音乐库", icon: "music.note.list")
         }
         .padding(.horizontal, PhoneBottomChromeMetrics.horizontalMargin)
+        // One container so the three glass pieces share lighting;
+        // each keeps its own outline, nothing fuses together.
+        .compatGlassContainer(spacing: PhoneBottomChromeMetrics.spacing)
     }
 
     private func circleButton(tab: IOSTab, title: LocalizedStringKey, icon: String) -> some View {
@@ -232,19 +235,25 @@ struct PhoneBottomChrome: View {
                 }
             }
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 22 - 3 * fraction, weight: .semibold))
-                .symbolVariant(isSelected ? .fill : .none)
-                .foregroundStyle(isSelected
-                                 ? AnyShapeStyle(Theme.accent)
-                                 : AnyShapeStyle(Color.primary.opacity(0.8)))
-                .frame(width: circleDiameter, height: circleDiameter)
-                .background {
-                    if isSelected {
-                        Circle().fill(Theme.accent.opacity(0.14))
-                    }
+            // Unified chrome tone (洋洋 2026-12-30): icons follow the
+            // system primary like the mini-player heart, the
+            // brand blue survives only as a small selected dot. The
+            // old saturated-blue icon on a blue fill inside the glass
+            // fought every other control on the bar.
+            ZStack(alignment: .bottom) {
+                Image(systemName: icon)
+                    .font(.system(size: 22 - 3 * fraction, weight: .semibold))
+                    .symbolVariant(isSelected ? .fill : .none)
+                    .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.55))
+                    .frame(width: circleDiameter, height: circleDiameter)
+                if isSelected {
+                    Circle().fill(Theme.accent)
+                        .frame(width: 4, height: 4)
+                        .padding(.bottom, 7)
                 }
-                .contentShape(Circle())
+            }
+            .frame(width: circleDiameter, height: circleDiameter)
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .independentGlass(in: Circle())
@@ -287,8 +296,8 @@ struct IOSMiniPlayerBar: View {
         case legacyOverlay
         case compactOverlay
         /// Phone bottom bar centre: cover, title, artist (or synced lyric)
-        /// and the play button inside one floating glass capsule. No
-        /// previous/next buttons — left/right swipe skips instead.
+        /// and the favourite heart inside one floating glass capsule. No
+        /// previous/next buttons — horizontal drag scrubs progress.
         case phoneCapsule
 
         var isInline: Bool { self == .inlineAccessory || self == .compactOverlay }
@@ -302,6 +311,8 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
     #if os(iOS)
     @Environment(\.imusicNowPlayingSource) private var nowPlayingSource
@@ -323,6 +334,14 @@ struct IOSMiniPlayerBar: View {
     /// suppresses the tap/button release it ends on.
     @State private var dragOffset: CGFloat = 0
     @State private var suppressTapUntil = Date.distantPast
+    /// Phone-capsule scrubbing, mirroring the inside 胶囊唱片 bar
+    /// one-for-one (洋洋 2026-12-30): horizontal drag previews the
+    /// position, release seeks. Width is captured for the drag's
+    /// location-to-fraction mapping.
+    @State private var capsuleWidth: CGFloat = 0
+    @State private var isScrubbingCapsule = false
+    @State private var scrubPosition: TimeInterval = 0
+    @State private var scrubTrackID: Int?
 
     var body: some View {
         playerBarSurface
@@ -364,33 +383,154 @@ struct IOSMiniPlayerBar: View {
         }
     }
 
-    /// One capsule, one glass surface, one outline: cover + title +
-    /// artist/lyric + play button. Tap opens the player page, left/right
-    /// swipe skips, up/down swipe is handed to the bottom bar.
+    /// Outside twin of the player page's 胶囊唱片 progress bar
+    /// (洋洋 2026-12-30): same left-to-right progress fill, same
+    /// rotating circular cover, same title + synced-lyric stack.
+    /// The right slot is the same favourite heart as the inside
+    /// capsule (洋洋 2026-12-30: 外面也是收藏，不用改成暂停按钮),
+    /// so both ends of the flight correspond exactly.
+    /// Tap opens the player page, up/down swipe is handed to the
+    /// bottom bar, and horizontal drag scrubs exactly like the
+    /// inside capsule (洋洋 2026-12-30: 外面也要能拖进度、和
+    /// 里面功能一一对应) — fill and time preview follow the
+    /// finger, release seeks, nothing seeks mid-drag. That
+    /// replaces swipe-to-skip on this capsule; skipping stays on
+    /// the player page / other mini-player presentations.
     private var phoneCapsuleContent: some View {
-        HStack(spacing: 6) {
-            Button(action: showNowPlaying) {
-                trackSummary
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(nowPlayingAccessibilityLabel)
-            .accessibilityHint("打开正在播放，上滑打开探索，下滑收缩底栏，左右滑切歌")
-
-            PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
-                                  size: controlIconSize, width: controlSize,
-                                  tint: PlayerControlAppearance.barTint,
-                                  height: controlSize,
-                                  action: { if !tapSuppressed { player.togglePlayPause() } })
+        TimelineView(.animation(minimumInterval: 1.0 / 30,
+                                paused: !player.isPlaying)) { _ in
+            phoneCapsuleBody(position: isScrubbingCapsule
+                             ? scrubPosition : player.livePlaybackTime)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 6)
-        .frame(height: PhoneBottomChromeMetrics.capsuleHeight
-               - (PhoneBottomChromeMetrics.capsuleHeight - PhoneBottomChromeMetrics.shrunkHeight)
-               * min(max(collapseFraction, 0), 1))
+        .onAppear { publishCapsuleSnapshot() }
+        .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in cancelCapsuleScrub() }
+        .onDisappear { cancelCapsuleScrub() }
+        .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in publishCapsuleSnapshot() }
+        .onChange(of: player.isPlaying) { _ in publishCapsuleSnapshot() }
+        .onChange(of: syncedLyricLine) { _ in publishCapsuleSnapshot() }
+        .onChange(of: account.likedTrackIDs) { _ in publishCapsuleSnapshot() }
+    }
+
+    private func phoneCapsuleBody(position: TimeInterval) -> some View {
+        let fraction = min(max(collapseFraction, 0), 1)
+        let height = PhoneBottomChromeMetrics.capsuleHeight
+            - (PhoneBottomChromeMetrics.capsuleHeight - PhoneBottomChromeMetrics.shrunkHeight) * fraction
+        let progress = player.duration > 0
+            ? min(max(position / player.duration, 0), 1) : 0
+        return ZStack(alignment: .leading) {
+            // Progress fill, clipped to the capsule by the glass
+            // surface below it in the modifier chain.
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(Theme.accent.opacity(isScrubbingCapsule ? 0.30 : 0.16))
+                        .frame(width: geo.size.width * progress)
+                    if isScrubbingCapsule {
+                        // Same soft edge line the inside capsule's
+                        // brightened fill implies, so the finger
+                        // position reads at a glance.
+                        Rectangle()
+                            .fill(Theme.accent.opacity(0.85))
+                            .frame(width: 1.5)
+                            .offset(x: min(max(geo.size.width * progress - 0.75, 0),
+                                           max(geo.size.width - 1.5, 0)))
+                    }
+                }
+                .onAppear { capsuleWidth = geo.size.width }
+                .onChange(of: geo.size.width) { capsuleWidth = $0 }
+            }
+            .allowsHitTesting(false)
+
+            HStack(spacing: 8) {
+                Button(action: showNowPlaying) {
+                    trackSummary(position: position)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(nowPlayingAccessibilityLabel)
+                .accessibilityHint("打开正在播放，右边爱心收藏，上滑打开探索，下滑收缩底栏，左右拖动进度，松手跳转")
+
+                if fraction < 0.5 || isScrubbingCapsule {
+                    Text(isScrubbingCapsule
+                         ? "\(Formatters.duration(position))/\(Formatters.duration(player.duration))"
+                         : Formatters.duration(position))
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+
+                if let track = player.currentTrack {
+                    let liked = account.likedTrackIDs.contains(track.id)
+                    Button {
+                        if !tapSuppressed { Task { await account.toggleLike(trackID: track.id) } }
+                    } label: {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(liked ? Color(red: 0.996, green: 0.176, blue: 0.333) : Color.primary)
+                            .frame(width: controlSize, height: controlSize)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                }
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, 6)
+        }
+        .frame(height: height)
+        .clipShape(Capsule())
         .contentShape(Capsule())
+        .overlay(alignment: .topLeading) {
+            if isScrubbingCapsule, capsuleWidth > 0 {
+                // Same drag time bubble as the inside scrubber.
+                Text(Formatters.duration(position))
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(.black.opacity(0.85)))
+                    .offset(x: min(max(capsuleWidth * progress - 36, 0),
+                                   max(capsuleWidth - 72, 0)),
+                            y: -34)
+                    .allowsHitTesting(false)
+            }
+        }
         .onTapGesture { showNowPlaying() }
         .independentGlass(in: Capsule())
+        .background {
+            #if os(iOS)
+            if let nowPlayingSource {
+                IMusicNowPlayingCapsuleAnchor(source: nowPlayingSource)
+            }
+            #endif
+        }
         .accessibilityAction(named: "打开探索") { onSwipeUp?() }
+        .accessibilityAdjustableAction { direction in
+            guard player.duration > 0 else { return }
+            let delta: TimeInterval = direction == .increment ? 10 : -10
+            player.seek(to: min(max(player.livePlaybackTime + delta, 0), player.duration)) {
+                player.refreshPlaybackPresentation()
+                publishCapsuleSnapshot()
+            }
+        }
+    }
+
+    /// Snapshot the capsule's contents for the flight clone that
+    /// morphs this capsule into the player page's 胶囊唱片 bar.
+    private func publishCapsuleSnapshot() {
+        #if os(iOS)
+        guard presentation == .phoneCapsule, let nowPlayingSource else { return }
+        nowPlayingSource.snapshot = IMusicCapsuleSnapshot(
+            title: player.currentTrack?.name ?? String(localized: "未在播放"),
+            subtitle: syncedLyricLine ?? player.currentTrack?.artistNames ?? "Meowlody",
+            position: player.livePlaybackTime,
+            duration: player.duration,
+            isPlaying: player.isPlaying,
+            liked: player.currentTrack.map { account.likedTrackIDs.contains($0.id) } ?? false,
+            capturedAt: Date())
+        #endif
     }
 
     // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
@@ -434,14 +574,23 @@ struct IOSMiniPlayerBar: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var trackSummary: some View {
+    private var trackSummary: some View { trackSummary(position: player.livePlaybackTime) }
+
+    private func trackSummary(position: TimeInterval) -> some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
             CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
                 .frame(
                     width: artworkSize,
                     height: artworkSize
                 )
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                .clipShape(presentation == .phoneCapsule
+                           ? AnyShape(Circle())
+                           : AnyShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)))
+                // Same rotation as the inside capsule: one turn per
+                // 10 s of playback, frozen while paused (position
+                // stops advancing) and under Reduce Motion.
+                .rotationEffect(.degrees(presentation == .phoneCapsule && !reduceMotion
+                                         ? position * 36 : 0))
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
                 // Anchor for the iMusic player cover: the player expands
                 // from this artwork and collapses back into it.
@@ -516,21 +665,60 @@ struct IOSMiniPlayerBar: View {
         return "\(title)，\(artist)"
     }
 
-    /// One drag for both axes: horizontal follows the finger and
-    /// skips on release past the threshold (left = next, right =
-    /// previous); vertical up keeps expanding to the player page.
+    /// Mirror of the inside scrubber's cancel: clear the service
+    /// flag whenever the drag ends, is cancelled, or the track
+    /// changes mid-drag, or `isScrubbing` latches and freezes
+    /// the progress clock.
+    private func cancelCapsuleScrub() {
+        guard isScrubbingCapsule else { return }
+        isScrubbingCapsule = false
+        scrubTrackID = nil
+        player.isScrubbing = false
+    }
+
+    /// Phone capsule only: absolute finger x -> preview position,
+    /// exactly like the inside 胶囊唱片 bar. Preview only; the
+    /// seek itself happens on release.
+    private func updateCapsuleScrub(locationX: CGFloat) {
+        guard presentation == .phoneCapsule, player.duration > 0,
+              capsuleWidth > 0, player.hasCurrentTrack else { return }
+        if !isScrubbingCapsule {
+            scrubTrackID = player.currentTrack?.id
+            isScrubbingCapsule = true
+            player.isScrubbing = true
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+        }
+        guard scrubTrackID == player.currentTrack?.id else {
+            cancelCapsuleScrub()
+            return
+        }
+        let fraction = min(max(locationX / capsuleWidth, 0), 1)
+        withTransaction(Transaction(animation: nil)) {
+            scrubPosition = fraction * player.duration
+        }
+    }
+
+    /// One drag for both axes. Phone capsule: horizontal scrubs
+    /// progress one-for-one with the inside capsule (preview
+    /// follows the finger, release seeks), vertical up/down is
+    /// handed to the bottom bar. Other presentations keep
+    /// swipe-to-skip (left = next, right = previous).
     private var barDragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                // The phone capsule sits between the two round buttons, so
-                // it only nudges toward the finger instead of sliding over
-                // them; the skip threshold is unchanged.
-                let limit: CGFloat = presentation == .phoneCapsule ? 28 : 90
-                dragOffset = max(-limit, min(limit, value.translation.width * 0.6))
                 if abs(value.translation.width) > 12 {
                     suppressTapUntil = Date().addingTimeInterval(0.35)
                 }
+                if presentation == .phoneCapsule {
+                    // Capsule stays put; the fill, edge line, time
+                    // and cover rotation preview the drag instead.
+                    updateCapsuleScrub(locationX: value.location.x)
+                    return
+                }
+                dragOffset = max(-90, min(90, value.translation.width * 0.6))
             }
             .onEnded { value in
                 // Re-arm suppression at release: onChanged armed it
@@ -545,6 +733,20 @@ struct IOSMiniPlayerBar: View {
                     dragOffset = 0
                 }
                 if abs(width) > abs(value.translation.height) {
+                    if presentation == .phoneCapsule {
+                        if isScrubbingCapsule, scrubTrackID == player.currentTrack?.id {
+                            let target = scrubPosition
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            player.seek(to: target) {
+                                player.refreshPlaybackPresentation()
+                                publishCapsuleSnapshot()
+                            }
+                        }
+                        cancelCapsuleScrub()
+                        return
+                    }
                     if width < -60 || predicted < -130 {
                         if !player.isFMMode { player.next() }
                     } else if width > 60 || predicted > 130 {
@@ -552,6 +754,7 @@ struct IOSMiniPlayerBar: View {
                     }
                     return
                 }
+                cancelCapsuleScrub()
                 // Phone capsule: up opens 探索 (or expands a shrunk bar),
                 // down shrinks the bar. Tap still opens the player page.
                 if onSwipeUp != nil || onSwipeDown != nil {

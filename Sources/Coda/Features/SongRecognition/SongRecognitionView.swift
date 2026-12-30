@@ -412,6 +412,8 @@ struct SongRecognitionView: View {
         case .bodian: return String(localized: "波点")
         case .kuwo: return String(localized: "酷我")
         case .migu: return String(localized: "咪咕")
+        case .bilibili: return String(localized: "哔哩")
+        case .apple: return "Apple"
         }
     }
 

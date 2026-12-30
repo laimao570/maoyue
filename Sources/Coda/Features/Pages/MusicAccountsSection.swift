@@ -41,11 +41,20 @@ struct MusicAccountsSection: View {
 
     @ViewBuilder
     private var accountStack: some View {
-        ZStack {
-            ForEach(Array(stackedItems.enumerated()), id: \.element.id) { depth, item in
-                stackedCard(item, depth: depth)
+        // Only the front card is in the hierarchy. Keeping every card
+        // stacked at opacity 0 let a hidden card's context menu win
+        // the long press (洋洋 2026-12-30: long-pressing the 咪咕
+        // card offered 登录酷我音乐）, and the edge-to-edge frame
+        // clipped the card shadow so cards looked shifted. One card,
+        // inset like the rows below, identity pinned to the item.
+        Group {
+            if let item = stackedItems.first {
+                stackedCard(item, depth: 0)
+                    .id(item.id)
+                    .transition(.opacity)
             }
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .frame(height: stackHeight)
         .offset(x: dragOffset)
@@ -483,7 +492,9 @@ struct MusicAccountsSection: View {
                     requestGuest(provider)
                 }
             }
-            Button("登录\(provider.name)", systemImage: "person.badge.plus") { presentation.addingProvider = provider }
+            if provider.supportsLogin {
+                Button("登录\(provider.name)", systemImage: "person.badge.plus") { presentation.addingProvider = provider }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])
@@ -553,6 +564,8 @@ extension MusicProvider {
         case .bodian: return Color(red: 0.55, green: 0.36, blue: 0.96)
         case .kuwo: return Color(red: 1.00, green: 0.48, blue: 0.09)
         case .migu: return Color(red: 0.04, green: 0.42, blue: 1.00)
+        case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
+        case .apple: return Color(red: 0.07, green: 0.07, blue: 0.07)
         }
     }
 }
@@ -606,6 +619,8 @@ struct AccountCardArt: View {
         case .bodian: return "波"
         case .kuwo: return "我"
         case .migu: return "咪"
+        case .bilibili: return "B"
+        case .apple: return "A"
         }
     }
 

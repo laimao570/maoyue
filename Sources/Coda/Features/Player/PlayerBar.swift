@@ -484,9 +484,9 @@ struct PlayerTransportControls: View {
                 PlayerTransportButton(
                     icon: player.isFMMode ? "trash" : orderIcon,
                     label: player.isFMMode ? "不喜欢" : "随机播放",
-                    size: 17 * glyphScale, width: width / 5,                    tint: !player.isFMMode && orderActive && glassStyle
+                    size: 17 * glyphScale, width: width / 5, height: height,
+                    tint: !player.isFMMode && orderActive && glassStyle
                         ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint,
- height: height,
                     active: !player.isFMMode && orderActive
                 ) {
                     if player.isFMMode { player.fmTrash() } else { cycleOrder() }
@@ -495,7 +495,7 @@ struct PlayerTransportControls: View {
                 Color.clear.frame(width: width / 5, height: height)
             }
             PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipSize,
-                                  width: width / 5, tint: skipTint, height: height,
+                                  width: width / 5, height: height, tint: skipTint,
                                   disabled: player.isFMMode, action: player.previous)
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: glassStyle ? 26 : 40 * glyphScale, width: width / 5, height: height,
@@ -503,13 +503,13 @@ struct PlayerTransportControls: View {
                                   action: player.togglePlayPause)
                 .accessibilityIdentifier("iPadPlayPauseButton")
             PlayerTransportButton(icon: "forward.fill", label: "下一首", size: skipSize,
-                                  width: width / 5, tint: skipTint, height: height,
+                                  width: width / 5, height: height, tint: skipTint,
                                   action: player.next)
             if showsEdgeButtons {
                 PlayerTransportButton(icon: player.repeatMode == .one ? "repeat.1" : "repeat",
-                                      label: "循环模式", size: 17 * glyphScale, width: width / 5,                                      tint: player.repeatMode != .off && glassStyle
+                                      label: "循环模式", size: 17 * glyphScale, width: width / 5, height: height,
+                                      tint: player.repeatMode != .off && glassStyle
                                           ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint,
- height: height,
                                       active: player.repeatMode != .off, disabled: player.isFMMode,
                                       action: player.cycleRepeatMode)
             } else {
@@ -580,7 +580,12 @@ struct PlayerPlayPauseButton: View {
                         .frame(width: 68, height: 68)
                         .compatGlass(interactive: true, in: Circle())
                         .overlay(BassBreathingGlow(isPlaying: isPlaying, diameter: 68))
-                        .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                        // No ring while paused (see IMusicPlayerPage).
+                        .overlay {
+                            if isPlaying {
+                                Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
+                            }
+                        }
                         .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
                 }
                 if isLoading {
@@ -616,13 +621,25 @@ struct BassBreathingGlow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15,
-                                paused: !isPlaying || reduceMotion)) { _ in
-            Circle()
-                .fill(Color(red: 126 / 255, green: 227 / 255, blue: 1)
-                    .opacity(glowOpacity))
+        // Paused / Reduce Motion renders nothing at all. A paused
+        // TimelineView keeps its last frame on screen, so the glow
+        // disc froze in place as a visible ring the moment playback
+        // paused — that was the pause circle. The blur is clipped to
+        // the button disc so no halo spills outside the glass either.
+        Group {
+            if isPlaying, !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 15)) { _ in
+                    Circle()
+                        .fill(Color(red: 126 / 255, green: 227 / 255, blue: 1)
+                            .opacity(glowOpacity))
+                        .frame(width: diameter, height: diameter)
+                        .blur(radius: 12)
+                }
                 .frame(width: diameter, height: diameter)
-                .blur(radius: 12)
+                .clipShape(Circle())
+            } else {
+                Color.clear.frame(width: diameter, height: diameter)
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

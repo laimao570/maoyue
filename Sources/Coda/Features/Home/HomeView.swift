@@ -258,6 +258,7 @@ private struct StandardHomeView: View {
                 NavigationLink(value: Destination.recents) {
                     Image(systemName: "clock")
                 }
+                .tint(.primary)
                 .accessibilityLabel("最近播放")
                 .accessibilityHint("打开最近播放的歌曲列表")
             }
@@ -266,6 +267,7 @@ private struct StandardHomeView: View {
                     NavigationLink(value: Destination.songRecognition) {
                         Image(systemName: "waveform")
                     }
+                    .tint(.primary)
                     .accessibilityLabel("听歌识曲")
                     .accessibilityHint("识别正在播放的歌曲")
                 }
@@ -276,6 +278,7 @@ private struct StandardHomeView: View {
                 } label: {
                     Image(systemName: "gearshape")
                 }
+                .tint(.primary)
                 .accessibilityLabel("设置")
             }
         }

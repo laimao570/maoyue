@@ -49,10 +49,10 @@ struct PlaylistHeader<Actions: View>: View {
                 PlaylistDetailHero(artworkURL: artworkURL, title: title,
                                        subtitle: subtitle, avatarURL: avatarURL,
                                        metadataText: metadataText, isLoading: isLoading,
-                    onArtworkTap: onArtworkTap,
-                    artworkMenuContent: artworkMenuContent,
-                    artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,
-                    posterStyle: posterStyle,
+                                       posterStyle: posterStyle,
+                                       onArtworkTap: onArtworkTap,
+                                       artworkMenuContent: artworkMenuContent,
+                                       artworkMenuAccessibilityLabel: artworkMenuAccessibilityLabel,
                                        actions: actions)
             }
         }

@@ -15,6 +15,7 @@ struct PlatformLoginSheet: View {
     @StateObject private var qishuiAuth = QishuiMusicAPI(diagnostics: true)
     @StateObject private var qqAuth = QQMusicAuth(persistsSession: false)
     @State private var pending: PendingQR?
+    @State private var importText = ""
     @State private var isWaiting = false
     @State private var resumeOnNextRun = false
     @Environment(\.scenePhase) private var scenePhase
@@ -35,10 +36,33 @@ struct PlatformLoginSheet: View {
                 .disabled(isSaving)
                 .onChange(of: qqChannel) { _ in refresh = UUID() }
             }
-            Text(provider == .qishui ? "请使用已登录的汽水音乐 App 扫码并确认登录" : provider == .bodian ? "请使用波点音乐 App 扫码并确认登录" : provider == .qq ? "请使用\(qqChannel.name)扫描二维码并确认登录" : "请使用酷狗音乐扫描二维码并确认登录")
+            Text(loginHint)
                 .font(Theme.Typography.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            LoginQRCodeFrame(image: image) { EmptyView() }
+                .padding(.horizontal)
+            if provider == .kuwo || provider == .migu {
+                TextEditor(text: $importText)
+                    .font(Theme.Typography.caption)
+                    .frame(height: 120)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.5)))
+                    .padding(.horizontal)
+                    .disabled(isSaving)
+                Button(provider == .kuwo ? "保存 Cookie 并登录" : "保存 pacmtoken 并登录") {
+                    Task { await importLogin() }
+                }
+                .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
+                .disabled(isSaving || importText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } else if provider == .apple {
+                Button("请求 Apple Music 系统授权") {
+                    Task { await appleLogin() }
+                }
+                .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
+                .disabled(isSaving)
+            } else {
+                LoginQRCodeFrame(image: image) { EmptyView() }
+            }
             Text(status).font(Theme.Typography.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(.horizontal)
             #if os(iOS)
             if let singleDeviceHint {
                 Text(singleDeviceHint)
@@ -46,9 +70,11 @@ struct PlatformLoginSheet: View {
                     .padding(.horizontal, Theme.Layout.contentInset)
             }
             #endif
-            Button("刷新二维码") { refresh = UUID() }
-                .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
-                .disabled(isSaving)
+            if provider != .kuwo && provider != .migu && provider != .apple {
+                Button("刷新二维码") { refresh = UUID() }
+                    .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
+                    .disabled(isSaving)
+            }
             Button("取消") { dismiss() }
                 .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(.secondary)
                 .padding(.bottom, Theme.Spacing.section).disabled(isSaving)
@@ -81,6 +107,7 @@ struct PlatformLoginSheet: View {
         case qq
         case kugou(String)
         case bodian(String)
+        case bilibili(String)
         case qqMusic(QQMusicAdditionalLogin.MusicAppQR)
     }
 
@@ -100,6 +127,10 @@ struct PlatformLoginSheet: View {
             pending = nil
             image = nil
             status = "正在获取二维码…"
+        }
+        if provider == .kuwo || provider == .migu || provider == .apple {
+            status = provider == .apple ? "等待系统授权" : "等待粘贴并保存"
+            return
         }
         isWaiting = true
         defer { isWaiting = false }
@@ -148,6 +179,13 @@ struct PlatformLoginSheet: View {
             status = "等待使用波点音乐扫码"
             return .bodian(qr.key)
         }
+        if provider == .bilibili {
+            let qr = try await BilibiliMusicAPI.shared.qrCode()
+            try Task.checkCancellation()
+            image = Self.qrImage(qr.scanURL)
+            status = "等待使用哔哩哔哩扫码"
+            return .bilibili(qr.key)
+        }
         let qr = try await KugouMusicAPI.shared.qrKey()
         try Task.checkCancellation()
         image = Self.qrImage(qr.url)
@@ -174,7 +212,7 @@ struct PlatformLoginSheet: View {
             try Task.checkCancellation()
             switch result {
             case .waiting: status = "等待扫码"
-            case .scanned: status = "已扫码，请在\(provider == .qq ? "QQ" : provider == .bodian ? "波点音乐" : "酷狗音乐")中确认"
+            case .scanned: status = "已扫码，请在\(provider == .qq ? "QQ" : provider.name)中确认"
             case .expired: pending = nil; status = "二维码已过期，请刷新"; return
             case .error(let message): pending = nil; status = message; return
             case .success(let credentials, let nickname):
@@ -209,6 +247,13 @@ struct PlatformLoginSheet: View {
             case .scanned: return .scanned
             case .expired: return .expired
             case .confirmed(let credentials): return .success(credentials, credentials["nickname"] ?? "波点音乐用户")
+            }
+        case .bilibili(let key):
+            switch try await BilibiliMusicAPI.shared.pollQRCode(key: key) {
+            case .waiting: return .waiting
+            case .scanned: return .scanned
+            case .expired: return .expired
+            case .confirmed(let credentials): return .success(credentials, credentials["nickname"] ?? "哔哩哔哩用户")
             }
         case .qqMusic:
             return .error("QQ 音乐 App 二维码不支持轮询")
@@ -265,6 +310,40 @@ struct PlatformLoginSheet: View {
         refresh = UUID()
     }
 
+    private var loginHint: String {
+        switch provider {
+        case .qishui: return "请使用已登录的汽水音乐 App 扫码并确认登录"
+        case .bodian: return "请使用波点音乐 App 扫码并确认登录"
+        case .qq: return "请使用\(qqChannel.name)扫描二维码并确认登录"
+        case .bilibili: return "请使用哔哩哔哩 App 扫描二维码并确认登录"
+        case .kuwo: return "在浏览器登录 kuwo.cn 后，粘贴完整 Cookie（需含 userid 与 websid/kw_token）。账号歌单接口待真机抓包，暂不同步"
+        case .migu: return "在浏览器登录 music.migu.cn 后，粘贴含 pacmtoken 的 Cookie。账号歌单接口待真机抓包，暂不同步"
+        case .apple: return "使用系统授权读取资料库歌单与最近播放；播放仍按同名同歌手同时长匹配其他平台"
+        default: return "请使用酷狗音乐扫描二维码并确认登录"
+        }
+    }
+
+    private func importLogin() async {
+        do {
+            var credentials: [String: String]
+            if provider == .kuwo {
+                credentials = try KuwoMusicAPI.parseImport(importText)
+                credentials["nickname"] = "酷我用户 \(credentials["userid"] ?? "")"
+            } else {
+                credentials = try MiguMusicAPI.parseImport(importText)
+                credentials["nickname"] = "咪咕用户"
+            }
+            await finish(credentials: credentials, nickname: credentials["nickname"] ?? provider.name)
+        } catch { status = error.localizedDescription }
+    }
+
+    private func appleLogin() async {
+        do {
+            let credentials = try await AppleMusicAPI.shared.requestAuthorization()
+            await finish(credentials: credentials, nickname: credentials["nickname"] ?? "Apple Music 资料库")
+        } catch { status = error.localizedDescription }
+    }
+
     /// Same-device hint for channels whose official app hasn't been confirmed
     /// to accept a QR picked from the photo library.
     private var singleDeviceHint: String? {
@@ -278,6 +357,7 @@ struct PlatformLoginSheet: View {
             }
         case .kugou: app = "酷狗音乐 App"
         case .bodian: app = "波点音乐 App"
+        case .bilibili: app = "哔哩哔哩 App"
         default: return nil
         }
         return "只有一台设备？截图二维码，到\(app)的扫一扫里从相册识别，然后回到这里。尚未确认是否支持相册识别，可能同时需要另一个设备用以登录"

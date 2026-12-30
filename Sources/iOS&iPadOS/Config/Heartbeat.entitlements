@@ -40,6 +40,16 @@
 	<key>com.apple.developer.carplay-audio</key>
 	<true/>
 	-->
+	<!--
+		Apple Music / MusicKit: library access goes through the system
+		authorization prompt (NSAppleMusicUsageDescription in Info.plist);
+		no MusicKit entitlement key is declared here on purpose. A
+		capability entitlement the provisioning profile does not carry
+		breaks signing, and sideload re-signing may strip entitlements
+		anyway — the app therefore treats authorization as a runtime
+		state and degrades to guest catalog when it is unavailable.
+		Verify on a real device after sideloading.
+	-->
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.com.maoyue.app</string>

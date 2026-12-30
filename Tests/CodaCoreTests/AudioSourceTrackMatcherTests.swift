@@ -50,7 +50,10 @@ struct AudioSourceTrackMatcherTests {
     @Test func sourcesMapToPlatforms() {
         #expect(AudioSourceID(platform: .kugou) == .kugou)
         #expect(AudioSourceID.custom.platform == nil)
-        #expect(!AudioSourceID.allCases.map(\.rawValue).contains("kuwo"))
+        #expect(AudioSourceID(platform: .kuwo) == .kuwo)
+        #expect(AudioSourceID(platform: .bilibili) == .bilibili)
+        #expect(AudioSourceID(platform: .apple) == .apple)
+        #expect(AudioSourceID(platform: .bodian) == nil)
     }
 
     private func score(title: String, artist: String, durationMS: Int = 180_000) -> Int? {

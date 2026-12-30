@@ -1346,3 +1346,4 @@ private struct SettingsAppearanceOverride: UIViewControllerRepresentable {
     }
 }
 #endif
+

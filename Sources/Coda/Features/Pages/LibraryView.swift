@@ -391,9 +391,34 @@ struct LibraryView: View {
         return left.reversed() + [main] + right
     }
 
+    /// Carousel entries: every logged-in account plus the four newer
+    /// platforms （酷我 / 咪咕 / 哔哩哔哩 / Apple Music） as guest entries
+    /// when they have no saved account, so guest browsing stays on the
+    /// home orbit exactly as before they gained logins (洋洋 2026-12-30).
+    /// Guest entries are never persisted.
+    private var carouselItems: [MusicAccount] {
+        var items = accountManager.accounts
+        for provider in MusicProvider.allCases
+        where [.kuwo, .migu, .bilibili, .apple].contains(provider) {
+            if !items.contains(where: { $0.provider == provider }) {
+                items.append(MusicAccount(id: "guest:\(provider.rawValue)",
+                                          provider: provider, userID: "",
+                                          nickname: "游客", credentials: [:]))
+            }
+        }
+        return items
+    }
+
+    private func isGuestItem(_ item: MusicAccount) -> Bool {
+        item.id.hasPrefix("guest:")
+    }
+
     private var selectedHomeAccount: MusicAccount? {
-        accountManager.accounts.first { $0.id == accountManager.currentID }
-            ?? accountManager.accounts.first
+        if let guest = carouselItems.first(where: {
+            isGuestItem($0) && accountManager.isBrowsingAsGuest($0.provider)
+        }) { return guest }
+        return accountManager.accounts.first { $0.id == accountManager.currentID }
+            ?? carouselItems.first
     }
 
     private func homePlaylists(for item: MusicAccount) -> [PlaylistSummary] {
@@ -492,6 +517,8 @@ struct LibraryView: View {
         case .bodian: "波"
         case .kuwo: "我"
         case .migu: "咪"
+        case .bilibili: "B"
+        case .apple: "A"
         }
         let color = platformColor(provider)
         return Text(text)
@@ -531,7 +558,7 @@ struct LibraryView: View {
                     Text(selected.nickname)
                         .font(.title2.weight(.bold))
                         .lineLimit(1)
-                    Text(profileMetadata)
+                    Text(isGuestItem(selected) ? "游客可用 · 搜索播放" : profileMetadata)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -578,6 +605,8 @@ struct LibraryView: View {
         case .bodian: Color(red: 0.545, green: 0.361, blue: 0.965)    // #8b5cf6
         case .kuwo: Color(red: 1.000, green: 0.478, blue: 0.094)      // #FF7A18
         case .migu: Color(red: 0.039, green: 0.424, blue: 1.000)      // #0A6CFF
+        case .bilibili: Color(red: 0.984, green: 0.447, blue: 0.600)  // #FB7299
+        case .apple: Color(red: 0.067, green: 0.067, blue: 0.067)     // #111111
         }
     }
 
@@ -590,6 +619,8 @@ struct LibraryView: View {
         case .bodian: "波点"
         case .kuwo: "酷我"
         case .migu: "咪咕"
+        case .bilibili: "哔哩"
+        case .apple: "Apple"
         }
     }
 
@@ -610,18 +641,27 @@ struct LibraryView: View {
     }
 
     private var carouselSelectedIndex: Int {
-        accountManager.accounts.firstIndex { $0.id == accountManager.currentID } ?? 0
+        if let index = carouselItems.firstIndex(where: {
+            isGuestItem($0) && accountManager.isBrowsingAsGuest($0.provider)
+        }) { return index }
+        return carouselItems.firstIndex { $0.id == accountManager.currentID } ?? 0
     }
 
     private func carouselSelect(position target: Double) {
-        let count = accountManager.accounts.count
+        let items = carouselItems
+        let count = items.count
         guard count > 0 else { return }
         let index = ((Int(target.rounded()) % count) + count) % count
-        let item = accountManager.accounts[index]
-        guard item.id != accountManager.currentID else { return }
+        let item = items[index]
         Task {
-            do { try await accountManager.select(item, preservePlayback: true) }
-            catch { ToastCenter.shared.show(error.localizedDescription) }
+            do {
+                if isGuestItem(item) {
+                    try await accountManager.browseAsGuest(item.provider, preservePlayback: true)
+                } else {
+                    guard item.id != accountManager.currentID else { return }
+                    try await accountManager.select(item, preservePlayback: true)
+                }
+            } catch { ToastCenter.shared.show(error.localizedDescription) }
         }
     }
 
@@ -630,8 +670,8 @@ struct LibraryView: View {
     /// stopping playback.
     private var previewHomeAccount: MusicAccount? {
         guard let idx = carouselPreviewIndex,
-              accountManager.accounts.indices.contains(idx) else { return nil }
-        return accountManager.accounts[idx]
+              carouselItems.indices.contains(idx) else { return nil }
+        return carouselItems[idx]
     }
 
     /// Real 30-day listening share across logged-in platforms from local
@@ -647,6 +687,10 @@ struct LibraryView: View {
             else if key.hasPrefix("kugou-") { matched = .kugou }
             else if key.hasPrefix("qishui-") { matched = .qishui }
             else if key.hasPrefix("bodian-") { matched = .bodian }
+            else if key.hasPrefix("kuwo-") { matched = .kuwo }
+            else if key.hasPrefix("migu-") { matched = .migu }
+            else if key.hasPrefix("bilibili-") { matched = .bilibili }
+            else if key.hasPrefix("apple-") { matched = .apple }
             else { matched = nil }
             if let provider = matched {
                 totals[provider, default: 0] += entry.listenedSeconds
@@ -673,9 +717,9 @@ struct LibraryView: View {
                                 .fill(platformColor(item.provider))
                                 .frame(width: max(6, (geo.size.width - CGFloat(max(0, stats.count - 1)) * 2) * CGFloat(item.share)))
                                 .onTapGesture {
-                                    guard let idx = accountManager.accounts.firstIndex(where: { $0.provider == item.provider }) else { return }
+                                    guard let idx = carouselItems.firstIndex(where: { $0.provider == item.provider }) else { return }
                                     let pos = carouselPosition ?? Double(carouselSelectedIndex)
-                                    let delta = carouselDelta(index: idx, position: pos, count: accountManager.accounts.count)
+                                    let delta = carouselDelta(index: idx, position: pos, count: carouselItems.count)
                                     guard abs(delta) > 0.01 else { return }
                                     carouselGlide(to: pos + delta)
                                 }
@@ -684,7 +728,7 @@ struct LibraryView: View {
                 }
                 .frame(height: 5)
                 HStack {
-                    Text("近 30 天五平台听歌占比")
+                    Text("近 30 天各平台听歌占比")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -732,7 +776,7 @@ struct LibraryView: View {
     /// so every spring animation computes `sin`/`cos`, `zIndex`, and depth
     /// per frame along the real ellipse instead of interpolating straight lines.
     private var carouselArc: some View {
-        let accounts = accountManager.accounts
+        let accounts = carouselItems
         let count = max(accounts.count, 1)
         let step = 2 * Double.pi / Double(count)
         let position = carouselPosition ?? Double(carouselSelectedIndex)
@@ -852,10 +896,14 @@ struct LibraryView: View {
                 carouselPosition = Double(carouselSelectedIndex)
             }
         }
-        .onChange(of: accountManager.currentID) { _ in
+        .onChange(of: accountManager.currentID) { _ in carouselSyncToSelection() }
+        .onChange(of: account.provider) { _ in carouselSyncToSelection() }
+    }
+
+    private func carouselSyncToSelection() {
             guard carouselDragStart == nil, let current = carouselPosition else { return }
             let delta = carouselDelta(index: carouselSelectedIndex,
-                                      position: current, count: count)
+                                      position: current, count: carouselItems.count)
             if abs(delta) > 0.01 {
                 if reduceMotion {
                     carouselPosition = current + delta
@@ -865,7 +913,6 @@ struct LibraryView: View {
                     }
                 }
             }
-        }
     }
 
     private struct AccountOrbitStage: View, Animatable {
@@ -902,9 +949,12 @@ struct LibraryView: View {
                     ZStack(alignment: .bottomTrailing) {
                         // Blur & desaturate ONLY the avatar image so the badge stays crisp.
                         CachedAsyncImage(url: item.avatarURL?.resizedImageURL(256), animated: false) {
-                            Image(systemName: "person.crop.circle.fill")
-                                .resizable()
-                                .foregroundStyle(.secondary)
+                            ZStack {
+                                Circle().fill(colorFor(item.provider).opacity(0.16))
+                                Text(String(item.nickname.prefix(1)))
+                                    .font(.system(size: 34, weight: .semibold))
+                                    .foregroundStyle(colorFor(item.provider))
+                            }
                         }
                         .frame(width: 92, height: 92)
                         .saturation(0.55 + 0.45 * depth)

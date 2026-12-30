@@ -22,6 +22,11 @@
     <!-- Song recognition (microphone): the system prompt shown on first use. -->
     <key>NSMicrophoneUsageDescription</key>
     <string>听歌识曲需要使用麦克风，收听周围正在播放的音乐来识别它。</string>
+    <!-- Apple Music (MusicKit): system authorization + library playlists /
+         recently played reads. Without this key the authorization prompt
+         cannot be shown. -->
+    <key>NSAppleMusicUsageDescription</key>
+    <string>授权后可读取你的 Apple Music 资料库歌单与最近播放。</string>
     <!-- Expose the app's Documents folder in the Files app (On My iPhone ▸
          Meowlody) so a downloaded update IPA is findable and can be imported into
          a signing tool. (#73, #50) -->

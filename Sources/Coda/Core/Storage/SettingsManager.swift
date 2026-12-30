@@ -167,6 +167,9 @@ enum ProgressBarStyle: String, CaseIterable, Identifiable {
     case harmonicWave
     case chorusSegments
     case auroraGlow
+    /// 借鉴 huami1314/Awe 玻璃胶囊条：整条胶囊填充即进度，
+    /// 左旋转封面、歌名歌词、时间、收藏。原七种不变。
+    case aweCapsule
 
     var id: String { rawValue }
 
@@ -181,6 +184,7 @@ enum ProgressBarStyle: String, CaseIterable, Identifiable {
         case .harmonicWave: return String(localized: "律动波浪")
         case .chorusSegments: return String(localized: "高潮分段")
         case .auroraGlow: return String(localized: "光晕极光条")
+        case .aweCapsule: return String(localized: "胶囊唱片")
         }
     }
 }
@@ -311,16 +315,16 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(lockScreenLyricArtistEnabled, forKey: Keys.lockScreenLyricArtist) }
     }
 
-    /// 锁屏大海报 (洋洋 2026-12-27): owns the lock-screen
-    /// presentation for the cover. On: the tall 3:4 animated
-    /// artwork mounts (official motion or the framed
-    /// complete cover) and iOS presents the fullscreen poster,
-    /// complete frame over a blurred fill, never cropped. Off
-    /// (default): only the square key mounts, so the lock
-    /// screen keeps the small 512px static cover, tap to
-    /// expand — official motion included, after
-    /// 《你瞒我瞒》 showed an auto-fullscreen cropped poster
-    /// with the switch off.
+    /// 锁屏大海报 (洋洋 2026-12-27, 定版 2026-12-30): owns
+    /// only the framed-still poster layer. On: with no
+    /// official dynamic cover, the framed complete cover
+    /// mounts on the tall 3:4 key and iOS presents the
+    /// auto-fullscreen poster, complete frame over a blurred
+    /// fill, never cropped. Off (default): no framed layer;
+    /// the lock screen keeps the small-cover presentation.
+    /// The official dynamic cover is unaffected either way:
+    /// it double-mounts 3:4 (primary) + 1:1, because the
+    /// iPhone lock screen ignores square-only mounts.
     @Published var lockPosterEnabled: Bool {
         didSet { UserDefaults.standard.set(lockPosterEnabled, forKey: Keys.lockPoster) }
     }

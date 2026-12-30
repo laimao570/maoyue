@@ -39,10 +39,23 @@ final class DynamicCoverModel: ObservableObject {
         if !motionEnabled, case .motion = content { content = nil; contentKey = nil }
         if !lyricEnabled, case .lyric = content { content = nil; contentKey = nil }
 
-        // Cache phase, best first, instant.
+        // Cache phase, best first, instant. A cached
+        // low-quality square is rejected here too (the lock
+        // screen already refused it; the player used to show
+        // it anyway) and the lookup below runs so the next
+        // source can supply a sharp cut.
         if motionEnabled {
-            if let cached = MotionCoverStore.shared.cached(for: track) { show(.motion(cached)); return }
-            if let cached = OfficialDynamicCoverStore.shared.cached(for: track) { show(.motion(cached)); return }
+            if let cached = MotionCoverStore.shared.cached(for: track),
+               !(await MotionCoverQuality.isLowQualitySquare(cached)) {
+                guard current() else { return }
+                show(.motion(cached)); return
+            }
+            if let cached = OfficialDynamicCoverStore.shared.cached(for: track),
+               !(await MotionCoverQuality.isLowQualitySquare(cached)) {
+                guard current() else { return }
+                show(.motion(cached)); return
+            }
+            guard current() else { return }
         }
         if lyricEnabled { show(.lyric) }
 
@@ -92,6 +105,10 @@ struct DynamicCoverArtworkView: View {
                 }
             }
         }
+        // Pure display layer: touches belong to the artwork
+        // swipe / peek / dismiss gestures around it, never to
+        // the video view itself.
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: taskKey) {
             await model.load(track: track, cover: cover,

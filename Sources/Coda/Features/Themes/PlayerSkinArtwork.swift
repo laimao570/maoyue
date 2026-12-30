@@ -79,27 +79,38 @@ private struct VinylSkinArtwork<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Angle accumulated over finished playing segments, in degrees.
     @State private var baseAngle: Double = 0
-    /// When the current playing segment started; nil while paused.
     @State private var segmentStart: Date?
+    /// Tonearm swing 0 = parked off the disc, 1 = needle in the groove.
+    @State private var armSwing: CGFloat = 0
 
-    /// One revolution every 12 seconds: clearly turning, never frantic.
     private static var degreesPerSecond: Double { 360.0 / 12.0 }
 
     var body: some View {
         ZStack {
+            Ellipse()
+                .fill(Color.black.opacity(0.35))
+                .frame(width: side * 0.86, height: side * 0.10)
+                .blur(radius: side * 0.03)
+                .offset(y: side * 0.47)
             disc
+            sheen
             tonearm
         }
         .frame(width: side, height: side)
-        .onAppear { if isPlaying { segmentStart = Date() } }
+        .onAppear {
+            if isPlaying { segmentStart = Date() }
+            armSwing = isPlaying ? 1 : 0
+        }
         .onChange(of: isPlaying) { playing in
             if playing {
                 segmentStart = Date()
             } else {
                 baseAngle = angle(at: Date())
                 segmentStart = nil
+            }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.7)) {
+                armSwing = playing ? 1 : 0
             }
         }
     }
@@ -112,68 +123,145 @@ private struct VinylSkinArtwork<Content: View>: View {
     private var disc: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isPlaying || reduceMotion)) { context in
             ZStack {
+                // Platter body: near-black with a warm centre falloff,
+                // not the flat grey donut of the first version.
                 Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color(white: 0.16), Color(white: 0.05), Color(white: 0.11)],
-                            center: .center,
-                            startRadius: side * 0.08,
-                            endRadius: side * 0.52
-                        )
-                    )
-                // Grooves.
-                ForEach([0.94, 0.86, 0.78, 0.70], id: \.self) { fraction in
+                    .fill(RadialGradient(
+                        colors: [Color(red: 0.13, green: 0.12, blue: 0.12),
+                                 Color(red: 0.05, green: 0.05, blue: 0.055),
+                                 Color(red: 0.09, green: 0.09, blue: 0.10)],
+                        center: .center,
+                        startRadius: side * 0.10,
+                        endRadius: side * 0.50))
+                // Dense grooves with three wider track bands.
+                ForEach(Array(stride(from: 0.965, through: 0.455, by: -0.021)), id: \.self) { fraction in
                     Circle()
-                        .stroke(Color.white.opacity(0.07), lineWidth: max(1, side * 0.004))
+                        .stroke(Color.white.opacity(0.055), lineWidth: max(0.6, side * 0.0022))
                         .frame(width: side * fraction, height: side * fraction)
                 }
-                // Theme-tinted label ring under the cover.
+                ForEach([0.88, 0.74, 0.60], id: \.self) { fraction in
+                    Circle()
+                        .stroke(Color.black.opacity(0.55), lineWidth: max(2, side * 0.010))
+                        .frame(width: side * fraction, height: side * fraction)
+                    Circle()
+                        .stroke(Color.white.opacity(0.10), lineWidth: max(0.8, side * 0.003))
+                        .frame(width: side * (fraction - 0.018), height: side * (fraction - 0.018))
+                }
+                // Dead-wax ring before the label.
                 Circle()
-                    .fill(accent.opacity(0.9))
-                    .frame(width: side * 0.60, height: side * 0.60)
+                    .stroke(Color.white.opacity(0.14), lineWidth: max(1, side * 0.004))
+                    .frame(width: side * 0.445, height: side * 0.445)
+                // Label: cover at record-label size (was 0.56 of the
+                // disc, swallowing the grooves, ringed in cyan).
+                Circle()
+                    .fill(Color(red: 0.96, green: 0.94, blue: 0.90))
+                    .frame(width: side * 0.425, height: side * 0.425)
                 content()
                     .clipShape(Circle())
-                    .scaleEffect(0.56)
-                // Spindle hole.
+                    .scaleEffect(0.405)
                 Circle()
-                    .fill(Color(white: 0.08))
-                    .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
-                    .frame(width: max(8, side * 0.045), height: max(8, side * 0.045))
+                    .stroke(accent.opacity(0.55), lineWidth: max(1, side * 0.004))
+                    .frame(width: side * 0.425, height: side * 0.425)
+                // Metal spindle.
+                Circle()
+                    .fill(LinearGradient(colors: [Color(white: 0.92), Color(white: 0.45)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 0.8))
+                    .frame(width: max(9, side * 0.042), height: max(9, side * 0.042))
             }
             .frame(width: side, height: side)
             .rotationEffect(.degrees(angle(at: context.date)))
-            .shadow(color: .black.opacity(0.4), radius: side * 0.06, y: side * 0.035)
+            .shadow(color: .black.opacity(0.45), radius: side * 0.055, y: side * 0.03)
         }
     }
 
-    /// Pivot at the top-right corner, arm angled onto the disc while
-    /// playing and parked off it while paused. Hidden at header size,
-    /// where it would be unreadable clutter.
+    /// Fixed light reflection: two soft wedges that stay put while the
+    /// disc turns under them, the way a real record catches a window.
+    private var sheen: some View {
+        Circle()
+            .fill(AngularGradient(
+                stops: [
+                    .init(color: .clear, location: 0.00),
+                    .init(color: .white.opacity(0.16), location: 0.10),
+                    .init(color: .clear, location: 0.24),
+                    .init(color: .clear, location: 0.50),
+                    .init(color: .white.opacity(0.10), location: 0.60),
+                    .init(color: .clear, location: 0.74),
+                    .init(color: .clear, location: 1.00),
+                ],
+                center: .center))
+            .frame(width: side * 0.985, height: side * 0.985)
+            .blendMode(.screen)
+            .overlay(
+                Circle().strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.05),
+                                            .black.opacity(0.45)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: max(1, side * 0.005)))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// Real tonearm geometry: pivot base with counterweight stub, a
+    /// tapered tube, and an angled headshell whose needle lands in the
+    /// outer groove — not a thin stick pointing at the label centre.
     @ViewBuilder
     private var tonearm: some View {
         if side >= 120 {
-            let pivot = CGPoint(x: side * 0.88, y: side * 0.10)
+            let pivot = CGPoint(x: side * 0.865, y: side * 0.115)
+            let parked = CGPoint(x: side * 0.945, y: side * 0.42)
+            let groove = CGPoint(x: side * 0.675, y: side * 0.285)
+            let needle = CGPoint(
+                x: parked.x + (groove.x - parked.x) * armSwing,
+                y: parked.y + (groove.y - parked.y) * armSwing)
+            let dx = needle.x - pivot.x, dy = needle.y - pivot.y
+            let length = max(hypot(dx, dy), 1)
+            let ux = dx / length, uy = dy / length
+            let counter = CGPoint(x: pivot.x - ux * side * 0.085,
+                                  y: pivot.y - uy * side * 0.085)
+            let shellAngle = atan2(dy, dx) * 180 / .pi + 22
             ZStack {
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.85), Color(white: 0.45)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: max(3, side * 0.016), height: side * 0.52)
-                    .offset(y: side * 0.24)
-                    .rotationEffect(.degrees(isPlaying ? 24 : 2), anchor: .top)
-                    .position(pivot)
+                // Counterweight stub + weight.
+                Path { path in
+                    path.move(to: pivot); path.addLine(to: counter)
+                }
+                .stroke(Color(white: 0.55), style: StrokeStyle(lineWidth: max(3, side * 0.014), lineCap: .round))
                 Circle()
-                    .fill(Color(white: 0.22))
-                    .overlay(Circle().stroke(accent.opacity(0.8), lineWidth: max(1.5, side * 0.006)))
-                    .frame(width: side * 0.09, height: side * 0.09)
+                    .fill(LinearGradient(colors: [Color(white: 0.38), Color(white: 0.14)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: side * 0.062, height: side * 0.062)
+                    .position(counter)
+                // Arm tube with a soft shadow so it floats over the disc.
+                Path { path in
+                    path.move(to: pivot); path.addLine(to: needle)
+                }
+                .stroke(LinearGradient(colors: [Color(white: 0.92), Color(white: 0.58)],
+                                       startPoint: .top, endPoint: .bottom),
+                        style: StrokeStyle(lineWidth: max(3.5, side * 0.015), lineCap: .round))
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 3)
+                // Headshell + cartridge at the needle.
+                RoundedRectangle(cornerRadius: side * 0.008, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(white: 0.30), Color(white: 0.12)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: side * 0.085, height: side * 0.034)
+                    .rotationEffect(.degrees(shellAngle))
+                    .position(needle)
+                    .shadow(color: .black.opacity(0.4), radius: 2, y: 2)
+                // Pivot base: stepped metal plinth.
+                Circle()
+                    .fill(LinearGradient(colors: [Color(white: 0.42), Color(white: 0.16)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                    .frame(width: side * 0.105, height: side * 0.105)
+                    .position(pivot)
+                    .shadow(color: .black.opacity(0.4), radius: 4, y: 3)
+                Circle()
+                    .fill(LinearGradient(colors: [Color(white: 0.95), Color(white: 0.55)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: side * 0.040, height: side * 0.040)
                     .position(pivot)
             }
             .frame(width: side, height: side)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: isPlaying)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }

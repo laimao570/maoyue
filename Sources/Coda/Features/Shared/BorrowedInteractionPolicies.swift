@@ -232,21 +232,14 @@ struct IndependentGlassControl<S: Shape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
+        // Clear interactive glass, one rim only: native glassEffect
+        // already draws its edge lighting, and the extra stroke we
+        // used to overlay doubled it into a thick grey outline that
+        // killed the transparency (洋洋 2026-12-30 真机反馈).
         content
-            .compatGlass(interactive: true, in: shape)
-            .overlay {
-                shape.stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(colorScheme == .dark ? 0.28 : 0.58),
-                                 .white.opacity(colorScheme == .dark ? 0.06 : 0.14),
-                                 .white.opacity(colorScheme == .dark ? 0.16 : 0.32)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.09),
-                    radius: 10, y: 3)
+            .liquidGlass(.clearInteractive, in: shape)
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.12),
+                    radius: 14, y: 5)
     }
 }
 

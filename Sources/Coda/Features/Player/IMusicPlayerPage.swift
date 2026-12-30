@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVFoundation
+import Combine
 import AVKit
 import MediaPlayer
 import SwiftUI
@@ -384,6 +385,10 @@ struct IMusicPlayerPage: View {
     @State private var showAddToPlaylist = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.nowPlayingTransitionNamespace) private var transitionNamespace
+    @Environment(\.imusicPullDownState) private var pullDownState
+    /// Finger is pulling the card down: freeze decorative motion so
+    /// nothing lags behind the card transform (pull-down ghost fix).
+    @State private var isPullDownActive = false
     @ScaledMetric(relativeTo: .largeTitle) private var lyricFontSize: CGFloat = 34
     @State private var skipForwardTrigger = 0
     @State private var skipBackTrigger = 0
@@ -444,11 +449,12 @@ struct IMusicPlayerPage: View {
             chromeIdleTask = nil
             chromeDimmed = false
         }
+        .onReceive(pullDownPublisher) { isPullDownActive = $0 }
         .onChange(of: player.isPlaying) { _ in noteChromeActivity() }
         .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in
             noteChromeActivity()
         }
-        .task(id: player.currentTrack.map { "\($0.id)|\($0.album.picUrl ?? "")" }) {
+        .task(id: player.currentTrack.map { "\($0.playbackIdentityKey)|\($0.album.picUrl ?? "")" }) {
             await loadArtwork()
         }
         // Two-arg onChange is iOS 17+; this file builds for iOS 16, so the
@@ -493,6 +499,11 @@ struct IMusicPlayerPage: View {
         }
     }
 
+    private var pullDownPublisher: AnyPublisher<Bool, Never> {
+        pullDownState?.$isActive.eraseToAnyPublisher()
+            ?? Empty().eraseToAnyPublisher()
+    }
+
     // MARK: - Backdrop
 
     private var backdrop: some View {
@@ -519,7 +530,11 @@ struct IMusicPlayerPage: View {
         NowPlayingBackground(
             artworkURL: player.currentTrack?.album.picUrl.flatMap(URL.init(string:)),
             isPlaying: player.isPlaying,
-            frozen: isPlayerMenuOpen,
+            // Frozen while a menu is open (live-blur cost) and while
+            // the card is being pulled down: the fluid Metal layer
+            // presents asynchronously and would otherwise trail one
+            // frame behind the drag transform as a ghost smear.
+            frozen: isPlayerMenuOpen || isPullDownActive,
             incomingArtworkURL: player.autoMixHandoverPreview?.incomingArtworkURL
                 .flatMap(URL.init(string:)),
             incomingSeep: player.autoMixHandoverPreview.map {
@@ -592,35 +607,35 @@ struct IMusicPlayerPage: View {
             setArtwork(nil)
             return
         }
-        let trackID = track.id
+        let trackID = track.playbackIdentityKey
         var urlString = CoverFallbackResolver.ownCoverURLString(track)
         var cachedImage: PlatformImage?
         if let own = urlString, let url = own.resizedImageURL(1536) {
             cachedImage = await ImageCache.shared.image(for: url)
-            guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
         }
         if cachedImage == nil {
             // No cover on the track, or its cover failed to load:
             // complete it from the same song on another platform.
             urlString = await CoverFallbackResolver.crossPlatformCoverURLString(for: track)
-            guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
             if let found = urlString, let url = found.resizedImageURL(1536) {
                 cachedImage = await ImageCache.shared.image(for: url)
-                guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+                guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
             }
         }
         guard let urlString, cachedImage != nil else {
-            guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
             setArtwork(nil)
             return
         }
         if let image = cachedImage {
             let prepared = await image.byPreparingForDisplay() ?? image
-            guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
             setArtwork(prepared)
             artworkSourceKey = urlString
         } else {
-            guard player.currentTrack?.id == trackID else { return }
+            guard player.currentTrack?.playbackIdentityKey == trackID else { return }
             setArtwork(nil)
         }
     }
@@ -1352,7 +1367,14 @@ struct IMusicPlayerPage: View {
                 // glassEffect on OS 26+, legacy glass below that.
                 .compatGlass(interactive: true, in: Circle())
                 .overlay(BassBreathingGlow(isPlaying: player.isPlaying, diameter: 68))
-                .overlay(Circle().strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
+                // No ring while paused: the glass disc alone carries
+                // the button; a stroked circle read as a leftover
+                // pause ring.
+                .overlay {
+                    if player.isPlaying {
+                        Circle().strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5)
+                    }
+                }
                 .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
                 .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
                 .animation(reduceMotion ? nil : IMusicPressMotion.release, value: player.isPlaying)
@@ -1514,7 +1536,7 @@ struct IMusicPlayerPage: View {
                         track: player.currentTrack,
                         cover: artworkImage,
                         isPlaying: player.isPlaying,
-                        motionEnabled: settings.motionCoverEnabled,
+                        motionEnabled: settings.motionCoverEnabled && !isPullDownActive,
                         lyricEnabled: false
                     )
                 }
@@ -2132,6 +2154,9 @@ struct DancingWaveformBars: View {
                     // 极光条里的青绿光晕珠，融进光带。
                     Circle().fill(LinearGradient(colors:[.white,Color(red:0.40,green:0.97,blue:0.75)],startPoint:.topLeading,endPoint:.bottomTrailing))
                         .frame(width:12,height:12).shadow(color:Color(red:0.35,green:0.95,blue:0.78).opacity(0.85),radius:6).offset(x:x-6,y:6)
+                case .aweCapsule:
+                    // 胶囊唱片：白色小圆点融进填充。
+                    Circle().fill(.white.opacity(0.9)).frame(width:8,height:8).offset(x:x-4,y:8)
                 case .sunMoonStars:
                     // 日月同辉：金环与银月相叠，小而克制。
                     ZStack {
@@ -2286,7 +2311,7 @@ struct DancingWaveformBars: View {
                                 x: x, y: 12, phase: phase, count: 12,
                                 color: gradientColor(
                                     Self.champagne, 0.5), kind: 0)
-                        case .fluidCapsule, .acousticWaveform, .harmonicWave, .chorusSegments, .auroraGlow:
+                        case .fluidCapsule, .acousticWaveform, .harmonicWave, .chorusSegments, .auroraGlow, .aweCapsule:
                             burstRing(x: x, y: 12, phase: phase, color: .white, maxDiameter: 42, lineWidth: 1.5)
                             burstParticles(x: x, y: 12, phase: phase, count: 9, color: .white, kind: 0)
                         case .sunMoonStars:
@@ -3198,7 +3223,7 @@ struct DancingWaveformBars: View {
                 return max(Int(width / 6), 1)
             case .sunMoonStars:
                 return 64
-            case .fluidCapsule, .harmonicWave, .chorusSegments, .auroraGlow:
+            case .fluidCapsule, .harmonicWave, .chorusSegments, .auroraGlow, .aweCapsule:
                 return 56
             case .acousticWaveform:
                 return AudioSpectrum.capsuleBandCount
@@ -3214,6 +3239,7 @@ struct DancingWaveformBars: View {
             case .harmonicWave: harmonicWave(values: values)
             case .chorusSegments: chorusSegments(values: values)
             case .auroraGlow: auroraGlow(values: values)
+            case .aweCapsule: auroraGlow(values: values) // 胶囊本体在 scrubber 层绘制，此处不单独出图
             }
         }
         .frame(width: width, height: 24, alignment: .topLeading)
@@ -3270,6 +3296,82 @@ struct DancingWaveformBars: View {
         }
     }
 
+}
+
+
+// MARK: - 胶囊唱片进度条（借鉴 huami1314/Awe 玻璃胶囊条布局，独立实现）
+
+/// 整条 54pt 玻璃胶囊，白色填充从左推进即进度（拖动时 30%）。
+/// 左 36pt 圆形封面随播放旋转，歌名+当前歌词，时间，收藏爱心。
+/// 位置仍在原 scrubber 槽位，原七种样式不变。
+struct AweCapsuleBar: View {
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let progress: Double
+    let position: TimeInterval
+    let isDragging: Bool
+
+    private var lyricLine: String {
+        if let lyrics = player.lyrics, let i = lyricsCursor.activeIndex,
+           lyrics.lines.indices.contains(i) {
+            let t = lyrics.lines[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        return player.currentTrack?.artistNames ?? ""
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .fill(.white.opacity(isDragging ? 0.30 : 0.16))
+                    .frame(width: geo.size.width * min(max(progress, 0), 1))
+                    .animation(.linear(duration: 0.25), value: progress)
+                HStack(spacing: 11) {
+                    CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
+                        .frame(width: 36, height: 36)
+                        .clipShape(Circle())
+                        .rotationEffect(.degrees(reduceMotion ? 0 : position * 36))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(player.currentTrack?.name ?? "")
+                            .font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                        Text(lyricLine)
+                            .font(.caption).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 0) {
+                        Text(Formatters.duration(position)).font(.footnote.weight(.semibold))
+                        Text("/" + Formatters.duration(player.duration))
+                            .font(.footnote).foregroundStyle(.white.opacity(0.6))
+                    }
+                    .monospacedDigit().foregroundStyle(.white)
+                    if let track = player.currentTrack {
+                        let liked = account.likedTrackIDs.contains(track.id)
+                        Button { Task { await account.toggleLike(trackID: track.id) } } label: {
+                            Image(systemName: liked ? "heart.fill" : "heart")
+                                .font(.system(size: 22, weight: .medium))
+                                .foregroundStyle(liked ? Color(red: 0.996, green: 0.176, blue: 0.333) : .white)
+                                .frame(width: 48, height: 48).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    }
+                }
+                .padding(.leading, 9).padding(.trailing, 4)
+            }
+            .frame(width: geo.size.width, height: 54)
+            .clipShape(Capsule())
+            .liquidGlass(.regular, in: Capsule())
+            #if os(iOS)
+            // Flight clone destination: registers this bar's frame
+            // and hides it while the clone morphs in/out.
+            .modifier(IMusicCapsuleDestination())
+            #endif
+        }
+        .frame(height: 54)
+    }
 }
 
 // MARK: - Scrubber (iMusic NowPlayingScrubber, white-on-dark variant)
@@ -3445,6 +3547,11 @@ struct IMusicScrubber: View {
                     // 24pt-tall flat-topped capsule read as a
                     // band framing the played length, and every
                     // style already spills its own played glow.
+                    if settings.progressBarStyle == .aweCapsule {
+                        AweCapsuleBar(progress: progress, position: position, isDragging: isDragging)
+                            .frame(width: width, height: 54)
+                            .offset(y: -5)
+                    }
                     DancingWaveformBars(
                         width: width, progress: progress,
                         position: position,
@@ -3452,6 +3559,7 @@ struct IMusicScrubber: View {
                         chorusFraction: chorusTime.flatMap {
                             player.duration > 0
                                 ? $0 / player.duration : nil })
+                        .opacity(settings.progressBarStyle == .aweCapsule ? 0 : 1)
                     // Chorus marker (1.1.7): tap to jump to the
                     // chorus. Shown only when the lyric-repetition
                     // heuristic actually finds one.
