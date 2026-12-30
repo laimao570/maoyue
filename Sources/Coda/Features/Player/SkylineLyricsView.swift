@@ -209,8 +209,8 @@ struct SkylineLyricsView: View {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
                             .font(.title3.weight(.semibold))
                             .frame(width: 44, height: 44)
-                            .background(.ultraThinMaterial, in: .circle)
-                            .contentShape(.circle)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("返回普通歌词")

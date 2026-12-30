@@ -243,7 +243,6 @@ final class ArtworkFlowRenderer: @unchecked Sendable {
             self.melody = melody
             self.detail = detail
             self.saturation = saturation
-        self.flowSpeedScale = flowSpeedScale
             func band(_ i: Int) -> Float { i < bands.count ? bands[i] : 0 }
             bandsLow = SIMD4(band(0), band(1), band(2), band(3))
             bandsHigh = SIMD4(band(4), band(5), 0, 0)
@@ -692,6 +691,7 @@ final class FluidBackgroundNativeView: PlatformView {
         self.reducedMotion = reduceMotion
         self.increasedContrast = increasedContrast
         self.saturation = saturation
+        self.flowSpeedScale = flowSpeedScale
         targetDark = dark ? 1 : 0
         if reduceMotion || window == nil { self.dark = targetDark }
         CATransaction.begin()

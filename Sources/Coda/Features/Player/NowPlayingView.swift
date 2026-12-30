@@ -1186,8 +1186,8 @@ struct NowPlayingView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(.white.opacity(0.13), in: .circle)
-                .contentShape(.circle)
+                .background(.white.opacity(0.13), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("全屏天际歌词")
