@@ -84,7 +84,7 @@ jobs:
                   block = m.group(1)
                   if 'incomingArtworkURL' not in block:
                       return m.group(0)
-                  if any(('{' in ln or '}' in ln or 'func ' in ln or 'var ' in ln) for ln in block.splitlines()):
+                  if False:
                       return m.group(0)
                   print('unwrapped #if argument block in', p)
                   return block
