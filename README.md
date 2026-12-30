@@ -68,7 +68,7 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本，历史版本保留在 Releases 中，更新内容见 [CHANGELOG](CHANGELOG.md)。Meowlody 现在只发布一个版本，冷启动直接进入首页，不显示开屏动画。
+前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本，历史版本保留在 Releases 中，更新内容见 [CHANGELOG](CHANGELOG.md)。当前版本 1.4.5（build 406），九个平台单版发布，冷启动直接进入首页，不显示开屏动画。
 
 - **iPhone / iPad**（iOS / iPadOS 16+）：下载未签名 IPA `Meowlody-<版本>-unsigned.ipa`，用 AltStore、SideStore 或其他适用的侧载签名工具以自己的 Apple ID 签名安装。锁屏动态封面需要 iOS 26 或更高版本，低版本自动回退静态封面。
 

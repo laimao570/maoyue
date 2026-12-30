@@ -12,6 +12,31 @@ enum Theme {
     static var accent: Color { PlayerColorTheme.current.settingsAccent }
     static var accentDeep: Color { PlayerColorTheme.current.deep }
 
+    /// One cold-glass palette for every floating control (1.4.4
+    /// device feedback: home capsule filled saturated blue while the
+    /// player capsule filled white and the bottom buttons sat in
+    /// grey clear glass, so the chrome read as three different
+    /// apps). #F4FBFF is the highlight/icon colour on dark or
+    /// artwork surfaces, #7EE3FF the only accent: glass tint,
+    /// progress fill, selected dot and active glyph all derive
+    /// from it. Small text on light surfaces keeps `accent` for
+    /// contrast; #7EE3FF on white is decorative-only.
+    enum ColdGlass {
+        static let highlight = Color(red: 0.957, green: 0.984, blue: 1.0) // #F4FBFF
+        static let glow = Color(red: 0.494, green: 0.890, blue: 1.0) // #7EE3FF
+        /// Tint washed into clear/interactive glass everywhere.
+        static let glassTint = glow.opacity(0.14)
+        /// Progress fill inside both capsules (home + player).
+        static func fill(scrubbing: Bool) -> Color {
+            glow.opacity(scrubbing ? 0.38 : 0.24)
+        }
+        /// Hairline rim shared by transport discs and bottom buttons.
+        static let stroke = highlight.opacity(0.35)
+        /// Inactive glyph on artwork: still clearly readable.
+        /// (Was white 0.48, which read as blurred over warm covers.)
+        static let inactiveOnArtwork = highlight.opacity(0.82)
+    }
+
     /// Shared translucent surface for the iPad navigation and playback bars.
     static let barMaterial: Material = .regular
 
@@ -178,6 +203,10 @@ enum Theme {
 
 /// Motion tokens (mirrors kaset's `AppAnimation`).
 enum AppAnimation {
+    /// Button press: feedback lands well inside 100 ms, release
+    /// settles a touch slower (100-160 ms band).
+    static let pressDown = Animation.easeOut(duration: 0.12)
+    static let pressRelease = Animation.easeOut(duration: 0.16)
     static let quick = Animation.easeOut(duration: 0.15)
     static let standard = Animation.easeInOut(duration: 0.25)
     static let smooth = Animation.easeInOut(duration: 0.35)

@@ -134,12 +134,12 @@ private struct VinylSkinArtwork<Content: View>: View {
                         startRadius: side * 0.10,
                         endRadius: side * 0.50))
                 // Dense grooves with three wider track bands.
-                ForEach(Array(stride(from: 0.965, through: 0.455, by: -0.021)), id: \.self) { fraction in
+                ForEach(Array(stride(from: 0.965, through: 0.675, by: -0.021)), id: \.self) { fraction in
                     Circle()
                         .stroke(Color.white.opacity(0.055), lineWidth: max(0.6, side * 0.0022))
                         .frame(width: side * fraction, height: side * fraction)
                 }
-                ForEach([0.88, 0.74, 0.60], id: \.self) { fraction in
+                ForEach([0.90, 0.80, 0.70], id: \.self) { fraction in
                     Circle()
                         .stroke(Color.black.opacity(0.55), lineWidth: max(2, side * 0.010))
                         .frame(width: side * fraction, height: side * fraction)
@@ -150,18 +150,19 @@ private struct VinylSkinArtwork<Content: View>: View {
                 // Dead-wax ring before the label.
                 Circle()
                     .stroke(Color.white.opacity(0.14), lineWidth: max(1, side * 0.004))
-                    .frame(width: side * 0.445, height: side * 0.445)
-                // Label: cover at record-label size (was 0.56 of the
-                // disc, swallowing the grooves, ringed in cyan).
+                    .frame(width: side * 0.655, height: side * 0.655)
+                // Label: cover enlarged to 0.60 of the disc diameter
+                // (Kai 2026-12-31: 0.405 poster was too small to read);
+                // grooves, track bands and tonearm stay visible outside.
                 Circle()
                     .fill(Color(red: 0.96, green: 0.94, blue: 0.90))
-                    .frame(width: side * 0.425, height: side * 0.425)
+                    .frame(width: side * 0.625, height: side * 0.625)
                 content()
                     .clipShape(Circle())
-                    .scaleEffect(0.405)
+                    .scaleEffect(0.60)
                 Circle()
                     .stroke(accent.opacity(0.55), lineWidth: max(1, side * 0.004))
-                    .frame(width: side * 0.425, height: side * 0.425)
+                    .frame(width: side * 0.625, height: side * 0.625)
                 // Metal spindle.
                 Circle()
                     .fill(LinearGradient(colors: [Color(white: 0.92), Color(white: 0.45)],

@@ -443,16 +443,19 @@ struct PlayerTransportControls: View {
     /// player drops the edges; portrait and the split/compact layouts
     /// keep them.
     var showsEdgeButtons: Bool = true
-    /// Full player page only (2026-12-30 phase 1): 68pt circular
-    /// Liquid Glass play button, prev/next capped at 28pt in cold
-    /// white 0.82, edge buttons inactive 0.48. The docked bar keeps
+    /// Full player page only: play/pause, previous and next are
+    /// one family of clear Liquid Glass discs with the same rim
+    /// and cold tint (play 68pt, skip 56pt, same glyph weight and
+    /// #F4FBFF colour). 1.4.4 device feedback: a glass play disc
+    /// beside bare skip glyphs read as two different controls.
+    /// Edge buttons stay bare and dimmer. The docked bar keeps
     /// the plain glyphs.
     var glassStyle: Bool = false
 
     private var glyphScale: CGFloat { min(maxGlyphScale, width / 280) }
-    private var skipSize: CGFloat { glassStyle ? 28 : 28 * glyphScale }
-    private var skipTint: Color { glassStyle ? .white.opacity(0.82) : PlayerControlAppearance.tint }
-    private var edgeTint: Color { glassStyle ? .white.opacity(0.48) : PlayerControlAppearance.tint }
+    private var skipSize: CGFloat { glassStyle ? 24 : 28 * glyphScale }
+    private var skipTint: Color { glassStyle ? Theme.ColdGlass.highlight : PlayerControlAppearance.tint }
+    private var edgeTint: Color { glassStyle ? Theme.ColdGlass.inactiveOnArtwork : PlayerControlAppearance.tint }
 
     private var orderIcon: String {
         #if os(macOS)
@@ -486,7 +489,7 @@ struct PlayerTransportControls: View {
                     label: player.isFMMode ? "不喜欢" : "随机播放",
                     size: 17 * glyphScale, width: width / 5,
                     tint: !player.isFMMode && orderActive && glassStyle
-                        ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint, height: height,
+                        ? Theme.ColdGlass.glow : edgeTint, height: height,
                     active: !player.isFMMode && orderActive
                 ) {
                     if player.isFMMode { player.fmTrash() } else { cycleOrder() }
@@ -496,7 +499,9 @@ struct PlayerTransportControls: View {
             }
             PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipSize,
                                   width: width / 5, tint: skipTint, height: height,
-                                  disabled: player.isFMMode, action: player.previous)
+                                  disabled: player.isFMMode,
+                                  glassDiscDiameter: glassStyle ? 56 : 0,
+                                  action: player.previous)
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: glassStyle ? 26 : 40 * glyphScale, width: width / 5, height: height,
                                   glassStyle: glassStyle,
@@ -504,12 +509,13 @@ struct PlayerTransportControls: View {
                 .accessibilityIdentifier("iPadPlayPauseButton")
             PlayerTransportButton(icon: "forward.fill", label: "下一首", size: skipSize,
                                   width: width / 5, tint: skipTint, height: height,
+                                  glassDiscDiameter: glassStyle ? 56 : 0,
                                   action: player.next)
             if showsEdgeButtons {
                 PlayerTransportButton(icon: player.repeatMode == .one ? "repeat.1" : "repeat",
                                       label: "循环模式", size: 17 * glyphScale, width: width / 5,
                                       tint: player.repeatMode != .off && glassStyle
-                                          ? Color(red: 0.957, green: 0.984, blue: 1.0) : edgeTint, height: height,
+                                          ? Theme.ColdGlass.glow : edgeTint, height: height,
                                       active: player.repeatMode != .off, disabled: player.isFMMode,
                                       action: player.cycleRepeatMode)
             } else {
@@ -534,27 +540,42 @@ struct PlayerTransportButton: View {
     var height: CGFloat = 64
     var active = false
     var disabled = false
+    /// > 0 draws the shared clear-glass disc behind the glyph
+    /// (full player page skip buttons, matching the play disc).
+    var glassDiscDiameter: CGFloat = 0
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .modifier(PlayerSymbolTransition(symbol: icon))
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: width, height: height)
-                .background {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(tint.opacity(active ? 0.14 : 0))
-                        .frame(width: min(width, size + 16), height: min(height, size + 12))
+            ZStack {
+                if glassDiscDiameter > 0 {
+                    Color.clear
+                        .frame(width: glassDiscDiameter, height: glassDiscDiameter)
+                        .liquidGlass(.clearInteractive,
+                                     tint: Theme.ColdGlass.glassTint, in: Circle())
+                        .overlay {
+                            Circle().strokeBorder(Theme.ColdGlass.stroke,
+                                                  lineWidth: 0.75)
+                        }
+                        .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
                 }
-                .contentShape(Rectangle())
+                Image(systemName: icon)
+                    .modifier(PlayerSymbolTransition(symbol: icon))
+                    .font(.system(size: size, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: width, height: height)
+            .background {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(tint.opacity(active ? 0.14 : 0))
+                    .frame(width: min(width, size + 16), height: min(height, size + 12))
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(PlayerTransportButtonStyle(diameter: min(width, height, size + 16), tint: tint))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: active)
         .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
         .accessibilityLabel(Text(label))
         .accessibilityValue(active ? "已开启" : "")
     }
@@ -576,31 +597,33 @@ struct PlayerPlayPauseButton: View {
         Button(action: action) {
             ZStack {
                 if glassStyle {
+                    // Same clear-glass recipe and rim as the skip
+                    // discs, one size up; the rim stays while
+                    // paused so the family never changes shape.
                     Color.clear
                         .frame(width: 68, height: 68)
-                        .compatGlass(interactive: true, in: Circle())
+                        .liquidGlass(.clearInteractive,
+                                     tint: Theme.ColdGlass.glassTint, in: Circle())
                         .overlay(BassBreathingGlow(isPlaying: isPlaying, diameter: 68))
-                        // No ring while paused (see IMusicPlayerPage).
                         .overlay {
-                            if isPlaying {
-                                Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
-                            }
+                            Circle().strokeBorder(Theme.ColdGlass.stroke,
+                                                  lineWidth: 0.75)
                         }
                         .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
                 }
                 if isLoading {
-                    ProgressView().tint(tint)
+                    ProgressView()
+                        .tint(glassStyle ? Theme.ColdGlass.highlight : tint)
                 } else {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: size, weight: glassStyle ? .regular : .semibold))
+                        .font(.system(size: size, weight: .semibold))
                         .modifier(PlayerSymbolTransition(symbol: isPlaying ? "pause.fill" : "play.fill"))
                         .offset(x: glassStyle && !isPlaying ? 2 : 0)
                 }
             }
             .frame(width: width, height: height)
             .contentShape(Rectangle())
-            .foregroundStyle(glassStyle
-                ? Color(red: 0.957, green: 0.984, blue: 1.0) : tint)
+            .foregroundStyle(glassStyle ? Theme.ColdGlass.highlight : tint)
         }
         .buttonStyle(PlayerTransportButtonStyle(diameter: min(width, height, size + 16), tint: tint))
         .accessibilityLabel(isLoading ? "正在加载" : (isPlaying ? "暂停" : "播放"))

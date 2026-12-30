@@ -96,7 +96,7 @@ struct SectionHeader: View {
                             .offset(x: isHovering ? 2 : 0)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .scrollAwareHover { hovering in
                     withAnimation(AppAnimation.quick) { isHovering = hovering }
                 }
@@ -165,7 +165,7 @@ struct PlayOverlayButton: View {
                 .font(.system(size: size * 0.38, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
-                .liquidGlass(.interactive, tint: Theme.accent.opacity(0.55), in: Circle())
+                .liquidGlass(.clearInteractive, tint: Theme.ColdGlass.glow.opacity(0.45), in: Circle())
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
         }
         .buttonStyle(.pressable)

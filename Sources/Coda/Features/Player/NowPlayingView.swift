@@ -1184,12 +1184,16 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(.white.opacity(0.13), in: Circle())
+                .foregroundStyle(Theme.ColdGlass.highlight)
+                .frame(width: 44, height: 44)
+                .liquidGlass(.clearInteractive, tint: Theme.ColdGlass.glassTint,
+                             in: Circle())
+                .overlay {
+                    Circle().strokeBorder(Theme.ColdGlass.stroke, lineWidth: 0.75)
+                }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityLabel("全屏天际歌词")
     }
     #endif

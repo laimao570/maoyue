@@ -49,40 +49,51 @@ enum IMusicHaptics {
 /// red/orange theme tints are gone, the seven progress styles keep
 /// their own materials untouched.
 enum IMusicPlayerPalette {
-    static let highlight = Color(red: 0.957, green: 0.984, blue: 1.0) // #F4FBFF
-    static let secondary = Color.white.opacity(0.78)
-    static let transport = Color.white.opacity(0.82)
-    static let inactive = Color.white.opacity(0.48)
-    static let track = Color.white.opacity(0.18)
-    static let glow = Color(red: 0.494, green: 0.890, blue: 1.0) // #7EE3FF
-    static let glassStroke = Color.white.opacity(0.22)
+    // One shared cold palette (Theme.ColdGlass) so the player
+    // page, home capsule and bottom bar cannot drift apart.
+    static let highlight = Theme.ColdGlass.highlight // #F4FBFF
+    static let secondary = Theme.ColdGlass.highlight.opacity(0.78)
+    static let transport = Theme.ColdGlass.highlight
+    /// Was white 0.48: over a warm blurred cover the bottom
+    /// buttons read as blurred smudges (1.4.4 device feedback).
+    static let inactive = Theme.ColdGlass.inactiveOnArtwork
+    static let track = Theme.ColdGlass.highlight.opacity(0.18)
+    static let glow = Theme.ColdGlass.glow // #7EE3FF
+    static let glassStroke = Theme.ColdGlass.stroke
 }
 
 /// Transport buttons in the player: a translucent circle swells behind the
 /// glyph while pressed and the glyph dips, like the system player.
+/// Same press recipe as the unified style (0.97, 120/160 ms);
+/// the haptic lives in the transport actions themselves, so
+/// this style does not add a second one. Play and skip used to
+/// press differently (opacity 1 vs 0.55) — now identical.
 struct IMusicTransportButtonStyle: ButtonStyle {
     var highlightDiameter: CGFloat = 76
-    var pressedOpacity: Double = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .opacity(configuration.isPressed ? pressedOpacity : 1)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.97 : 1)
+            .opacity(!isEnabled ? 0.45
+                     : configuration.isPressed ? 0.88 : 1)
             .background {
                 Circle()
-                    .fill(.white.opacity(configuration.isPressed ? 0.16 : 0))
+                    .fill(Theme.ColdGlass.glow
+                        .opacity(configuration.isPressed && isEnabled ? 0.18 : 0))
                     .frame(width: highlightDiameter, height: highlightDiameter)
                     .scaleEffect(configuration.isPressed ? 1 : 0.6)
             }
-            .animation(
-                configuration.isPressed ? IMusicPressMotion.down : IMusicPressMotion.release,
-                value: configuration.isPressed
-            )
+            .animation(reduceMotion ? nil
+                       : configuration.isPressed ? AppAnimation.pressDown
+                                                 : AppAnimation.pressRelease,
+                       value: configuration.isPressed)
     }
 }
 
 extension ButtonStyle where Self == IMusicTransportButtonStyle {
-    static var imusicPlayerTransport: IMusicTransportButtonStyle { IMusicTransportButtonStyle(pressedOpacity: 0.55) }
+    static var imusicPlayerTransport: IMusicTransportButtonStyle { IMusicTransportButtonStyle() }
 }
 
 // MARK: - PlayerService adapters (iMusic API surface, backed by Coda)
@@ -1081,17 +1092,23 @@ struct IMusicPlayerPage: View {
                                 }
                             } label: {
                                 Image(systemName: "character.bubble.fill")
-                                    .font(.system(size: 20, weight: .medium))
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(settings.showLyricsTranslation
+                                                     && hasLyricTranslation
+                                                     ? IMusicPlayerPalette.glow
+                                                     : IMusicPlayerPalette.highlight)
                                     .frame(width: 44, height: 44)
-                                    .background(
-                                        .white.opacity(
-                                            !hasLyricTranslation ? 0.12
-                                            : settings.showLyricsTranslation
-                                                ? 0.38 : 0.2),
-                                        in: Circle())
+                                    .liquidGlass(.clearInteractive,
+                                                 tint: Theme.ColdGlass.glassTint,
+                                                 in: Circle())
+                                    .overlay {
+                                        Circle().strokeBorder(
+                                            IMusicPlayerPalette.glassStroke,
+                                            lineWidth: 0.75)
+                                    }
                                     .opacity(hasLyricTranslation ? 1 : 0.55)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                             .accessibilityLabel("歌词翻译选项")
                             .accessibilityValue(!hasLyricTranslation
                                                 ? "这首歌暂无翻译数据"
@@ -1107,18 +1124,24 @@ struct IMusicPlayerPage: View {
                                 Image(systemName: lyricPiP.isActive
                                       || lyricPiP.isStarting
                                       ? "pip.fill" : "pip")
-                                    .font(.system(size: 20, weight: .medium))
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(lyricPiP.isActive
+                                                     || lyricPiP.isStarting
+                                                     ? IMusicPlayerPalette.glow
+                                                     : IMusicPlayerPalette.highlight)
                                     .frame(width: 44, height: 44)
-                                    .background(
-                                        .white.opacity(
-                                            lyricPiP.isActive
-                                            || lyricPiP.isStarting
-                                            ? 0.38 : 0.2),
-                                        in: Circle())
+                                    .liquidGlass(.clearInteractive,
+                                                 tint: Theme.ColdGlass.glassTint,
+                                                 in: Circle())
+                                    .overlay {
+                                        Circle().strokeBorder(
+                                            IMusicPlayerPalette.glassStroke,
+                                            lineWidth: 0.75)
+                                    }
                                     .opacity(LyricPiPController.isSupported
                                              ? 1 : 0.35)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                             .accessibilityLabel("画中画悬浮歌词")
                             .accessibilityValue(
                                 !LyricPiPController.isSupported
@@ -1267,7 +1290,7 @@ struct IMusicPlayerPage: View {
             .accessibilityAddTraits(showLyricsOnMobile && !queuePageVisible ? .isSelected : [])
             .accessibilityIdentifier("showSynchronizedLyrics")
 
-            IMusicRoutePickerButton(diameter: 44, glyphSize: 22, tint: IMusicPlayerPalette.inactive, background: .clear, glassBackground: true)
+            IMusicRoutePickerButton(diameter: 44, glyphSize: 22, tint: IMusicPlayerPalette.highlight, background: .clear, glassBackground: true)
                 .frame(maxWidth: .infinity)
 
             Button {
@@ -1294,14 +1317,24 @@ struct IMusicPlayerPage: View {
     private func accessoryGlyph(_ systemName: String, isActive: Bool) -> some View {
         VStack(spacing: 3) {
             Image(systemName: systemName)
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(isActive ? IMusicPlayerPalette.highlight : IMusicPlayerPalette.inactive)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(isActive ? IMusicPlayerPalette.glow
+                                          : IMusicPlayerPalette.highlight)
             Circle()
                 .fill(isActive ? IMusicPlayerPalette.glow : Color.clear)
                 .frame(width: 4, height: 4)
         }
         .frame(width: 44, height: 44)
-        .liquidGlass(.clear, in: Circle())
+        // Clear *interactive* glass with the shared cold tint and
+        // rim, inside the row's GlassEffectContainer. Plain
+        // `.clear` over a warm cover was the "糊" in 1.4.4: no
+        // tint, no rim, glyph at 0.48 opacity.
+        .liquidGlass(.clearInteractive, tint: Theme.ColdGlass.glassTint,
+                     in: Circle())
+        .overlay {
+            Circle().strokeBorder(IMusicPlayerPalette.glassStroke,
+                                  lineWidth: 0.75)
+        }
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
     }
@@ -1320,12 +1353,8 @@ struct IMusicPlayerPage: View {
                 IMusicHaptics.lightImpact()
                 if player.isFMMode { player.fmTrash() } else { player.previous() }
             } label: {
-                Image(systemName: player.isFMMode ? "hand.thumbsdown.fill" : "backward.fill")
-                    .font(.system(size: player.isFMMode ? 26 : 28, weight: .regular))
-                    .modifier(PlayerSymbolBounce(trigger: reduceMotion ? 0 : skipBackTrigger))
-                    .frame(width: 72, height: 64)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                transportDisc(icon: player.isFMMode ? "hand.thumbsdown.fill" : "backward.fill",
+                              bounceTrigger: skipBackTrigger)
             }
             .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
@@ -1337,12 +1366,8 @@ struct IMusicPlayerPage: View {
                 IMusicHaptics.lightImpact()
                 player.next()
             } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 28, weight: .regular))
-                    .modifier(PlayerSymbolBounce(trigger: reduceMotion ? 0 : skipForwardTrigger))
-                    .frame(width: 72, height: 64)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                transportDisc(icon: "forward.fill",
+                              bounceTrigger: skipForwardTrigger)
             }
             .accessibilityLabel("下一首")
         }
@@ -1352,37 +1377,71 @@ struct IMusicPlayerPage: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// Skip disc: the play button's clear-glass recipe at 56pt,
+    /// same rim, tint, glyph weight and #F4FBFF colour, so
+    /// previous / play / next read as one family (1.4.4 feedback:
+    /// glass play disc beside bare skip glyphs). Layout slots
+    /// (72x64) are unchanged.
+    private func transportDisc(icon: String, bounceTrigger: Int) -> some View {
+        ZStack {
+            Color.clear
+                .frame(width: 56, height: 56)
+                .liquidGlass(.clearInteractive,
+                             tint: Theme.ColdGlass.glassTint, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(IMusicPlayerPalette.glassStroke,
+                                          lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(IMusicPlayerPalette.highlight)
+                .modifier(PlayerSymbolBounce(trigger: reduceMotion ? 0 : bounceTrigger))
+        }
+        .frame(width: 72, height: 64)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+
     private var playPauseButton: some View {
         Button {
             playPauseTrigger += 1
             IMusicHaptics.lightImpact()
             player.togglePlayPause()
         } label: {
-            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 26, weight: .regular))
-                .foregroundStyle(IMusicPlayerPalette.highlight)
-                .offset(x: player.isPlaying ? 0 : 2)
-                .frame(width: 68, height: 68)
-                // 68pt circular Liquid Glass button: native
-                // glassEffect on OS 26+, legacy glass below that.
-                .compatGlass(interactive: true, in: Circle())
-                .overlay(BassBreathingGlow(isPlaying: player.isPlaying, diameter: 68))
-                // No ring while paused: the glass disc alone carries
-                // the button; a stroked circle read as a leftover
-                // pause ring.
-                .overlay {
-                    if player.isPlaying {
-                        Circle().strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5)
+            ZStack {
+                // 68pt clear Liquid Glass disc, same recipe and
+                // rim as the 56pt skip discs: native glassEffect
+                // on OS 26+, legacy tinted wash below that. The
+                // rim stays while paused so the transport family
+                // never changes shape with playback state.
+                Color.clear
+                    .frame(width: 68, height: 68)
+                    .liquidGlass(.clearInteractive,
+                                 tint: Theme.ColdGlass.glassTint, in: Circle())
+                    .overlay(BassBreathingGlow(isPlaying: player.isPlaying, diameter: 68))
+                    .overlay {
+                        Circle().strokeBorder(IMusicPlayerPalette.glassStroke,
+                                              lineWidth: 0.75)
                     }
+                    .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
+                if player.showsPlaybackLoading {
+                    ProgressView().tint(IMusicPlayerPalette.highlight)
+                } else {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(IMusicPlayerPalette.highlight)
+                        .offset(x: player.isPlaying ? 0 : 2)
+                        .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
                 }
-                .shadow(color: .black.opacity(0.20), radius: 8, y: 6)
-                .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
-                .animation(reduceMotion ? nil : IMusicPressMotion.release, value: player.isPlaying)
-                .frame(width: 72, height: 72)
-                .contentShape(Rectangle())
+            }
+            .animation(reduceMotion ? nil : IMusicPressMotion.release, value: player.isPlaying)
+            .frame(width: 72, height: 72)
+            .contentShape(Rectangle())
         }
         .buttonStyle(IMusicTransportButtonStyle(highlightDiameter: 76))
-        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+        .accessibilityLabel(player.showsPlaybackLoading ? "正在加载"
+                            : player.isPlaying ? "暂停" : "播放")
         .accessibilityIdentifier("nowPlayingPlayPause")
     }
 
@@ -3326,7 +3385,7 @@ struct AweCapsuleBar: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Rectangle()
-                    .fill(.white.opacity(isDragging ? 0.30 : 0.16))
+                    .fill(Theme.ColdGlass.fill(scrubbing: isDragging))
                     .frame(width: geo.size.width * min(max(progress, 0), 1))
                     .animation(.linear(duration: 0.25), value: progress)
                 HStack(spacing: 11) {
@@ -3336,9 +3395,11 @@ struct AweCapsuleBar: View {
                         .rotationEffect(.degrees(reduceMotion ? 0 : position * 36))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(player.currentTrack?.name ?? "")
-                            .font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(IMusicPlayerPalette.highlight).lineLimit(1)
                         Text(lyricLine)
-                            .font(.caption).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                            .font(.caption)
+                            .foregroundStyle(IMusicPlayerPalette.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 0) {
@@ -3352,10 +3413,11 @@ struct AweCapsuleBar: View {
                         Button { Task { await account.toggleLike(trackID: track.id) } } label: {
                             Image(systemName: liked ? "heart.fill" : "heart")
                                 .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(liked ? Color(red: 0.996, green: 0.176, blue: 0.333) : .white)
+                                .foregroundStyle(liked ? Color(red: 0.996, green: 0.176, blue: 0.333)
+                                                       : IMusicPlayerPalette.highlight)
                                 .frame(width: 48, height: 48).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                         .accessibilityLabel(liked ? "取消收藏" : "收藏")
                     }
                 }
@@ -3363,7 +3425,11 @@ struct AweCapsuleBar: View {
             }
             .frame(width: geo.size.width, height: 54)
             .clipShape(Capsule())
-            .liquidGlass(.regular, in: Capsule())
+            // Same clear interactive glass as the home capsule;
+            // `.regular` here rendered grey over the warm cover
+            // while home stayed light (1.4.4 tone mismatch).
+            .liquidGlass(.clearInteractive, tint: Theme.ColdGlass.glassTint,
+                         in: Capsule())
             #if os(iOS)
             // Flight clone destination: registers this bar's frame
             // and hides it while the clone morphs in/out.
@@ -3664,14 +3730,14 @@ struct IMusicScrubber: View {
                         .foregroundStyle(IMusicPlayerPalette.highlight)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .background(Theme.ColdGlass.glow.opacity(0.16), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .strokeBorder(IMusicPlayerPalette.glassStroke, lineWidth: 0.5))
                         .frame(minHeight: 32)
                         .padding(.horizontal, 8)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .opacity(player.isAutoMixTransitioning
                          || player.autoMixHandoverPreview != nil
                          ? 0 : (chromeDimmed ? 0.45 : 1))
@@ -4178,11 +4244,32 @@ struct IMusicRoutePickerButton: View {
     var glassBackground = false
 
     @State private var isAirPlayActive = false
+    @State private var isPressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         IMusicRoutePickerRepresentable(request: request)
             .frame(width: diameter, height: diameter)
             .modifier(RoutePickerSurface(glass: glassBackground, fill: background))
+            // The picker is a UIView, so no ButtonStyle reaches
+            // it; mirror the unified press (0.97 + light haptic)
+            // with a simultaneous gesture that leaves the
+            // picker's own tap untouched.
+            .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(isPressed ? 0.88 : 1)
+            .animation(isPressed ? AppAnimation.pressDown
+                                 : AppAnimation.pressRelease,
+                       value: isPressed)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if !isPressed {
+                            isPressed = true
+                            PressHaptics.light()
+                        }
+                    }
+                    .onEnded { _ in isPressed = false }
+            )
             .overlay {
                 // AVRoutePickerView draws its AirPlay glyph at a fixed
                 // regular weight and offers no weight API, so its glyph
@@ -4195,7 +4282,7 @@ struct IMusicRoutePickerButton: View {
                 // picker's stroke in the user's screenshots.
                 Image(systemName: "airplayaudio")
                     .font(.system(size: glyphSize, weight: .bold))
-                    .foregroundStyle(isAirPlayActive ? IMusicPlayerPalette.highlight : tint)
+                    .foregroundStyle(isAirPlayActive ? IMusicPlayerPalette.glow : tint)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -4224,7 +4311,13 @@ private struct RoutePickerSurface: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if glass {
-            content.liquidGlass(.clear, in: Circle())
+            content
+                .liquidGlass(.clearInteractive,
+                             tint: Theme.ColdGlass.glassTint, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(IMusicPlayerPalette.glassStroke,
+                                          lineWidth: 0.75)
+                }
         } else {
             content.background(fill, in: Circle())
         }

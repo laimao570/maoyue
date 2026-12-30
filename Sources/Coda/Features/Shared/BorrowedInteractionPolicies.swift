@@ -237,7 +237,7 @@ struct IndependentGlassControl<S: Shape>: ViewModifier {
         // used to overlay doubled it into a thick grey outline that
         // killed the transparency (洋洋 2026-12-30 真机反馈).
         content
-            .liquidGlass(.clearInteractive, in: shape)
+            .liquidGlass(.clearInteractive, tint: Theme.ColdGlass.glassTint, in: shape)
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.12),
                     radius: 14, y: 5)
     }

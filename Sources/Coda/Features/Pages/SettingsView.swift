@@ -738,7 +738,7 @@ struct SettingsTitlePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .opacity(configuration.isPressed ? 0.65 : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(.spring(response: 0.28, dampingFraction: 0.7),
                        value: configuration.isPressed)
     }

@@ -51,6 +51,17 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.5", date: "2026-12-31", sections: [
+            Section(kind: .fixed, items: [
+                "播放页下方三个按钮不再发糊，玻璃更清澈、图标更清楚。",
+                "按钮按下去有反馈了：会轻轻缩小回弹并震一下，不再像没反应。",
+            ]),
+            Section(kind: .improved, items: [
+                "全局色调统一，主页和播放页的胶囊、底栏、按钮都是同一套冷调颜色。",
+                "暂停和上一曲、下一曲统一成同款玻璃圆按钮，看着是一家人了。",
+                "黑胶唱片中间的海报放大到六成，看得清了，唱纹和唱臂还在。",
+            ]),
+        ]),
         Entry(version: "1.4.4", date: "2026-12-30", sections: [
             Section(kind: .added, items: [
                 "哔哩哔哩、Apple Music 接入：能搜、能播；四个新平台账号登录补齐，和原来五家一样用，布局不变。",

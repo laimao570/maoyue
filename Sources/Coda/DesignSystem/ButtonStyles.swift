@@ -1,4 +1,18 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+/// Light press haptic shared by the unified button styles.
+/// Fires on touch-down (the press registering), never on release,
+/// so it confirms the tap instead of reporting the result.
+enum PressHaptics {
+    static func light() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
+        #endif
+    }
+}
 
 /// Cards that scale up on hover, scale down on press, with a soft shadow.
 struct InteractiveCardStyle: ButtonStyle {
@@ -24,8 +38,14 @@ struct InteractiveCardStyle: ButtonStyle {
             .animation(AppAnimation.spring, value: isHovering)
             .scrollAwareHover { isHovering = $0 }
         #else
+        // iOS used to get opacity only, with no animation: cards
+        // felt dead next to every other control (1.4.4 feedback).
         configuration.label
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(configuration.isPressed ? AppAnimation.pressDown
+                                               : AppAnimation.pressRelease,
+                       value: configuration.isPressed)
         #endif
     }
 }
@@ -62,16 +82,32 @@ struct InteractiveRowStyle: ButtonStyle {
     }
 }
 
-/// Subtle press feedback for icon buttons.
+/// The unified press style for icon/text buttons app-wide
+/// (1.4.4 feedback: "没有交互"). One recipe everywhere: scale
+/// 0.97 on touch-down inside 120 ms, release in 160 ms, a light
+/// haptic as the press lands, and a distinct disabled look
+/// (dimmed, no scale, no haptic). Callers keep their own layout
+/// and hit area (>= 44 pt at the call site); only the response
+/// is shared. Loading buttons swap their label for a spinner at
+/// the call site (see the play/pause buttons) so size never jumps.
 struct PressableButtonStyle: ButtonStyle {
-    var pressScale: CGFloat = 0.9
+    var pressScale: CGFloat = 0.97
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? pressScale : 1.0)
-            .opacity(configuration.isPressed ? 0.7 : 1.0)
-            .animation(reduceMotion ? nil : AppAnimation.quick, value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion
+                         ? pressScale : 1.0)
+            .opacity(!isEnabled ? 0.45
+                     : configuration.isPressed ? 0.88 : 1.0)
+            .animation(reduceMotion ? nil
+                       : configuration.isPressed ? AppAnimation.pressDown
+                                                 : AppAnimation.pressRelease,
+                       value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed, isEnabled { PressHaptics.light() }
+            }
     }
 }
 
@@ -94,7 +130,7 @@ struct ChipButtonStyle: ButtonStyle {
                              : (isHovering ? Color.primary.opacity(0.08) : nil),
                          in: Capsule())
             .foregroundStyle(isSelected ? .white : .primary)
-            .scaleEffect(configuration.isPressed ? 0.95 : (isHovering ? 1.03 : 1.0))
+            .scaleEffect(configuration.isPressed ? 0.97 : (isHovering ? 1.03 : 1.0))
             .animation(AppAnimation.spring, value: configuration.isPressed)
             .animation(AppAnimation.spring, value: isHovering)
             .scrollAwareHover { isHovering = $0 }
@@ -107,7 +143,7 @@ struct ChipButtonStyle: ButtonStyle {
                          tint: isSelected ? Theme.accent.opacity(0.75) : nil,
                          in: Capsule())
             .foregroundStyle(isSelected ? .white : .primary)
-            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .animation(AppAnimation.spring, value: configuration.isPressed)
         #endif
     }
@@ -122,6 +158,8 @@ extension ButtonStyle where Self == InteractiveRowStyle {
 
 extension ButtonStyle where Self == PressableButtonStyle {
     static var pressable: PressableButtonStyle { PressableButtonStyle() }
+    /// Same unified recipe under an explicit name for new call sites.
+    static var unifiedPress: PressableButtonStyle { PressableButtonStyle() }
 }
 
 extension ButtonStyle where Self == ChipButtonStyle {
@@ -188,17 +226,25 @@ struct PlayerTransportButtonStyle: ButtonStyle {
     var diameter: CGFloat = 44
     var tint: Color = .primary
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.97 : 1)
+            .opacity(isEnabled ? 1 : 0.45)
             .background {
                 Circle()
-                    .fill(tint.opacity(configuration.isPressed ? 0.1 : 0))
+                    .fill(Theme.ColdGlass.glow
+                        .opacity(configuration.isPressed && isEnabled ? 0.18 : 0))
                     .frame(width: diameter, height: diameter)
-                    .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+                    .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.1 : 0.24),
+            .animation(reduceMotion ? nil
+                       : configuration.isPressed ? AppAnimation.pressDown
+                                                 : AppAnimation.pressRelease,
                        value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { pressed in
+                if pressed, isEnabled { PressHaptics.light() }
+            }
     }
 }

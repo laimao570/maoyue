@@ -1119,8 +1119,8 @@ private struct LyricPressButtonStyle: ButtonStyle {
                     .padding(.vertical, -8)
                     .allowsHitTesting(false)
             }
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.10 : 0.38),
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.12 : 0.16),
                        value: configuration.isPressed)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: isSeekTarget)
     }

@@ -101,7 +101,7 @@ struct GlassTabBar: View {
                     } label: {
                         itemLabel(item)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .accessibilityAddTraits(selection == item.tab ? .isSelected : [])
                     .frame(width: cellW, height: contentHeight)
                     .position(x: cellW * (CGFloat(index) + 0.5), y: contentHeight / 2)
@@ -126,19 +126,17 @@ struct GlassTabBar: View {
                 .font(.system(size: 10, weight: .semibold))
                 .opacity(1 - collapseFraction)
         }
-        .foregroundStyle(isSelected
-                         ? AnyShapeStyle(Theme.accent)
-                         : AnyShapeStyle(Color.primary.opacity(0.8)))
+        .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.55))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
 
-    /// The sliding indicator — a bar-height capsule with Telegram's faint tint.
+    /// The sliding indicator: shared cold-glass glow fill, the
+    /// same accent as both capsules' progress fill.
     private var selectionPill: some View {
         Capsule(style: .continuous)
-            .fill(colorScheme == .dark
-                  ? Color.white.opacity(0.10)
-                  : Color.black.opacity(0.075))
+            .fill(Theme.ColdGlass.glow
+                .opacity(colorScheme == .dark ? 0.24 : 0.32))
     }
 
     private func index(for x: CGFloat, cellW: CGFloat, count: Int) -> Int {
@@ -247,16 +245,18 @@ struct PhoneBottomChrome: View {
                     .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.55))
                     .frame(width: circleDiameter, height: circleDiameter)
                 if isSelected {
-                    Circle().fill(Theme.accent)
+                    Circle().fill(Theme.ColdGlass.glow)
                         .frame(width: 4, height: 4)
                         .padding(.bottom, 7)
                 }
             }
             .frame(width: circleDiameter, height: circleDiameter)
             .contentShape(Circle())
+            // Glass inside the label so the unified press scale
+            // moves disc and glyph together.
+            .independentGlass(in: Circle())
         }
-        .buttonStyle(.plain)
-        .independentGlass(in: Circle())
+        .buttonStyle(.pressable)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -423,14 +423,14 @@ struct IOSMiniPlayerBar: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Rectangle()
-                        .fill(Theme.accent.opacity(isScrubbingCapsule ? 0.30 : 0.16))
+                        .fill(Theme.ColdGlass.fill(scrubbing: isScrubbingCapsule))
                         .frame(width: geo.size.width * progress)
                     if isScrubbingCapsule {
                         // Same soft edge line the inside capsule's
                         // brightened fill implies, so the finger
                         // position reads at a glance.
                         Rectangle()
-                            .fill(Theme.accent.opacity(0.85))
+                            .fill(Theme.ColdGlass.glow.opacity(0.9))
                             .frame(width: 1.5)
                             .offset(x: min(max(geo.size.width * progress - 0.75, 0),
                                            max(geo.size.width - 1.5, 0)))
@@ -445,7 +445,7 @@ struct IOSMiniPlayerBar: View {
                 Button(action: showNowPlaying) {
                     trackSummary(position: position)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .accessibilityLabel(nowPlayingAccessibilityLabel)
                 .accessibilityHint("打开正在播放，右边爱心收藏，上滑打开探索，下滑收缩底栏，左右拖动进度，松手跳转")
 
@@ -472,7 +472,7 @@ struct IOSMiniPlayerBar: View {
                             .frame(width: controlSize, height: controlSize)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .accessibilityLabel(liked ? "取消收藏" : "收藏")
                 }
             }
@@ -542,7 +542,7 @@ struct IOSMiniPlayerBar: View {
                     .padding(.vertical, presentation.drawsBackground ? 6 - 2 * collapseFraction : 0)
                     .modifier(TrackCapsuleGlass(enabled: presentation.drawsSeparateControls))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 

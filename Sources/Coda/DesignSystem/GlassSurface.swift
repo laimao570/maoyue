@@ -67,7 +67,8 @@ struct LegacyGlassBackground<S: Shape>: View {
             }
             .overlay {
                 shape.fill(LinearGradient(
-                    colors: [.white.opacity(dark ? 0.07 : 0.18), .white.opacity(0.01),
+                    colors: [Theme.ColdGlass.highlight.opacity(dark ? 0.10 : 0.20),
+                             Theme.ColdGlass.glow.opacity(0.03),
                              .black.opacity(dark ? 0.06 : 0.02)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
@@ -348,24 +349,35 @@ private struct CompatibleGlassSurface<S: Shape>: ViewModifier {
         }
     }
 
+    /// Clear/interactive glass carries the shared cold tint unless
+    /// the caller picked its own, so bottom buttons, capsules and
+    /// transport discs light the same colour on every page.
+    /// Regular panels stay untinted. The legacy fallback receives
+    /// the same tint as a translucent wash (pre-OS 26 stand-in,
+    /// not native glass).
+    private var effectiveTint: Color? {
+        if let tint { return tint }
+        return tier == .regular ? nil : Theme.ColdGlass.glassTint
+    }
+
     @ViewBuilder
     private func nativeOrLegacy(_ content: Content) -> some View {
         #if compiler(<6.2)
-        content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+        content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         #elseif os(macOS)
         if #available(macOS 26.0, *) {
             content.glassEffect(nativeGlass, in: shape)
         } else {
-            content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+            content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         }
         #elseif os(iOS)
         if #available(iOS 26.0, *) {
             content.glassEffect(nativeGlass, in: shape)
         } else {
-            content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+            content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         }
         #else
-        content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: tint))
+        content.modifier(LegacyGlassSurface(shape: shape, tier: tier, tint: effectiveTint))
         #endif
     }
 
@@ -373,7 +385,7 @@ private struct CompatibleGlassSurface<S: Shape>: ViewModifier {
     @available(macOS 26.0, iOS 26.0, *)
     private var nativeGlass: Glass {
         var glass: Glass = tier.isClear ? .clear : .regular
-        if let tint { glass = glass.tint(tint) }
+        if let effectiveTint { glass = glass.tint(effectiveTint) }
         if tier.isInteractive { glass = glass.interactive() }
         return glass
     }
