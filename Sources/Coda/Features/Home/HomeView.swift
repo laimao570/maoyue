@@ -920,6 +920,11 @@ struct HomeAvatarButton: View {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.selectPhoneTab) private var selectPhoneTab
 
+    private var avatarURL: URL? {
+        guard let avatarUrl = account.profile?.avatarUrl else { return nil }
+        return URL(string: avatarUrl)?.resizedImageURL(128)
+    }
+
     var body: some View {
         Button {
             selectPhoneTab(.library)
@@ -930,7 +935,7 @@ struct HomeAvatarButton: View {
                     .font(.system(size: 22))
                     .foregroundStyle(.secondary)
                 CachedAsyncImage(
-                    url: account.profile?.avatarUrl.flatMap { URL(string: $0) }?.resizedImageURL(128),
+                    url: avatarURL,
                     animated: false)
                     .frame(width: 36, height: 36)
                     .clipShape(Circle())
