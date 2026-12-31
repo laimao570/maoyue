@@ -1107,7 +1107,7 @@ enum NeteaseAPI {
         guard id > 0 else { throw MusicProviderError.missingTrack }
         let authentication = client.authenticationFingerprint
         let ranks = AudioQuality.allCases
-        let basic: [AudioQuality] = [.hires, .lossless, .exhigh, .higher, .standard]
+        let basic: [AudioQuality] = [.jymaster, .sky, .jyeffect, .hires, .lossless, .exhigh, .higher, .standard]
         let selectedRank = ranks.firstIndex(of: quality) ?? 0
         let ladder = alwaysHighest ? basic : [quality] + basic.filter { (ranks.firstIndex(of: $0) ?? 0) < selectedRank }
         let candidates = ladder.filter { (ranks.firstIndex(of: $0) ?? 0) > floorRank }

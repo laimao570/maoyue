@@ -253,9 +253,12 @@ final class PlayerService: ObservableObject {
     @Published private(set) var recentContexts: [PlayContext] = []
     @Published private(set) var lyrics: ParsedLyrics? {
         didSet {
+            lyricsRevision &+= 1
             updateLyricsCursor(at: livePlaybackTime)
         }
     }
+    private var lyricsRevision: UInt = 0
+    private var wordTimingCache: (revision: UInt, hasWords: Bool)?
     private var lyricsSettingsObservation: AnyCancellable?
     @Published private(set) var lyricsSource: LyricsSource = .automatic
     @Published private(set) var resolvedLyricsSource: LyricsSource?
@@ -751,10 +754,16 @@ final class PlayerService: ObservableObject {
     /// Uses the same engine clock as per-word highlighting.
     private func updateLyricsCursor(at seconds: TimeInterval, wordByWord: Bool? = nil,
                                     playbackRate: Double? = nil) {
-        let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics)
-            && lyrics?.lines.contains(where: { $0.words?.isEmpty == false }) == true
+        let hasWords: Bool
+        if let wordTimingCache, wordTimingCache.revision == lyricsRevision {
+            hasWords = wordTimingCache.hasWords
+        } else {
+            hasWords = lyrics?.lines.contains(where: { $0.words?.isEmpty == false }) == true
+            wordTimingCache = (lyricsRevision, hasWords)
+        }
+        let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics) && hasWords
         // Line lyrics lead by 0.2s. Authored word timing uses its original timestamps.
-        lyricsCursor.synchronize(lyrics: lyrics, at: seconds, playing: isPlaying && !isBuffering,
+        lyricsCursor.synchronize(lyrics: lyrics, revision: lyricsRevision, at: seconds, playing: isPlaying && !isBuffering,
             rate: playbackRate ?? engine.playbackSample(of: activeDeck).rate,
             duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
     }
@@ -1658,6 +1667,21 @@ final class PlayerService: ObservableObject {
                 if let urlString = data?.url {
                     url = track.playbackURL(urlString)
                 }
+            }
+        }
+        // Official refused （无会员/无版权）, returned nothing, or
+        // only a trial: fresh third-party race, no exclusion and no
+        // failure-memory veto, before giving up / playing trial.
+        if purpose == .playback, url == nil || data?.freeTrialInfo != nil {
+            let retry = await UnblockResolver.resolve(
+                track, quality: settings.preferredPlaybackQuality,
+                excluding: [], purpose: purpose, bypassFailureMemory: true)
+            attempted.formUnion(retry.attemptedSources)
+            if let unblocked = retry.source {
+                url = unblocked.url
+                unblock = unblocked
+                data = nil
+                officialQuality = nil
             }
         }
         guard let url else { return nil }

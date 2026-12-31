@@ -505,7 +505,7 @@ struct IMusicPlayerPage: View {
         // cheap transform. The flow resumes exactly where it stopped
         // when the menu closes.
         NowPlayingBackground(
-            artworkURL: player.currentTrack?.album.picUrl.flatMap(URL.init(string:)),
+            artworkURL: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }.flatMap(URL.init(string:)),
             isPlaying: player.isPlaying,
             // Frozen while a menu is open (live-blur cost) and while
             // the card is being pulled down: the fluid Metal layer
@@ -586,6 +586,23 @@ struct IMusicPlayerPage: View {
         }
         let trackID = track.playbackIdentityKey
         var urlString = CoverFallbackResolver.ownCoverURLString(track)
+        // Bind artwork to the current song immediately: never keep the
+        // previous track's cover (or crossfade from it) while the new
+        // one loads. A memory-cached cover for THIS song swaps in now;
+        // otherwise clear to the placeholder until its own art lands.
+        if artworkSourceKey != urlString {
+            var seeded: PlatformImage?
+            if let own = urlString {
+                for size in [1536, 1024, 768, 384] {
+                    if let url = own.resizedImageURL(size),
+                       let hit = ImageCache.shared.cachedImage(for: url) {
+                        seeded = hit; break
+                    }
+                }
+            }
+            artworkImage = seeded
+            artworkSourceKey = seeded == nil ? nil : urlString
+        }
         var cachedImage: PlatformImage?
         if let own = urlString, let url = own.resizedImageURL(1536) {
             cachedImage = await ImageCache.shared.image(for: url)
@@ -3761,9 +3778,6 @@ struct IMusicScrubber: View {
                 .disabled(player.isAutoMixTransitioning
                           || player.autoMixHandoverPreview != nil)
                 .accessibilityLabel("选择播放音质，当前为\(qualityDisplayName)")
-                .sheet(isPresented: $showsSourcePriority) {
-                    NavigationStack { SourcePriorityView() }
-                }
                 .qualityFloatingPanel(
                     isPresented: isMenuOpen && !player.isAutoMixTransitioning,
                     rows: qualityPanelRows,
@@ -3797,6 +3811,13 @@ struct IMusicScrubber: View {
                        value: player.autoMixHandoverPreview != nil)
             .font(.caption.weight(.medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.56))
+            // Sheet anchored on the row container, not the badge
+            // button: anchored on the button inside the floating
+            // panel's overlay stack, presentation silently failed
+            // and 切换音源 read as a dead tap.
+            .sheet(isPresented: $showsSourcePriority) {
+                NavigationStack { SourcePriorityView() }
+            }
         }
     }
 
@@ -3816,7 +3837,11 @@ struct IMusicScrubber: View {
             id: "switch-source", title: String(localized: "切换音源"),
             isSelected: false) {
                 isMenuOpen = false
-                showsSourcePriority = true
+                // Let the panel's dismissal finish before presenting:
+                // flipping both in the same runloop dropped the sheet.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showsSourcePriority = true
+                }
             })
         rows.append(QualityPanelRow(
             id: "always-highest", title: String(localized: "总是最高"),

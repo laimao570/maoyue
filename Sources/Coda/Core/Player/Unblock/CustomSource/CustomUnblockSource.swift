@@ -55,7 +55,8 @@ struct CustomUnblockSource: UnblockSource {
         }
         let stats = await memory.stats(for: statKeys)
         let scripts = Self.orderedScripts(ranked, stats: stats,
-                                          rememberedScriptID: remembered?.scriptID)
+                                          rememberedScriptID: remembered?.scriptID,
+                                          quality: quality)
 
         // Jobs in rounds: round r is every script's r-th platform,
         // scripts in ranked order inside the round. A script whose
@@ -117,7 +118,8 @@ struct CustomUnblockSource: UnblockSource {
     /// time goes first. Every script stays in the sweep.
     static func orderedScripts(_ sources: [CustomSource],
                                stats: [String: UnblockRaceMemory.Stats],
-                               rememberedScriptID: String?) -> [CustomSource] {
+                               rememberedScriptID: String?,
+                               quality: AudioQuality) -> [CustomSource] {
         func score(_ source: CustomSource) -> Double {
             let entry = stats[UnblockRaceMemory.scriptKey(source.id)]
             let successRate = entry?.successRate ?? 0.5
@@ -137,6 +139,20 @@ struct CustomUnblockSource: UnblockSource {
                 recency = (entry?.attempts ?? 0) > 0 ? 0.15 : 0.4
             }
             var value = 0.55 * successRate + 0.25 * speedScore + 0.20 * recency
+            // Declared-tier capability: a script that can only serve
+            // 320k must not fill the first concurrency slots ahead
+            // of FLAC-capable scripts when lossless was requested —
+            // that ordering, not a lack of sources, is why fast
+            // 320k kept winning. Unknown capabilities stay neutral.
+            if let capabilities = source.capabilities, !capabilities.isEmpty {
+                let declared = Set(capabilities.values.flatMap { $0 })
+                let best = tokenOrder.last { declared.contains($0) }
+                let wanted = token(for: quality, declared: Array(declared))
+                if let best, let bestIndex = tokenOrder.firstIndex(of: best),
+                   let wantedIndex = tokenOrder.firstIndex(of: wanted) {
+                    value += bestIndex >= wantedIndex ? 0.6 : -0.6
+                }
+            }
             if source.id == rememberedScriptID { value += 10 }
             return value
         }

@@ -152,7 +152,13 @@ extension AudioQuality {
     /// every second here is silence after a tap, and a 320k stream
     /// already in hand beats six seconds of nothing.
     var unblockCatchUpWindow: TimeInterval {
-        unblockRank >= AudioQuality.lossless.unblockRank ? 2.5 : 1.2
+        // FLAC-capable scripts are the slow ones: 2.5 s routinely
+        // expired before they answered, so a fast 320k stream won
+        // even with dozens of sources racing. Prefetch/address
+        // warm-up absorbs most of this wait before a manual cut.
+        if unblockRank >= AudioQuality.hires.unblockRank { return 4.0 }
+        if unblockRank >= AudioQuality.lossless.unblockRank { return 3.5 }
+        return 1.2
     }
 }
 

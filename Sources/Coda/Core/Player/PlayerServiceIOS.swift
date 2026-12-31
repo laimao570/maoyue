@@ -362,6 +362,7 @@ final class PlayerService: ObservableObject {
     @Published private(set) var recentContexts: [PlayContext] = []
     @Published private(set) var lyrics: ParsedLyrics? {
         didSet {
+            lyricsRevision &+= 1
             updateLyricsCursor(at: livePlaybackTime)
             // Lyrics usually land after the track-change publish;
             // without this the widget / black card / island keep the
@@ -377,6 +378,7 @@ final class PlayerService: ObservableObject {
             }
         }
     }
+    private var lyricsRevision: UInt = 0
     private var lyricsSettingsObservation: AnyCancellable?
     private var mixWithOtherAppsObservation: AnyCancellable?
     @Published private(set) var lyricsLoadFailed = false
@@ -648,7 +650,12 @@ final class PlayerService: ObservableObject {
 
         clockSampling = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(20))
+                // 20 ms only while actually playing (lyric wipe /
+                // crossfade timing). Paused or idle, 200 ms is plenty
+                // to notice resume — a fixed 50 Hz wakeup forever was
+                // pure main-thread churn behind every screen.
+                let playing = self?.isPlaying == true && self?.currentTrack != nil
+                try? await Task.sleep(for: .milliseconds(playing ? 20 : 200))
                 guard !Task.isCancelled else { return }
                 self?.samplePlaybackClock()
             }
@@ -1158,11 +1165,21 @@ final class PlayerService: ObservableObject {
 
     /// Recomputes the current lyric line, publishing only on a change.
     /// Uses the same media-time basis as karaoke word highlighting.
+    /// Cached "these lyrics carry word timing" — rescanning every
+    /// line on the 20 ms clock tick was 50 full scans a second.
+    private var wordTimingCache: (revision: UInt, hasWords: Bool)?
+
     private func updateLyricsCursor(at seconds: TimeInterval, wordByWord: Bool? = nil) {
-        let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics)
-            && lyrics?.lines.contains(where: { $0.words?.isEmpty == false }) == true
+        let hasWords: Bool
+        if let wordTimingCache, wordTimingCache.revision == lyricsRevision {
+            hasWords = wordTimingCache.hasWords
+        } else {
+            hasWords = lyrics?.lines.contains(where: { $0.words?.isEmpty == false }) == true
+            wordTimingCache = (lyricsRevision, hasWords)
+        }
+        let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics) && hasWords
         // Line lyrics lead by 0.2s. Authored word timing uses its original timestamps.
-        lyricsCursor.synchronize(lyrics: lyrics, at: seconds, playing: isPlaying && !isBuffering && pendingSeek == nil,
+        lyricsCursor.synchronize(lyrics: lyrics, revision: lyricsRevision, at: seconds, playing: isPlaying && !isBuffering && pendingSeek == nil,
             rate: Double(engine.rate), duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
     }
 
@@ -3248,6 +3265,14 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration else { return }
 
         guard let url = resolvedURL else {
+            // Official refused （无会员/无版权） or returned nothing:
+            // third parties get a fresh race — no attempted-source
+            // exclusion, no failure-memory veto — before any error.
+            let retry = await resolveAndLoadUnblocked(
+                track, generation: generation, resumeAt: resumeAt,
+                bypassFailureMemory: true)
+            if retry.loaded { return }
+            guard generation == resolveGeneration else { return }
             if cacheEnabled, await loadFallbackCache(
                 for: track,
                 generation: generation,
@@ -3263,6 +3288,13 @@ final class PlayerService: ObservableObject {
         servedQishuiQualityOption = track.platformSong?.source == .qishui ? data?.qishuiQualityOption : nil
         reportingBitrate = data.flatMap { $0.br > 0 ? $0.br / 1000 : nil }
         if data?.freeTrialInfo != nil {
+            // Trial means official membership refusal: one fresh
+            // third-party race before settling for the fragment.
+            let retry = await resolveAndLoadUnblocked(
+                track, generation: generation, resumeAt: resumeAt,
+                bypassFailureMemory: true)
+            if retry.loaded { return }
+            guard generation == resolveGeneration else { return }
             isTrial = true
             ToastCenter.shared.show(String(localized: "VIP 歌曲，第三方音源无完整版，当前为试听片段"))
         }
@@ -3273,7 +3305,8 @@ final class PlayerService: ObservableObject {
         _ track: Track,
         generation: Int,
         requiresActivePlayback: Bool = false,
-        resumeAt: TimeInterval = 0
+        resumeAt: TimeInterval = 0,
+        bypassFailureMemory: Bool = false
     ) async -> (loaded: Bool, failureReason: Error?) {
         guard generation == resolveGeneration,
               !requiresActivePlayback || isPlaying
@@ -3282,7 +3315,8 @@ final class PlayerService: ObservableObject {
         let resolution = await UnblockResolver.resolve(
             track,
             quality: SettingsManager.shared.preferredPlaybackQuality,
-            excluding: attemptedUnblockSources
+            excluding: bypassFailureMemory ? [] : attemptedUnblockSources,
+            bypassFailureMemory: bypassFailureMemory
         )
         attemptedUnblockSources.formUnion(resolution.attemptedSources)
         guard let unblocked = resolution.source else { return (false, resolution.failureReason) }
@@ -3838,7 +3872,9 @@ final class PlayerService: ObservableObject {
             return
         }
         cancelQishuiPrefetch()
-        guard !SettingsManager.shared.alwaysHighestAudioQuality else { queuePrefetcher.update(nil); return }
+        // Always-highest prefetches too (at the preferred top
+        // tier): disabling it made every cut a cold race, which
+        // read as slow switching exactly when quality was maxed.
         let upcoming = PrefetchLimits().window(nextCandidates().map(\.track).filter { isCurrentProvider($0) })
         guard !upcoming.isEmpty else { queuePrefetcher.update(nil); return }
         let scope = offlineAccountScope

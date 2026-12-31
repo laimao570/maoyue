@@ -86,6 +86,13 @@ enum CoverFallbackResolver {
 
     private static func bestProviderCover(_ songs: [ProviderSong], track: Track) -> String? {
         let candidates = songs.compactMap { song -> (score: Int, cover: String)? in
+            // Apple library song with a known album: a different-album
+            // catalog hit with no duration to verify is a wrong cover
+            // waiting to happen — refuse it.
+            if track.platformSong?.source == .apple,
+               !track.album.name.isEmpty,
+               !MotionCoverMatcher.sameRelease(song.album, track.album.name),
+               track.duration <= 0 || song.duration <= 0 { return nil }
             guard let cover = song.coverURL?.absoluteString, !cover.isEmpty,
                   accepts(title: song.name, artists: song.artists,
                           album: song.album, duration: song.duration,

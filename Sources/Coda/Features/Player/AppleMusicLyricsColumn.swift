@@ -1033,7 +1033,13 @@ private struct AppleMusicLyricRow: View, Equatable {
         // their sung span; browsing by hand or Reduce Motion keeps
         // them fully present like every other line.
         if line.isBackgroundVocal, !isBrowsing, !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+            // Paused once the row is more than one line away: the
+            // reveal window is ±600 ms around its span, so far rows
+            // are settled and a 30 fps clock per background-vocal
+            // row was pure churn. The parent re-renders on line
+            // change, which unpauses it as it approaches.
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0,
+                                    paused: abs(distance) > 1)) { _ in
                 rowContent(reveal: LyricRowEffects.backgroundReveal(
                     at: PlayerService.shared.lyricsCursor.playbackTime,
                     start: line.time, end: max(lineEnd, line.time)))

@@ -1030,7 +1030,9 @@ struct TrackArtworkImage: View {
         .task(id: track.playbackIdentityKey) {
             completed = nil
             guard CoverFallbackResolver.ownCoverURLString(track) == nil else { return }
-            completed = await CoverFallbackResolver.resolvedCoverURLString(for: track)
+            let resolved = await CoverFallbackResolver.resolvedCoverURLString(for: track)
+            guard !Task.isCancelled else { return }
+            completed = resolved
         }
     }
 }

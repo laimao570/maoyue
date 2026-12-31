@@ -20,6 +20,9 @@ enum MusicMembership: String, Codable {
     case bilibiliVIP = "大会员"
     case bilibiliAnnualVIP = "年度大会员"
     case appleMusic = "Apple Music 订阅"
+    case kuwoVIP = "酷我VIP"
+    case kuwoDeluxe = "酷我豪华VIP"
+    case miguVIP = "咪咕会员"
 
     var isMember: Bool { self != .unknown && self != .none }
 
@@ -95,6 +98,50 @@ enum MusicMembership: String, Codable {
         if !activeProducts.isEmpty { return .kugouVIP }
         if type != nil || !entries.isEmpty { return .none }
         return .unknown
+    }
+
+    /// Kuwo account payloads nest the VIP flags differently per
+    /// endpoint (vip endpoint vs playlist sync), so scan recursively
+    /// for explicit flags only — absent flags stay unknown, never
+    /// guessed as 非会员.
+    static func kuwo(_ response: Any, now: Date = Date()) -> Self {
+        var sawFlag = false
+        var deluxe = false
+        var member = false
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                for (key, item) in dict {
+                    let k = key.lowercased()
+                    if ["isvip","is_vip","vip","vipstatus","vip_status"].contains(k) {
+                        if let n = integer(item) { sawFlag = true; if n > 0 { member = true } }
+                        else if let t = item as? String {
+                            let v = t.lowercased()
+                            if v == "true" || v == "1" { sawFlag = true; member = true }
+                            else if v == "false" || v == "0" { sawFlag = true }
+                        } else if let b = item as? Bool { sawFlag = true; if b { member = true } }
+                    }
+                    if ["viptype","vip_type","level","viplabel","vip_label","vipname","vip_name"].contains(k) {
+                        let t = (item as? String) ?? integer(item).map(String.init) ?? ""
+                        if t.contains("豪华") || t == "2" || t.lowercased() == "deluxe" { sawFlag = true; member = true; deluxe = true }
+                        else if t.contains("VIP") || t == "1" { sawFlag = true; member = true }
+                        else if t == "0" || t.uppercased() == "GENERAL" { sawFlag = true }
+                    }
+                    if ["expiretime","expire_time","vipendtime","vip_end_time","expireat","expire_at","endtime"].contains(k),
+                       let end = expiry(item) {
+                        sawFlag = true
+                        if end > now { member = true }
+                    }
+                    walk(item)
+                }
+            } else if let list = value as? [Any] {
+                // Playlist rows are not membership evidence.
+                for item in list.prefix(3) { walk(item) }
+            }
+        }
+        walk(response)
+        if deluxe { return .kuwoDeluxe }
+        if member { return .kuwoVIP }
+        return sawFlag ? .none : .unknown
     }
 
     private static func integer(_ value: Any?) -> Int? {

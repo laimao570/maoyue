@@ -155,15 +155,107 @@ final class KuwoMusicAPI: @unchecked Sendable {
         lock.withLock { storedCredentials = [:] }
     }
 
-    /// No verified Kuwo profile endpoint exists yet （待真机抓包）, and the
-    /// guest-readable recommend endpoint cannot prove a login, so validity
-    /// is structural only: malformed = invalid, well-formed = unknown.
     static func validity(credentials: [String: String]) -> MusicAccountValidity {
         validSession(credentials) ? .unknown : .invalid
     }
 
+    struct AccountStatus {
+        var validity: MusicAccountValidity
+        var nickname: String?
+        var avatar: String?
+        var membership: MusicMembership
+    }
+
+    /// Real login check with the saved uid/sid: the cloud-sync
+    /// playlist endpoint answers USER_INVALID for a dead sid and the
+    /// account's own lists for a live one, so a QR login reads 有效
+    /// instead of the old structural 暂无法验证. Nickname/avatar/VIP
+    /// flags are harvested from whichever payload carries them
+    /// (playlist sync, then the vip endpoint); absent VIP flags stay
+    /// unknown rather than being guessed.
+    func accountStatus(credentials account: [String: String]) async -> AccountStatus {
+        guard Self.validSession(account) else {
+            return AccountStatus(validity: .invalid, nickname: nil, avatar: nil, membership: .unknown)
+        }
+        var nickname = account["nickname"].flatMap { $0.isEmpty || $0 == "酷我用户" ? nil : $0 }
+        var avatar = account["avatar"].flatMap { $0.isEmpty ? nil : $0 }
+        var membership = MusicMembership.unknown
+        if ProviderCookieImport.validValue(account["sid"]) {
+            do {
+                let json = try await plJSON(
+                    nativeQuery(op: "pl3_getuserlists", extra: ["recommend": "1"], account: account),
+                    account: account)
+                let harvested = Self.harvestProfile(json)
+                nickname = harvested.nickname ?? nickname
+                avatar = harvested.avatar ?? avatar
+                membership = MusicMembership.kuwo(json)
+                if membership == .unknown {
+                    membership = await vipMembership(account: account)
+                }
+                return AccountStatus(validity: .valid, nickname: nickname,
+                                     avatar: avatar, membership: membership)
+            } catch KuwoMiguError.authRequired {
+                return AccountStatus(validity: .invalid, nickname: nickname,
+                                     avatar: avatar, membership: .unknown)
+            } catch {
+                return AccountStatus(validity: .unknown, nickname: nickname,
+                                     avatar: avatar, membership: .unknown)
+            }
+        }
+        // Web-cookie-only session: no sid to prove against the sync
+        // endpoint; keep structural unknown, still try VIP flags.
+        membership = await vipMembership(account: account)
+        return AccountStatus(validity: .unknown, nickname: nickname,
+                             avatar: avatar, membership: membership)
+    }
+
+    private func vipMembership(account: [String: String]) async -> MusicMembership {
+        guard let url = kmURL("https://vip1.kuwo.cn/vip/v2/user/vip", [
+            "uid": account["userid"] ?? "", "sid": account["sid"] ?? "",
+        ]) else { return .unknown }
+        var request = kmRequest(url, userAgent: Self.qrUA, referer: "https://www.kuwo.cn/")
+        authHeaders(&request, account: account)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? kmJSON(data) else { return .unknown }
+        return MusicMembership.kuwo(json)
+    }
+
+    private static func harvestProfile(_ value: Any) -> (nickname: String?, avatar: String?) {
+        var nickname: String?
+        var avatar: String?
+        func walk(_ item: Any, depth: Int) {
+            guard depth < 4 else { return }
+            if let dict = item as? [String: Any] {
+                for (key, child) in dict {
+                    let k = key.lowercased()
+                    if nickname == nil, ["nickname","nick_name","uname","username","name"].contains(k) {
+                        let text = kmClean(child)
+                        // Playlist titles also use name/title; only
+                        // accept beside a user-ish sibling marker.
+                        if ["nickname","nick_name","uname","username"].contains(k), !text.isEmpty {
+                            nickname = text
+                        }
+                    }
+                    if avatar == nil, ["avatar","pic","headpic","head_pic","userpic","icon"].contains(k) {
+                        let text = kmString(child)
+                        if text.hasPrefix("http") { avatar = text }
+                    }
+                    walk(child, depth: depth + 1)
+                }
+            } else if let list = item as? [Any] {
+                for child in list.prefix(3) { walk(child, depth: depth + 1) }
+            }
+        }
+        walk(value, depth: 0)
+        return (nickname, avatar)
+    }
+
     private func authHeaders(_ request: inout URLRequest) {
-        let account = credentials
+        authHeaders(&request, account: credentials)
+    }
+
+    private func authHeaders(_ request: inout URLRequest, account: [String: String]) {
         guard Self.validSession(account) else { return }
         let cookie = ["userid", "websid", "kw_token", "sid", "loginSid"].compactMap { name in
             let value = name == "loginSid" ? account["sid"] : account[name]
@@ -240,9 +332,11 @@ final class KuwoMusicAPI: @unchecked Sendable {
         }
     }
 
-    private func nativeQuery(op: String, extra: [String: String]) -> [String: String] {
+    private func nativeQuery(op: String, extra: [String: String],
+                             account: [String: String]? = nil) -> [String: String] {
+        let account = account ?? credentials
         var query = [
-            "op": op, "uid": userID, "sid": credentials["sid"] ?? "", "encode": "utf-8",
+            "op": op, "uid": account["userid"] ?? "", "sid": account["sid"] ?? "", "encode": "utf-8",
             "plat": "ar", "devid": "0", "user": "0", "imei": "0",
             "prod": "kwplayer_ar_12.2.2.0", "source": "kwplayer_ar_12.2.2.0_newpcguanwangmobile.apk",
             "corp": "kuwo", "locationid": "1", "approval": "false", "city": "", "province": "",
@@ -253,13 +347,16 @@ final class KuwoMusicAPI: @unchecked Sendable {
         return query
     }
 
-    private func plJSON(_ query: [String: String]) async throws -> [String: Any] {
+    private func plJSON(_ query: [String: String],
+                        account: [String: String]? = nil) async throws -> [String: Any] {
+        let account = account ?? credentials
+        let uid = account["userid"] ?? ""
         guard let url = kmURL("https://nplserver.kuwo.cn/pl.svc", query)
         else { throw KuwoMiguError.invalidResponse }
         var request = kmRequest(url, userAgent: Self.qrUA, referer: "https://www.kuwo.cn/")
-        let sid = credentials["sid"] ?? ""
-        request.setValue("uid=\(userID); sid=\(sid); appuid=0; apiversion=52", forHTTPHeaderField: "Cookie")
-        request.setValue("user=0,ct=11,cv=12220,chid=newpcguanwangmobile,tmeAppID=kwplayer,loginUid=\(userID),loginSid=\(sid),appUid=0,rom=android",
+        let sid = account["sid"] ?? ""
+        request.setValue("uid=\(uid); sid=\(sid); appuid=0; apiversion=52", forHTTPHeaderField: "Cookie")
+        request.setValue("user=0,ct=11,cv=12220,chid=newpcguanwangmobile,tmeAppID=kwplayer,loginUid=\(uid),loginSid=\(sid),appUid=0,rom=android",
                          forHTTPHeaderField: "Cookies")
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,

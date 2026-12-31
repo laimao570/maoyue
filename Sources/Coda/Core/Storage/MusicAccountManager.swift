@@ -61,7 +61,7 @@ final class MusicAccountManager: ObservableObject {
             case .kugou:
                 status = try await KugouMusicAPI.shared.loginValidity(credentials: item.credentials)
             case .kuwo:
-                status = KuwoMusicAPI.validity(credentials: item.credentials)
+                status = await KuwoMusicAPI.shared.accountStatus(credentials: item.credentials).validity
             case .migu:
                 status = MiguMusicAPI.validity(credentials: item.credentials)
             case .bilibili:
@@ -254,7 +254,21 @@ final class MusicAccountManager: ObservableObject {
                 membership = try await QishuiMusicAPI.shared.membership(credentials: item.credentials)
             case .kugou:
                 membership = try await KugouMusicAPI.shared.membershipStatus(credentials: item.credentials)
-            case .kuwo, .migu:
+            case .kuwo:
+                let status = await KuwoMusicAPI.shared.accountStatus(credentials: item.credentials)
+                membership = status.membership
+                if status.nickname != nil || status.avatar != nil,
+                   let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }) {
+                    var next = accounts
+                    if let nickname = status.nickname, !nickname.isEmpty {
+                        next[index].nickname = nickname
+                    }
+                    if let avatar = status.avatar, !avatar.isEmpty {
+                        next[index].avatarURL = avatar
+                    }
+                    try? persist(next)
+                }
+            case .migu:
                 // No verified membership endpoint yet （待真机抓包）.
                 membership = .unknown
             case .bilibili:

@@ -102,25 +102,29 @@ enum UnblockResolver {
         _ track: Track,
         quality: AudioQuality,
         excluding excluded: Set<AudioSourceID> = [],
-        purpose: Purpose = .playback
+        purpose: Purpose = .playback,
+        bypassFailureMemory: Bool = false
     ) async -> Resolution {
         // The quality menu probes tiers on its own budget; it neither
         // joins nor blocks a playback flight.
         if purpose == .qualityOptions {
             return await resolveCore(track, quality: quality,
-                                     excluding: excluded, purpose: purpose)
+                                     excluding: excluded, purpose: purpose,
+                                     bypassFailureMemory: bypassFailureMemory)
         }
         let query = UnblockQuery(track: track)
         let excludedKey = excluded.map(\.rawValue).sorted().joined(separator: ",")
         let officialKey = SettingsManager.officialSourceEnabled ? "official" : "custom"
-        let key = [query.raceKey, quality.rawValue, excludedKey, officialKey]
+        let key = [query.raceKey, quality.rawValue, excludedKey, officialKey,
+                   bypassFailureMemory ? "retry" : "normal"]
             .joined(separator: "|")
         if purpose == .playback {
             await flights.cancelPlaybackFlights(keeping: key)
         }
         let flight = await flights.flight(key: key, purpose: purpose) {
             await resolveCore(track, quality: quality,
-                              excluding: excluded, purpose: purpose)
+                              excluding: excluded, purpose: purpose,
+                              bypassFailureMemory: bypassFailureMemory)
         }
         let result = await flight.task.value
         // A formal cut that joined a prefetch-budget flight keeps
@@ -174,7 +178,8 @@ enum UnblockResolver {
         _ track: Track,
         quality: AudioQuality,
         excluding excluded: Set<AudioSourceID> = [],
-        purpose: Purpose = .playback
+        purpose: Purpose = .playback,
+        bypassFailureMemory: Bool = false
     ) async -> Resolution {
         let query = UnblockQuery(track: track)
         let origin = AudioSourceID(platform: query.origin)
@@ -240,10 +245,12 @@ enum UnblockResolver {
         if let cachedCandidate {
             return await raceCachedAgainstSources(
                 cachedCandidate, ordered: ordered, query: query,
-                quality: quality, purpose: purpose, allowOfficial: allowOfficial)
+                quality: quality, purpose: purpose, allowOfficial: allowOfficial,
+                bypassFailureMemory: bypassFailureMemory)
         }
         let (winner, attempted, raceError) = await race(
-            ordered, query: query, quality: quality, purpose: purpose, initial: nil)
+            ordered, query: query, quality: quality, purpose: purpose, initial: nil,
+            bypassFailureMemory: bypassFailureMemory)
         if let winner {
             await UnblockRaceMemory.shared.recordWin(
                 query: query, sourceID: winner.id,
@@ -270,7 +277,8 @@ enum UnblockResolver {
         query: UnblockQuery,
         quality: AudioQuality,
         purpose: Purpose,
-        allowOfficial: Bool
+        allowOfficial: Bool,
+        bypassFailureMemory: Bool = false
     ) async -> Resolution {
         enum Event {
             case probe(StreamProbe.Result)
@@ -287,7 +295,8 @@ enum UnblockResolver {
         if !ordered.isEmpty {
             tasks.append(Task {
                 let outcome = await race(ordered, query: query, quality: quality,
-                                         purpose: purpose, initial: nil)
+                                         purpose: purpose, initial: nil,
+                                         bypassFailureMemory: bypassFailureMemory)
                 continuation.yield(.race(outcome.0, outcome.1, outcome.2))
             })
         }
@@ -499,7 +508,8 @@ enum UnblockResolver {
         query: UnblockQuery,
         quality: AudioQuality,
         purpose: Purpose,
-        initial: (index: Int, stream: UnblockStream, sourceID: AudioSourceID)?
+        initial: (index: Int, stream: UnblockStream, sourceID: AudioSourceID)?,
+        bypassFailureMemory: Bool = false
     ) async -> (ResolvedAudioSource?, Set<AudioSourceID>, Error?) {
         await withTaskGroup(of: RaceEvent.self) { group in
             for (index, source) in sources.enumerated() {
@@ -525,7 +535,8 @@ enum UnblockResolver {
                         timeout = sourceTimeout
                     }
                     let outcome = await attempt(source, query: query, quality: quality,
-                                                purpose: purpose, timeout: timeout)
+                                                purpose: purpose, timeout: timeout,
+                                                bypassFailureMemory: bypassFailureMemory)
                     return .finished(index, outcome)
                 }
             }
@@ -626,10 +637,15 @@ enum UnblockResolver {
         query: UnblockQuery,
         quality: AudioQuality,
         purpose: Purpose,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        bypassFailureMemory: Bool = false
     ) async -> AttemptOutcome {
         let memory = UnblockRaceMemory.shared
-        if await memory.failureRemembered(sourceID: source.id, query: query, quality: quality) {
+        // Official-refusal second chance: a remembered miss must not
+        // veto the third-party race when the official side just
+        // refused for membership/rights （偶现无会员无法播放）.
+        if !bypassFailureMemory,
+           await memory.failureRemembered(sourceID: source.id, query: query, quality: quality) {
             return AttemptOutcome()
         }
         let started = Date()

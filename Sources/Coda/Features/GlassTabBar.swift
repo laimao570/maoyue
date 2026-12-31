@@ -469,8 +469,14 @@ struct IOSMiniPlayerBar: View {
                 guard let track = player.currentTrack,
                       CoverFallbackResolver.ownCoverURLString(track) == nil
                 else { return }
-                completedCoverURLString =
-                    await CoverFallbackResolver.resolvedCoverURLString(for: track)
+                let resolved = await CoverFallbackResolver.resolvedCoverURLString(for: track)
+                // Bind to the song that asked: a slow completion for the
+                // previous track must never paint onto the current one
+                // (Apple library covers串歌, 2026-12-31).
+                guard !Task.isCancelled,
+                      player.currentTrack?.playbackIdentityKey == track.playbackIdentityKey
+                else { return }
+                completedCoverURLString = resolved
                 publishCapsuleSnapshot()
             }
     }

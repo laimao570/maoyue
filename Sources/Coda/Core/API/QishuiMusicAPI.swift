@@ -44,7 +44,10 @@ enum QishuiError: LocalizedError {
     /// Login and signing failures are the user's to fix and stay as they are.
     var invitesUnblock: Bool {
         switch self {
-        case .previewOnly, .unavailable: return true
+        // business refusals are how Qishui reports 无会员/无版权 on
+        // many tracks; third parties must get their chance before
+        // any error is shown. Login/signer failures stay excluded.
+        case .previewOnly, .unavailable, .business: return true
         default: return false
         }
     }

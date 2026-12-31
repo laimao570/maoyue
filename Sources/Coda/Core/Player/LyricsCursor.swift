@@ -11,11 +11,12 @@ final class LyricsCursor: ObservableObject {
     @Published var activeIndex: Int?
     @Published private(set) var activeIndices: Set<Int> = []
     @Published var seekRevision: UInt = 0 {
-        didSet { restartTransitions() }
+        didSet { restartTransitions(force: true) }
     }
 
     private var clock = LyricPlaybackClock()
     private var lyrics: ParsedLyrics?
+    private var lyricsRevision: UInt = .max
     private var lines: [TimedLyricLine] = []
     private var indicesByID: [String: Int] = [:]
     private var rate: Double = 0
@@ -23,6 +24,9 @@ final class LyricsCursor: ObservableObject {
     private var advanceTime: TimeInterval = 0
     private var timeOffset: TimeInterval = 0
     private var transition: Task<Void, Never>?
+    /// No authored transition remains (song tail / last line):
+    /// stop respawning a task on every 20 ms synchronize.
+    private var transitionsExhausted = false
     private var lastSample = Date.distantPast
 
     /// Larger differences are seeks or stalls and take effect at once.
@@ -35,11 +39,15 @@ final class LyricsCursor: ObservableObject {
         return (lyricTime - (playbackTime + advanceTime)) / rate
     }
 
-    func synchronize(lyrics: ParsedLyrics?, at time: TimeInterval, playing: Bool,
+    func synchronize(lyrics: ParsedLyrics?, revision: UInt = 0, at time: TimeInterval, playing: Bool,
                      rate: Double = 1, duration: TimeInterval = 0,
                      advanceTime: TimeInterval = 0, timeOffset: TimeInterval = 0, sampledAt date: Date = Date()) {
         guard time.isFinite, timeOffset.isFinite else { return }
-        let changed = self.lyrics != lyrics
+        // Revision, not `self.lyrics != lyrics`: ParsedLyrics is a
+        // value type holding every line, so equality walked the
+        // whole song on every 20 ms tick (50 full compares/sec).
+        let changed = revision != lyricsRevision
+        if changed { lyricsRevision = revision }
         let nextRate = playing && rate.isFinite ? max(rate, 0) : 0
         let stateChanged = nextRate != self.rate || advanceTime != self.advanceTime || timeOffset != self.timeOffset
         let previous = LyricPlaybackTimeline.position(
@@ -77,8 +85,11 @@ final class LyricsCursor: ObservableObject {
         self.rate = nextRate
         clock.reanchor(to: anchor, rate: nextRate, at: date)
         let current = publishPosition(at: date)
-        if changed || stateChanged || transition == nil
-            || previous.nextTransitionTime != current.nextTransitionTime {
+        if changed || stateChanged {
+            restartTransitions(force: true)
+        } else if !transitionsExhausted,
+                  transition == nil
+                    || previous.nextTransitionTime != current.nextTransitionTime {
             restartTransitions()
         }
     }
@@ -100,7 +111,8 @@ final class LyricsCursor: ObservableObject {
         return timeUntilFocus(at: next)
     }
 
-    private func restartTransitions() {
+    private func restartTransitions(force: Bool = false) {
+        if force { transitionsExhausted = false }
         transition?.cancel()
         transition = nil
         guard rate > 0, !lines.isEmpty else { return }
@@ -108,7 +120,10 @@ final class LyricsCursor: ObservableObject {
         // projected engine clock again. A seek/pause/source change cancels it.
         transition = Task { [weak self] in
             while !Task.isCancelled {
-                guard let remaining = self?.nextTransitionDelay() else { return }
+                guard let remaining = self?.nextTransitionDelay() else {
+                    self?.transitionsExhausted = true
+                    return
+                }
                 guard remaining > 0 else {
                     await Task.yield()
                     continue
