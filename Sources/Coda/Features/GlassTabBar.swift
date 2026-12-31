@@ -198,6 +198,8 @@ enum PhoneBottomChromeMetrics {
     /// Diameter of the collapsed state's round side buttons.
     static let circleDiameter: CGFloat = 56
     static let capsuleHeight: CGFloat = 56
+    /// Capsule height when scroll-shrunk (56 − 14, matching the old bar).
+    static let shrunkHeight: CGFloat = 42
     /// Expanded tab bar height: 22pt icon + 10pt label, Apple Music rhythm.
     static let tabBarHeight: CGFloat = 56
     /// Gap between the mini capsule and the tab bar under it.
