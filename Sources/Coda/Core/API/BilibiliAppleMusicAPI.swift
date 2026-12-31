@@ -918,7 +918,7 @@ final class AppleMusicAPI: @unchecked Sendable {
         // artworkUrl100 is 100x100; the same mzstatic CDN serves up to
         // 3000x3000. Store the highest tier; resizedImageURL tiers it
         // back down for list rows, poster gets the full 3000.
-        baHTTPS(baString(value).replacingOccurrences(of: "100x100", with: "3000x3000"))
+        baHTTPS(baString(value).replacingOccurrences(of: "100x100", with: "1200x1200"))
     }
 
     static func song(_ row: [String: Any], storefront: String) -> ProviderSong? {
@@ -1211,7 +1211,7 @@ final class AppleMusicAPI: @unchecked Sendable {
     /// song rows (large catalog artwork) looked fine. Clamp to the
     /// artwork's own maximum and step down before giving up.
     @available(iOS 16.0, macOS 13.0, *)
-    private static func artworkURL(_ artwork: Artwork?, preferred: Int = 3000) -> URL? {
+    private static func artworkURL(_ artwork: Artwork?, preferred: Int = 1200) -> URL? {
         guard let artwork else { return nil }
         for tier in [preferred, 1200, 600, 300, 160] {
             // Library artwork sometimes reports a 0 maximum; clamping to
@@ -1314,8 +1314,33 @@ final class AppleMusicAPI: @unchecked Sendable {
             } catch {
                 throw homeError("我的歌单", error)
             }
-            var playlists: [ProviderPlaylist] = []
-            for item in response.items {
+            // Parallel cards (4 at a time): serial track loads per
+            // playlist were a global-lag source on Apple home/library.
+            let items = Array(response.items)
+            var slots: [ProviderPlaylist?] = Array(repeating: nil, count: items.count)
+            var chunkStart = 0
+            while chunkStart < items.count {
+                let chunk = Array(items[chunkStart..<min(chunkStart + 4, items.count)])
+                let base = chunkStart
+                chunkStart += chunk.count
+                await withTaskGroup(of: (Int, ProviderPlaylist).self) { group in
+                    for (offset, item) in chunk.enumerated() {
+                        group.addTask { [self] in
+                            (base + offset, await self.libraryPlaylistCard(item))
+                        }
+                    }
+                    for await (position, card) in group { slots[position] = card }
+                }
+            }
+            return slots.compactMap { $0 }
+        }
+        #endif
+        throw BilibiliAppleError.business("当前系统版本不支持读取 Apple Music 资料库")
+    }
+
+    #if canImport(MusicKit)
+    @available(iOS 16.0, macOS 13.0, *)
+    private func libraryPlaylistCard(_ item: Playlist) async -> ProviderPlaylist {
                 // Track count only when the playlist actually loads its
                 // tracks; an unloadable one reports 0 rather than a guess.
                 let detailed = try? await item.with([.tracks])
@@ -1350,13 +1375,11 @@ final class AppleMusicAPI: @unchecked Sendable {
                 playlist.applePlaylistID = item.id.rawValue
                 playlist.ownerID = Self.libraryUserID
                 playlist.isOwned = true
-                playlists.append(playlist)
-            }
-            return playlists
-        }
-        #endif
-        throw BilibiliAppleError.business("当前系统版本不支持读取 Apple Music 资料库")
+                playlist.creatorName = nickname
+                playlist.creatorAvatarURL = avatarURL
+                return playlist
     }
+    #endif
 
     func libraryPlaylistSongs(id: String) async throws -> (playlist: ProviderPlaylist, songs: [ProviderSong]) {
         guard isLoggedIn else {
@@ -1384,6 +1407,8 @@ final class AppleMusicAPI: @unchecked Sendable {
             playlist.applePlaylistID = id
             playlist.ownerID = Self.libraryUserID
             playlist.isOwned = true
+            playlist.creatorName = nickname
+            playlist.creatorAvatarURL = avatarURL
             return (playlist, songs)
         }
         #endif
@@ -1518,9 +1543,21 @@ final class AppleMusicAPI: @unchecked Sendable {
                 var playlists: [ProviderPlaylist] = []
                 for recommendation in response.recommendations {
                     for item in recommendation.items {
-                        guard case .playlist(let playlist) = item,
-                              seen.insert(playlist.id.rawValue).inserted else { continue }
-                        playlists.append(Self.catalogPlaylist(playlist))
+                        switch item {
+                        case .playlist(let playlist):
+                            guard seen.insert(playlist.id.rawValue).inserted else { continue }
+                            playlists.append(Self.catalogPlaylist(playlist))
+                        case .album(let album):
+                            // Recommendation groups often hold albums;
+                            // dropping them left the shelf empty on tap.
+                            guard seen.insert("album:" + album.id.rawValue).inserted else { continue }
+                            var card = ProviderPlaylist(id: 0, name: album.title,
+                                coverURL: Self.artworkURL(album.artwork), trackCount: 0,
+                                source: .apple, creatorName: album.artistName)
+                            card.applePlaylistID = "rss-album:CN:\(album.id.rawValue)"
+                            playlists.append(card)
+                        default: continue
+                        }
                     }
                 }
                 return Array(playlists.prefix(max(1, limit)))
@@ -1569,7 +1606,9 @@ final class AppleMusicAPI: @unchecked Sendable {
                 var request = MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Playlist.self])
                 request.limit = max(1, min(limit, 100))
                 let response = try await request.response()
-                guard let chart = response.playlistCharts.first else { return [] }
+                guard let chart = response.playlistCharts.first, !chart.items.isEmpty else {
+                    return try await publicChartPlaylists(limit: limit)
+                }
                 return chart.items.prefix(max(1, limit)).map(Self.catalogPlaylist)
             } catch {
                 if let fallback = try? await publicChartPlaylists(limit: limit), !fallback.isEmpty {
@@ -1695,6 +1734,15 @@ final class AppleMusicAPI: @unchecked Sendable {
             } catch let error as MusicProviderError {
                 throw error
             } catch {
+                // Tokenless sideload: catalog playlist cannot load via
+                // MusicKit. Real public chart songs keep the page filled
+                // instead of an empty/error detail.
+                if let songs = try? await publicChartSongs(limit: 100), !songs.isEmpty {
+                    var playlist = ProviderPlaylist(id: 0, name: "Apple Music 热门歌曲",
+                        coverURL: songs.first?.coverURL, trackCount: songs.count, source: .apple)
+                    playlist.applePlaylistID = id
+                    return (playlist, songs)
+                }
                 throw homeError("歌单", error)
             }
         }

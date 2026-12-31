@@ -603,6 +603,7 @@ extension String {
     }
     func resizedImageURL(_ size: Int) -> URL? {
         guard size > 0, var components = URLComponents(string: self) else { return nil }
+        if components.scheme == "file" { return URL(string: self) }
         if components.scheme == "http" { components.scheme = "https" }
         let host = components.host?.lowercased() ?? ""
         // Each platform CDN has its own size token; asking for the wrong
@@ -665,7 +666,7 @@ extension String {
             // search token may still step up to the catalog 1200 tier.
             let token = components.path.range(of: #"\d+(?=x\d+bb\.)"#, options: .regularExpression)
                 .flatMap { Int(components.path[$0]) } ?? size
-            let px = Swift.min(size, Swift.max(token, 1200), 3000)
+            let px = Swift.min(size, Swift.max(token, 1200), 1200)
             components.path = components.path.replacingOccurrences(
                 of: #"\d+x\d+(bb\.)"#, with: "\(px)x\(px)$1", options: .regularExpression)
             components.fragment = "coda-image-pixels=\(size)"

@@ -10,6 +10,10 @@ import SwiftUI
 /// 顶部「完成」由呈现方（Home/Library/Search 的 sheet）提供。
 /// 只重排呈现：原有设置项一项不丢，视频里Meowlody没有的功能不放假入口。
 struct SettingsView: View {
+    /// Phone tab （洋洋 2026-12-31): the search field moves up beside the
+    /// 「设置」 title instead of sitting full-width under it. The tab host
+    /// then skips its own title row and this view renders title + search.
+    var showsPhoneTitleWithSearch = false
     @EnvironmentObject private var settings: SettingsManager
     @EnvironmentObject private var account: AccountStore
     @StateObject private var accountsPresentation = MusicAccountsPresentation()
@@ -57,6 +61,9 @@ struct SettingsView: View {
     var body: some View {
         settingsForm
             .accessibilityIdentifier("settingsForm")
+            .modifier(SettingsPhoneTitleSearch(
+                isEnabled: showsPhoneTitleWithSearch,
+                searchText: $settingsSearchText))
             .preferredColorScheme(settings.appearance.preferredColorScheme)
             #if os(iOS)
             .background {
@@ -89,12 +96,14 @@ struct SettingsView: View {
                 // 最上面说明（洋洋定版）：大标题没有箭头，点标题即可展开/收起，
                 // 说明放在最上面、外观、歌词与交互等大标题之前，先说清怎么点。
                 Section {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField("搜索设置", text: $settingsSearchText)
-                            .textFieldStyle(.plain)
-                            .autocorrectionDisabled()
+                    if !showsPhoneTitleWithSearch {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("搜索设置", text: $settingsSearchText)
+                                .textFieldStyle(.plain)
+                                .autocorrectionDisabled()
+                        }
                     }
                     Text("点大标题展开，再点收起；点行标题看解释。")
                         .font(.footnote)
@@ -1397,3 +1406,73 @@ private struct SettingsAppearanceOverride: UIViewControllerRepresentable {
 }
 #endif
 
+
+/// Phone settings header （洋洋 2026-12-31): 「设置」 title on the left,
+/// the settings search field as a capsule on its right, same row and
+/// same metrics as the other tabs' 34pt title row. Off (iPad / Mac /
+/// sheet presentations) the form keeps its own full-width search row.
+private struct SettingsPhoneTitleSearch: ViewModifier {
+    let isEnabled: Bool
+    @Binding var searchText: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if isEnabled {
+            content
+                .navigationTitle("")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("设置")
+                            .font(.system(size: 34, weight: .bold))
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        searchCapsule
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+
+    #if os(iOS)
+    private var searchCapsule: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.secondary)
+            TextField("搜索设置", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: 230)
+        .frame(height: 38)
+        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.18), lineWidth: 0.75))
+    }
+    #endif
+}

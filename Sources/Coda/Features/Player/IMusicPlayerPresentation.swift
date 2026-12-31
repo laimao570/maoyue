@@ -986,11 +986,11 @@ final class IMusicCapsuleFlight {
         coverDiameter = startCoverDiameter + (36 - startCoverDiameter) * blend
         layout(in: frame.size)
         lightBlur.alpha = 1
-        darkBlur.alpha = blend
+        darkBlur.alpha = blend * 0.45
         // Opaque-enough body under the glass: clear glass alone let
         // the card text ghost through the clone mid-flight.
         view.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.72)
-            .blended(with: UIColor.black.withAlphaComponent(0.55), by: blend)
+            .blended(with: UIColor.black.withAlphaComponent(0.26), by: blend)
         fill.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.16)
             .blended(with: UIColor.white.withAlphaComponent(0.16), by: blend)
         titleLabel.textColor = UIColor.label.blended(with: .white, by: blend)
@@ -1350,10 +1350,10 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                 // the capsule; the clone carries the shared
                 // element back to the mini capsule. No scaled-down
                 // duplicate controls, no homepage through the card.
-                let scale = capsuleDragBaseScale * (1 - 0.05 * pose.progress)
+                let scale = capsuleDragBaseScale * (1 - 0.03 * pose.progress)
                 view.transform = CGAffineTransform(
                     translationX: 0,
-                    y: capsuleDragBaseY + min(translation, window.bounds.height) * 0.6)
+                    y: capsuleDragBaseY + min(translation, window.bounds.height) * 0.85)
                     .scaledBy(x: scale, y: scale)
                 if let capsuleDragFromFrame, let capsuleMiniFrame {
                     capsuleFlight?.pose(
@@ -1800,6 +1800,23 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         if opening {
             player.transform = .identity
             player.frame = frame
+            // Start pose BEFORE entering the container: adding first
+            // and transforming after let UIKit present one identity
+            // frame, so opening read as no animation at all while
+            // dismissal (already on screen) animated fine.
+            let openingStyle = IMusicPresentationMetrics.transitionStyle
+            if SettingsManager.shared.progressBarStyle == .aweCapsule,
+               !UIAccessibility.isReduceMotionEnabled {
+                player.transform = CGAffineTransform(
+                    translationX: 0,
+                    y: frame.height * CGFloat(openingStyle.cardTravelFactor))
+                    .scaledBy(x: CGFloat(openingStyle.cardStartScale),
+                              y: CGFloat(openingStyle.cardStartScale))
+                player.alpha = CGFloat(openingStyle.cardStartAlpha)
+                player.clipsToBounds = true
+                player.layer.cornerCurve = .continuous
+                player.layer.cornerRadius = CGFloat(openingStyle.cardCornerRadius)
+            }
             container.addSubview(player)
         }
         // Force the SwiftUI tree to lay out now so the inside

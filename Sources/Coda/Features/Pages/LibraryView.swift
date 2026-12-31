@@ -774,7 +774,10 @@ struct LibraryView: View {
                 // Every platform gets its own label; previously only the
                 // largest share was named, so the other coloured segments
                 // had no percentage next to them.
-                HStack(spacing: 8) {
+                // Nine platforms in one row truncated (网易云… QQ9%);
+                // wrap into rows so every label shows in full.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8, alignment: .leading)],
+                          alignment: .leading, spacing: 4) {
                     ForEach(stats, id: \.provider.id) { item in
                         HStack(spacing: 3) {
                             Circle()
@@ -784,10 +787,9 @@ struct LibraryView: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    Spacer(minLength: 0)
                 }
             }
         }

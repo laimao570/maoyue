@@ -1028,8 +1028,7 @@ public struct IOSMainWindow: View {
                 }
                 if visitedTabs.contains(.settings) {
                     tabStack(.settings) {
-                        SettingsView()
-                            .appRootNavigationTitle(String(localized: "设置"))
+                        SettingsView(showsPhoneTitleWithSearch: true)
                             .modifier(PhoneTabBottomClearance())
                     }
                     .opacity(selectedTab == .settings ? 1 : 0)

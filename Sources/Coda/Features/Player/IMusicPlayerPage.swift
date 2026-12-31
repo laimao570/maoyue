@@ -1256,14 +1256,14 @@ struct IMusicPlayerPage: View {
             } label: {
                 accessoryGlyph(showLyricsOnMobile && !queuePageVisible ? "quote.bubble.fill" : "quote.bubble",
                                isActive: showLyricsOnMobile && !queuePageVisible,
-                               crispRing: true)
+                               bareIcon: true)
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(showLyricsOnMobile && !queuePageVisible ? "返回歌曲页" : "显示同步歌词")
             .accessibilityAddTraits(showLyricsOnMobile && !queuePageVisible ? .isSelected : [])
             .accessibilityIdentifier("showSynchronizedLyrics")
 
-            IMusicRoutePickerButton(diameter: 44, glyphSize: 20, tint: IMusicPlayerPalette.highlight, background: .clear, ringBackground: true)
+            IMusicRoutePickerButton(diameter: 44, glyphSize: 20, tint: IMusicPlayerPalette.highlight, background: .clear, bareIcon: true)
                 .frame(maxWidth: .infinity)
 
             Button {
@@ -1274,7 +1274,7 @@ struct IMusicPlayerPage: View {
                 withAnimation(pageAnimation) { showQueueOnMobile.toggle() }
                 if !showQueueOnMobile, showLyricsOnMobile { scheduleLyricsControlsAutoHide() }
             } label: {
-                accessoryGlyph("list.bullet", isActive: showQueueOnMobile, crispRing: true)
+                accessoryGlyph("list.bullet", isActive: showQueueOnMobile, bareIcon: true)
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("播放队列")
@@ -1282,50 +1282,50 @@ struct IMusicPlayerPage: View {
 
         }
         // No GlassEffectContainer here any more: the bottom three
-        // (lyrics / AirPlay / queue) are fill-free stroke rings, so
-        // there is no glass left to fuse and no container lighting
-        // pass over the animated backdrop (卡顿治理 C).
+        // (lyrics / AirPlay / queue) are bare icons — no outer
+        // circle, no fill, no glass — so there is nothing to fuse
+        // and no container lighting pass over the animated
+        // backdrop (卡顿治理 C).
         .frame(maxWidth: 360)
     }
 
-    /// `crispRing` is the bottom-row treatment (lyrics / queue, and
-    /// AirPlay via `RoutePickerSurface`): no fill and no glass at
-    /// all — just a 1pt stroke ring around a semibold glyph. Each
+    /// `bareIcon` is the bottom-row treatment (lyrics / queue, and
+    /// AirPlay via `IMusicRoutePickerButton`): icon only — no
+    /// outer circle, no fill and no glass at all, just a semibold
+    /// glyph (洋洋哥哥 2026-12-31: 下面按钮把外圆去掉). Each
     /// `liquidGlass(.clearInteractive)` disc was a backdrop-sampling
     /// layer plus a halo stroke with a radius-7 glow shadow behind
     /// it; three of those over the animated backdrop re-sampled
     /// every frame (卡) and the refracted rim + glyph shadow read
-    /// as 糊. A plain vector ring samples nothing, stays razor
-    /// sharp, and press feedback still comes from `.pressable`.
+    /// as 糊. A bare glyph samples nothing, stays razor sharp,
+    /// and press feedback still comes from `.pressable`. The 44pt
+    /// frame / hit area and the active dot underneath stay, so
+    /// positions and tap targets do not move.
     /// Queue-page shuffle/repeat keep the glass disc (unchanged).
     private func accessoryGlyph(_ systemName: String, isActive: Bool,
-                                crispRing: Bool = false) -> some View {
+                                bareIcon: Bool = false) -> some View {
         let glyph = VStack(spacing: 3) {
             Image(systemName: systemName)
                 // Semibold, not bold, on the bottom row: bold
                 // strokes at 20pt close up quote.bubble/list.bullet
                 // counters and merge into a blob (糊 feedback).
-                .font(.system(size: 20, weight: crispRing ? .semibold : .bold))
+                .font(.system(size: 20, weight: bareIcon ? .semibold : .bold))
                 .foregroundStyle(isActive ? IMusicPlayerPalette.glow
                                           : IMusicPlayerPalette.highlight)
                 // No shadow on the bottom row: the old radius-2
-                // black shadow smeared every glyph edge. The ring
-                // plus full-strength highlight carries contrast.
-                .shadow(color: crispRing ? .clear : .black.opacity(0.45),
-                        radius: crispRing ? 0 : 2, y: crispRing ? 0 : 1)
+                // black shadow smeared every glyph edge. The bare
+                // glyph at full-strength highlight carries contrast.
+                .shadow(color: bareIcon ? .clear : .black.opacity(0.45),
+                        radius: bareIcon ? 0 : 2, y: bareIcon ? 0 : 1)
             Circle()
                 .fill(isActive ? IMusicPlayerPalette.glow : Color.clear)
                 .frame(width: 4, height: 4)
         }
         .frame(width: 44, height: 44)
         return Group {
-            if crispRing {
-                glyph.overlay {
-                    Circle().strokeBorder(
-                        isActive ? IMusicPlayerPalette.glow.opacity(0.9)
-                                 : IMusicPlayerPalette.highlight.opacity(0.55),
-                        lineWidth: 1)
-                }
+            if bareIcon {
+                // Icon only: no outer circle / ring / fill.
+                glyph
             } else {
                 glyph.liquidGlass(.clearInteractive,
                                   tint: Theme.ColdGlass.glow.opacity(0.05),
@@ -3444,6 +3444,10 @@ struct IMusicScrubber: View {
     @State private var dragTrackID: Int?
     /// Previous drag position, for the chorus-crossing haptic.
     @State private var lastDragProgress: Double?
+    /// Touch began on the capsule heart: scrubbing must not steal it.
+    @State private var dragStartedOnHeart = false
+    /// Vertical pull-down took over: end without seeking.
+    @State private var dragYieldedToPullDown = false
     @State private var availableQualities: [AudioQualityOption] = []
     @State private var isLoadingQualities = true
     /// In-flight quality probe, so a track or serving-source change can
@@ -3652,10 +3656,33 @@ struct IMusicScrubber: View {
                 .animation(isDragging ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: isDragging)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .highPriorityGesture(
+                // Simultaneous, not high-priority: high priority on the
+                // whole bar starved the capsule heart button inside it,
+                // so tapping 收藏 seeked instead of liking (2026-12-31).
+                .simultaneousGesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             guard player.duration > 0, width > 0 else { return }
+                            if !isDragging && !dragStartedOnHeart && !dragYieldedToPullDown {
+                                // Heart zone (right 56pt of 胶囊唱片):
+                                // leave the touch to the heart button.
+                                if settings.progressBarStyle == .aweCapsule,
+                                   value.startLocation.x > width - 56 {
+                                    dragStartedOnHeart = true
+                                    return
+                                }
+                            }
+                            if dragStartedOnHeart { return }
+                            // Pull-down wins over scrubbing: a mostly
+                            // vertical drag dismisses the page, it must
+                            // not also seek / flash the bar black.
+                            if abs(value.translation.height) > 18,
+                               abs(value.translation.height) > abs(value.translation.width) * 1.25 {
+                                dragYieldedToPullDown = true
+                                if isDragging { cancelScrubbing() }
+                                return
+                            }
+                            if dragYieldedToPullDown { return }
                             if !isDragging {
                                 dragTrackID = player.currentTrack?.id
                                 isDragging = true
@@ -3683,6 +3710,7 @@ struct IMusicScrubber: View {
                             withTransaction(Transaction(animation: nil)) { dragProgress = newProgress }
                         }
                         .onEnded { _ in
+                            defer { dragStartedOnHeart = false; dragYieldedToPullDown = false }
                             if isDragging, dragTrackID == player.currentTrack?.id {
                                 onSeek?()
                                 player.seek(to: dragProgress) {
@@ -4226,10 +4254,10 @@ struct IMusicRoutePickerButton: View {
     var request = 0
     var tint: Color = .white.opacity(0.8)
     var background: Color = .white.opacity(0.1)
-    /// Fill-free 1pt stroke ring instead of the flat fill (player
-    /// page bottom row; same crisp treatment as its neighbours —
-    /// no glass sampling layer, no halo shadow).
-    var ringBackground = false
+    /// Bare icon: no outer circle / ring / fill at all (player
+    /// page bottom row; same treatment as its neighbours — no
+    /// glass sampling layer, no halo shadow).
+    var bareIcon = false
 
     @State private var isAirPlayActive = false
     @State private var isPressed = false
@@ -4238,8 +4266,7 @@ struct IMusicRoutePickerButton: View {
     var body: some View {
         IMusicRoutePickerRepresentable(request: request)
             .frame(width: diameter, height: diameter)
-            .modifier(RoutePickerSurface(ring: ringBackground,
-                                         active: isAirPlayActive,
+            .modifier(RoutePickerSurface(bare: bareIcon,
                                          fill: background))
             // The picker is a UIView, so no ButtonStyle reaches
             // it; mirror the unified press (0.97 + light haptic)
@@ -4270,10 +4297,10 @@ struct IMusicRoutePickerButton: View {
                 // 1.0.2 size fix).
                 // Semibold, not bold, and no shadow: airplayaudio's
                 // concentric arcs merge into a white blob at bold
-                // weight in a 44pt disc, and the old radius-2 black
-                // shadow glued the arcs together (bottom-row "糊"
-                // feedback). Full-strength tint on a fill-free ring
-                // keeps the arcs separated and high-contrast.
+                // weight, and the old radius-2 black shadow glued
+                // the arcs together (bottom-row "糊" feedback).
+                // Full-strength tint as a bare icon (no outer
+                // circle) keeps the arcs separated and high-contrast.
                 Image(systemName: "airplayaudio")
                     .font(.system(size: glyphSize, weight: .semibold))
                     .foregroundStyle(isAirPlayActive ? IMusicPlayerPalette.glow : tint)
@@ -4299,23 +4326,17 @@ struct IMusicRoutePickerButton: View {
 }
 
 private struct RoutePickerSurface: ViewModifier {
-    let ring: Bool
-    var active = false
+    let bare: Bool
     let fill: Color
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if ring {
-            // Same fill-free ring as the flanking bottom-row
-            // buttons: one crisp 1pt stroke, zero glass sampling,
-            // zero halo shadow. Ring turns glow while AirPlay is
-            // the current route, matching the glyph.
-            content.overlay {
-                Circle().strokeBorder(
-                    active ? IMusicPlayerPalette.glow.opacity(0.9)
-                           : IMusicPlayerPalette.highlight.opacity(0.55),
-                    lineWidth: 1)
-            }
+        if bare {
+            // Bare icon like the flanking bottom-row buttons:
+            // no outer circle, zero glass sampling, zero halo
+            // shadow. The glyph itself turns glow while AirPlay
+            // is the current route.
+            content
         } else {
             content.background(fill, in: Circle())
         }

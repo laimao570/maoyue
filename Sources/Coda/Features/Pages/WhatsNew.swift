@@ -51,6 +51,18 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.9", date: "2026-12-31", sections: [
+            Section(kind: .fixed, items: [
+                "胶囊下拉不再黑一下，进入播放页也有动画了。",
+                "点进度条上的爱心能正常收藏了，不会再变成改进度。",
+                "我的页听歌占比九家完整显示，不再截断。",
+                "Apple Music 推荐点开有内容了，歌单封面和下方头像补齐。",
+            ]),
+            Section(kind: .improved, items: [
+                "设置搜索框移到「设置」右边；播放页下方三按钮去掉外圆只留图标。",
+                "歌单并行加载，全局更流畅，胶囊动效更丝滑。",
+            ]),
+        ]),
         Entry(version: "1.4.8", date: "2026-12-31", sections: [
             Section(kind: .fixed, items: [
                 "切底栏标签不再卡顿重影，点哪页瞬间到哪页。",
