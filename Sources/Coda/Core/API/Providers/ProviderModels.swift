@@ -284,12 +284,12 @@ struct ProviderPlaylist: Identifiable, Hashable, Codable, Sendable {
     /// 歌单来源（网易云 / QQ音乐），非网易云歌单用对应接口加载
     let source: ProviderSongSource
 
-    init(id: Int, name: String, coverURL: URL?, trackCount: Int = 0, source: ProviderSongSource = .netease) {
+    init(id: Int, name: String, coverURL: URL?, trackCount: Int = 0, source: ProviderSongSource = .netease, creatorName: String = "") {
         self.id = id
         self.name = name
         self.coverURL = coverURL
         self.trackCount = trackCount
-        self.creatorName = ""
+        self.creatorName = creatorName
         self.specialType = 0
         self.source = source
     }
@@ -340,6 +340,22 @@ struct KugouTopInfo: Identifiable, Hashable {
 }
 
 // MARK: - 歌曲评论
+
+extension ProviderSong {
+    /// Same song with a completed cover (identity/source untouched),
+    /// for library songs whose own artwork did not load.
+    func withCoverURL(_ coverURL: URL?) -> ProviderSong {
+        ProviderSong(id: id, name: name, artists: artists, album: album,
+                     coverURL: coverURL, duration: duration, source: source,
+                     qqMid: qqMid, qqMediaMid: qqMediaMid, qqAlbumMID: qqAlbumMID,
+                     qqArtistReferences: qqArtistReferences,
+                     kugouHash: kugouHash, kugouAlbumAudioId: kugouAlbumAudioId,
+                     kugouMixSongID: kugouMixSongID, kugouAlbumId: kugouAlbumId,
+                     kugouQualityHashes: kugouQualityHashes, qishui: qishui,
+                     bodian: bodian, kuwo: kuwo, migu: migu, bilibili: bilibili,
+                     apple: apple, fee: fee)
+    }
+}
 
 struct ProviderSongComment: Identifiable, Hashable {
     let id: Int

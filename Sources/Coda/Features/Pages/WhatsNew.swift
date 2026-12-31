@@ -51,6 +51,20 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.7", date: "2026-12-31", sections: [
+            Section(kind: .fixed, items: [
+                "Apple Music 首页能加载了：拿不到令牌时用公开榜单和本机历史兜底，不再整页报错。",
+                "胶囊过渡更丝滑，不再透字重影；歌单大海报和 Apple 歌曲封面都能出图了。",
+                "小组件跟得上了，切歌暂停马上刷新。",
+            ]),
+            Section(kind: .improved, items: [
+                "底栏照 Apple Music 重做：主页、搜索、设置、我的，上滑收起下滑展开小字。",
+                "右上角功能去掉页面上移，雾蒙蒙换液态玻璃；账号只在我的页，可自选头像昵称。",
+            ]),
+            Section(kind: .added, items: [
+                "小组件大海报加切歌过渡和律动柱。",
+            ]),
+        ]),
         Entry(version: "1.4.6", date: "2026-12-31", sections: [
             Section(kind: .fixed, items: [
                 "Apple Music 歌单有封面了，首页推荐能刷出来，账号显示订阅会员徽章。",

@@ -15,6 +15,16 @@ struct QishuiHomeView: View {
     #endif
     private let layout = PhonePageLayout()
 
+    /// Phone home matches the other platforms' 主页 (large title +
+    /// avatar top-right, content right under the title).
+    private var isPhoneHome: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         ScenePreservingScrollView {
             LazyVStack(alignment: .leading, spacing: HomeLayout.sectionSpacing) {
@@ -23,11 +33,20 @@ struct QishuiHomeView: View {
                 HomeDiscoverySections(model: discovery, songRows: false)
                 PlayerClearanceSpacer()
             }
-            .pageHeaderTopPadding(layout.contentInset)
+            .pageHeaderTopPadding(isPhoneHome ? 4 : layout.contentInset)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.LikedMusic.background(colorScheme))
-        .appRootNavigationTitle(String(localized: "推荐"))
+        .appRootNavigationTitle(String(localized: isPhoneHome ? "主页" : "推荐"))
+        #if os(iOS)
+        .toolbar {
+            if isPhoneHome {
+                ToolbarItem(placement: .primaryAction) {
+                    HomeAvatarButton()
+                }
+            }
+        }
+        #endif
         #if os(macOS)
         .task {
             let icons = await ListeningModeIcons.thumbnails.value

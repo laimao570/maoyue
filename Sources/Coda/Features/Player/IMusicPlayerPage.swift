@@ -3344,7 +3344,16 @@ struct AweCapsuleBar: View {
                     .frame(width: geo.size.width * min(max(progress, 0), 1))
                     .animation(.linear(duration: 0.25), value: progress)
                 HStack(spacing: 11) {
-                    CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
+                    // Own cover first, strict cross-platform completion
+                    // when the track arrived coverless (Apple library
+                    // songs) — the progress bar's left cover must show.
+                    Group {
+                        if let track = player.currentTrack {
+                            TrackArtworkImage(track: track, size: 128)
+                        } else {
+                            CachedAsyncImage(url: nil)
+                        }
+                    }
                         .aspectRatio(1, contentMode: .fit)
                         .frame(width: 36, height: 36)
                         .fixedSize()

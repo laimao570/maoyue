@@ -434,9 +434,16 @@ struct PlaylistDetailHero<Actions: View>: View {
                 HStack(spacing: Theme.Spacing.small) {
                     if showsAvatar {
                         CachedAsyncImage(url: avatarURL?.resizedImageURL(320), animated: false) {
-                            Image(systemName: "person.crop.circle.fill")
-                                .resizable()
-                                .foregroundStyle(.secondary)
+                            // Apple Music gives no avatar: pink note
+                            // mark, never the grey person (2026-12-31).
+                            if subtitle.contains("Apple Music") {
+                                AccountAvatarPlaceholder(provider: .apple,
+                                                         nickname: subtitle, size: 40)
+                            } else {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .resizable()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .frame(width: 40, height: 40)
                         .clipShape(Circle())

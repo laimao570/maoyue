@@ -295,7 +295,10 @@ struct MainWindow: View {
                 path = []
                 compactLibraryVisible = true
             } else {
-                selectSidebarItem(tab == .home ? .home : .search)
+                // Compact bar has no settings tab; map it anyway so the
+                // phone's four-tab enum can never land on the wrong page.
+                selectSidebarItem(tab == .home ? .home
+                                  : tab == .settings ? .settings : .search)
             }
         })
     }

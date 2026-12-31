@@ -36,9 +36,17 @@ enum CoverFallbackResolver {
         let artist = track.artists.first?.name ?? ""
         guard !track.name.isEmpty, !artist.isEmpty else { return nil }
         let query = "\(track.name) \(artist)"
+        let isAppleTrack = track.platformSong?.source == .apple
 
-        // NetEase
-        if let result = try? await NeteaseAPI.search(query, type: .songs, limit: 10),
+        // Apple catalog first for Apple library songs: their own
+        // artwork often never loads from MusicKit (sparse playlist
+        // tracks), and the catalog cover is the same release's art.
+        if isAppleTrack {
+            if let cover = await appleCatalogCover(query: query, track: track) {
+                return cover
+            }
+            if Task.isCancelled { return nil }
+        } else if let result = try? await NeteaseAPI.search(query, type: .songs, limit: 10),
            let songs = result.songs {
             let candidates = songs.compactMap { song -> (score: Int, cover: String)? in
                 guard let cover = song.album.picUrl, !cover.isEmpty,
@@ -61,7 +69,19 @@ enum CoverFallbackResolver {
         if let songs = try? await KugouMusicAPI.shared.searchSongs(keyword: query, limit: 10) {
             if let cover = bestProviderCover(songs, track: track) { return cover }
         }
+        if Task.isCancelled { return nil }
+
+        // Apple catalog last for non-Apple tracks.
+        if !isAppleTrack {
+            return await appleCatalogCover(query: query, track: track)
+        }
         return nil
+    }
+
+    private static func appleCatalogCover(query: String, track: Track) async -> String? {
+        guard let songs = try? await AppleMusicAPI.shared.searchSongs(keyword: query, limit: 10)
+        else { return nil }
+        return bestProviderCover(songs, track: track)
     }
 
     private static func bestProviderCover(_ songs: [ProviderSong], track: Track) -> String? {
@@ -82,18 +102,29 @@ enum CoverFallbackResolver {
 
     static func accepts(title: String, artists: String, album: String,
                         duration: TimeInterval, track: Track) -> Bool {
-        guard MotionCoverMatcher.titleMatches(title, track.name),
-              let mainArtist = track.artists.first?.name,
+        accepts(title: title, artists: artists, album: album, duration: duration,
+                ownTitle: track.name, ownArtist: track.artists.first?.name ?? "",
+                ownAlbum: track.album.name, ownDuration: track.duration)
+    }
+
+    /// Strict same-song test shared with the Apple library enrichment:
+    /// title + main artist + variant markers + duration must agree.
+    static func accepts(title: String, artists: String, album: String,
+                        duration: TimeInterval, ownTitle: String,
+                        ownArtist: String, ownAlbum: String,
+                        ownDuration: TimeInterval) -> Bool {
+        guard !ownArtist.isEmpty,
+              MotionCoverMatcher.titleMatches(title, ownTitle),
               artists.split(separator: "/").contains(where: {
                   MotionCoverMatcher.artistMatches(
-                      String($0).trimmingCharacters(in: .whitespaces), mainArtist)
+                      String($0).trimmingCharacters(in: .whitespaces), ownArtist)
               }),
               !MotionCoverMatcher.variantMismatch(
                   candidateTitle: title, candidateAlbum: album,
-                  ownTitle: track.name, ownAlbum: track.album.name)
+                  ownTitle: ownTitle, ownAlbum: ownAlbum)
         else { return false }
-        if track.duration > 0, duration > 0 {
-            return abs(duration - track.duration) <= 5
+        if ownDuration > 0, duration > 0 {
+            return abs(duration - ownDuration) <= 5
         }
         return true
     }
@@ -101,22 +132,26 @@ enum CoverFallbackResolver {
 
 
 /// Session cache for completed covers: one search per missing-cover song,
-/// shared by every row showing it; misses are remembered for the session
-/// so scrolling back does not re-search the same song.
+/// shared by every row showing it. Hits are kept for the session; misses
+/// are retried after a minute — a transient network/token failure used
+/// to grey a song's cover on every surface until relaunch.
 actor CoverCompletionCache {
     static let shared = CoverCompletionCache()
-    private var results: [String: String?] = [:]
+    private var results: [String: (value: String?, at: Date)] = [:]
     private var inflight: [String: Task<String?, Never>] = [:]
 
     func cover(for track: Track) async -> String? {
         let key = track.playbackIdentityKey
-        if let hit = results[key] { return hit }
+        if let hit = results[key],
+           hit.value != nil || Date().timeIntervalSince(hit.at) < 60 {
+            return hit.value
+        }
         if let task = inflight[key] { return await task.value }
         let task = Task { await CoverFallbackResolver.crossPlatformCoverURLString(for: track) }
         inflight[key] = task
         let value = await task.value
         inflight[key] = nil
-        results[key] = value
+        results[key] = (value, Date())
         return value
     }
 }

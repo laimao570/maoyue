@@ -56,7 +56,13 @@ private struct DockedPlayerBar: View {
             #endif
         } label: {
             HStack(spacing: Theme.Spacing.control) {
-                CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
+                Group {
+                    if let track = player.currentTrack {
+                        TrackArtworkImage(track: track, size: 128)
+                    } else {
+                        CachedAsyncImage(url: nil)
+                    }
+                }
                     .modifier(PlayerArtworkFrame(size: 40, style: .dock))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentTrack?.name ?? String(localized: "未在播放"))

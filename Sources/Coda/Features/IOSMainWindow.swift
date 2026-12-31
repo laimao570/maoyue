@@ -780,6 +780,8 @@ public struct IOSMainWindow: View {
 
     @State private var showLogin = false
     @State private var homePath: [Destination] = []
+    @State private var searchPath: [Destination] = []
+    @State private var settingsPath: [Destination] = []
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
 
@@ -793,7 +795,7 @@ public struct IOSMainWindow: View {
             .environmentObject(player)
             .environmentObject(account)
         .onChange(of: account.sessionRevision) { _ in
-            homePath = []; libraryPath = []; iPadPath = []
+            homePath = []; searchPath = []; settingsPath = []; libraryPath = []; iPadPath = []
         }
             .environmentObject(settings)
             .environmentObject(toasts)
@@ -995,20 +997,27 @@ public struct IOSMainWindow: View {
         .modifier(ToastOverlay())
     }
 
-    /// Phone interface (every iOS version): two swipeable pages —
-    /// 推荐 (HomeView) and 音乐库 (LibraryView, the existing 我的 page
-    /// with playlists, collections, account and the settings gear) —
-    /// under the Safari-style bottom bar (round 推荐 / 音乐库 glass
-    /// buttons around the mini-player capsule). 探索 is no longer a
-    /// page of its own: swiping the capsule up pushes SearchView (search
-    /// field + 精选 shelves, its own settings gear included) onto the
-    /// current stack, so no entry is lost. Settings stay where they
-    /// were: the gear in each page's toolbar, arrangement untouched.
+    /// Phone interface (every iOS version), Apple Music interaction
+    /// （洋洋 2026-12-31): four swipeable tab pages — 主页 / 搜索 / 设置 /
+    /// 我的 — under the mini-player capsule + tab bar. Scrolling a page
+    /// up collapses the tab bar to current-page button + capsule +
+    /// search button; scrolling back down expands the labels. Search is
+    /// reached only from the tab bar (the old capsule swipe-up entry is
+    /// gone) and settings is a tab page, not a toolbar sheet. The
+    /// player cover still covers the whole bar while it is open.
     private var tabInterface: some View {
         ZStack(alignment: .bottom) {
             TabView(selection: $selectedTab) {
                 tabStack(.home) { HomeView() }
                     .tag(IOSTab.home)
+                tabStack(.search) { SearchView(query: "") }
+                    .tag(IOSTab.search)
+                tabStack(.settings) {
+                    SettingsView()
+                        .appRootNavigationTitle(String(localized: "设置"))
+                        .modifier(PhoneTabBottomClearance())
+                }
+                .tag(IOSTab.settings)
                 tabStack(.library) { LibraryView(showLogin: $showLogin) }
                     .tag(IOSTab.library)
             }
@@ -1023,11 +1032,16 @@ public struct IOSMainWindow: View {
                 transitionNamespace: nowPlayingTransition,
                 reduceMotion: reduceMotion,
                 onReselect: popToRoot,
-                onOpenExplore: { openDestination(.search("")) },
                 onTwoFingerLongPress: { showQuickPanel = true }
             )
         }
         .environment(\.bottomBarShrinkTracker, bottomBarShrink)
+        .environment(\.selectPhoneTab) { tab in
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                          : .spring(response: 0.35, dampingFraction: 0.82)) {
+                selectedTab = tab
+            }
+        }
         .onChange(of: selectedTab) { _ in bottomBarShrink.reset() }
         .onChange(of: settings.bottomBarScrollShrinkEnabled) { enabled in
             if !enabled { bottomBarShrink.reset() }
@@ -1037,8 +1051,9 @@ public struct IOSMainWindow: View {
     private func popToRoot(_ tab: IOSTab) {
         switch tab {
         case .home: homePath = []
+        case .search: searchPath = []
+        case .settings: settingsPath = []
         case .library: libraryPath = []
-        case .search: break // compact windows only; the phone has no search page
         }
     }
 
@@ -1067,7 +1082,9 @@ public struct IOSMainWindow: View {
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
         switch tab {
-        case .home, .search: return $homePath
+        case .home: return $homePath
+        case .search: return $searchPath
+        case .settings: return $settingsPath
         case .library: return $libraryPath
         }
     }
@@ -1075,8 +1092,10 @@ public struct IOSMainWindow: View {
 
 /// Observes the shrink tracker in isolation so hint updates during a
 /// scroll re-render only the bottom bar, not the whole window. Owns the
-/// manual shrink state: capsule swipe down shrinks, swipe up expands a
-/// shrunk bar first and only opens 探索 once expanded (Safari order).
+/// manual shrink state: capsule swipe down collapses the tab bar,
+/// swipe up (or tapping the collapsed current-page button) expands it.
+/// Scrolling any tab page up collapses it the same way, scrolling back
+/// down or reaching the top expands it (BottomBarShrinkPolicy).
 private struct PhoneBottomChromeHost: View {
     @ObservedObject var tracker: BottomBarShrinkTracker
     @Binding var selection: IOSTab
@@ -1086,7 +1105,6 @@ private struct PhoneBottomChromeHost: View {
     let transitionNamespace: Namespace.ID
     let reduceMotion: Bool
     let onReselect: (IOSTab) -> Void
-    let onOpenExplore: () -> Void
     let onTwoFingerLongPress: () -> Void
 
     @State private var manuallyShrunk = false
@@ -1095,21 +1113,25 @@ private struct PhoneBottomChromeHost: View {
         manuallyShrunk || (scrollShrinkEnabled && tracker.isShrunk)
     }
 
-    private var collapseFraction: CGFloat {
-        max(manuallyShrunk ? 1 : 0,
-            scrollShrinkEnabled ? tracker.collapseFraction : 0)
+    /// 0...1 pre-collapse hint while the scroll accumulates toward the
+    /// threshold; the bar eases a touch smaller before it flips.
+    private var hintFraction: CGFloat {
+        guard scrollShrinkEnabled, !isShrunk else { return 0 }
+        return min(max(tracker.collapseFraction / BottomBarShrinkPolicy.hintFraction, 0), 1)
     }
 
     var body: some View {
         PhoneBottomChrome(
             selection: $selection,
             onReselect: onReselect,
-            collapseFraction: collapseFraction,
+            isShrunk: isShrunk,
             showsSyncedLyrics: showsSyncedLyrics,
             transitionNamespace: transitionNamespace,
-            onSwipeUpCapsule: swipeUpCapsule,
-            onSwipeDownCapsule: { manuallyShrunk = true }
+            onSwipeUpCapsule: expand,
+            onSwipeDownCapsule: { manuallyShrunk = true },
+            onExpand: expand
         )
+        .scaleEffect(1 - 0.02 * hintFraction, anchor: .bottom)
         .padding(.bottom, PhoneBottomChromeMetrics.bottomMargin)
         .background {
             TwoFingerLongPress(isEnabled: twoFingerLongPressEnabled,
@@ -1118,20 +1140,17 @@ private struct PhoneBottomChromeHost: View {
         // The keyboard covers the bar instead of pushing it up over the
         // search results.
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        // The 5% hint tracks the finger directly; only the shrink/expand
-        // flip itself springs.
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.82),
+        // Apple Music collapse rhythm: a ~0.5s spring; Reduce Motion
+        // cross-fades instead (transitions in PhoneBottomChrome).
+        .animation(reduceMotion ? .easeOut(duration: 0.2)
+                   : .spring(response: 0.5, dampingFraction: 0.85),
                    value: isShrunk)
         .onChange(of: selection) { _ in manuallyShrunk = false }
     }
 
-    private func swipeUpCapsule() {
-        if isShrunk {
-            manuallyShrunk = false
-            tracker.reset()
-        } else {
-            onOpenExplore()
-        }
+    private func expand() {
+        manuallyShrunk = false
+        tracker.reset()
     }
 }
 

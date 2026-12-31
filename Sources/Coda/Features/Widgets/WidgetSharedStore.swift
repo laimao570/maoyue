@@ -67,6 +67,17 @@ struct WidgetNowPlayingSnapshot: Codable, Hashable {
     /// dropped the track-change reload itself, leaving the widget
     /// on the previous song. Optional for decode compatibility.
     var contentPending: Bool? = nil
+    /// Stable per-song identity (`Track.playbackIdentityKey`).
+    /// The artwork file name is derived from it, so a timeline
+    /// entry only carries this short string and the view loads
+    /// the (pre-scaled) cover file at render time — the old
+    /// design embedded the JPEG `Data` in every one of the ~60
+    /// lyric entries, bloating the archived timeline the system
+    /// stores and re-reads per widget, which is part of why the
+    /// widget lagged behind track changes. Optional for decode
+    /// compatibility with older snapshots.
+    var trackKey: String? = nil
+    var nextTrackKey: String? = nil
 
     static var placeholder: WidgetNowPlayingSnapshot {
         WidgetNowPlayingSnapshot(
@@ -110,6 +121,27 @@ struct WidgetPlaybackCommand: Codable, Hashable {
     var issuedAt: Date
 }
 
+/// Real audio levels for the medium widget's progress-bar
+///律动， written by the app ~2x/second while playing into its
+/// own small file (never into the snapshot: rewriting that at
+/// 2 Hz would churn `updatedAt`/stale logic). The widget reads
+/// it at render time; timeline entries flipping every ~2 s are
+/// what re-render it, so the bars step at that cadence — there
+/// is no continuous animation in WidgetKit and none is faked.
+/// `levels` are 0...1 band levels already gated by the app:
+/// paused / buffering / muted (app or system volume 0) / no
+/// live tap all write zeros. A stale file (>2.5 s) also reads
+/// as zero in the widget, so a killed app cannot leave the
+/// bars frozen mid-dance.
+struct WidgetAudioLevel: Codable, Hashable {
+    var levels: [Double]
+    var isPlaying: Bool
+    var updatedAt: Date
+    static let zero = WidgetAudioLevel(
+        levels: Array(repeating: 0, count: 12),
+        isPlaying: false, updatedAt: .distantPast)
+}
+
 enum WidgetSharedStore {
     /// Darwin notification posted after writing a seek command so a
     /// running app applies it immediately.
@@ -122,6 +154,7 @@ enum WidgetSharedStore {
 
     private static let snapshotFileName = "widget-now-playing.json"
     private static let artworkFileName = "widget-artwork.jpg"
+    private static let audioLevelFileName = "widget-audio-level.json"
     private static let styleFileName = "widget-poster-style.txt"
     private static let seekCommandFileName = "widget-seek-command.json"
     private static let playbackCommandFileName = "widget-playback-command.json"
@@ -230,7 +263,16 @@ enum WidgetSharedStore {
     /// song no matter how often timelines reloaded. Writing the
     /// snapshot to every writable candidate and reading the newest
     /// snapshot among all candidates makes both sides converge.
+    private static var cachedWritableURLs: [URL]?
     static func writableContainerURLs() -> [URL] {
+        // Probing (createDirectory + probe write + delete per
+        // candidate group) ran on EVERY publish and would run
+        // 2x/second for the audio-level file. The granted groups
+        // cannot change inside one process, so probe once.
+        containerLock.lock()
+        let cached = cachedWritableURLs
+        containerLock.unlock()
+        if let cached { return cached }
         var urls: [URL] = []
         for groupID in candidateGroupIDs() {
             guard let url = FileManager.default
@@ -244,6 +286,9 @@ enum WidgetSharedStore {
                 try? FileManager.default.removeItem(at: probe)
                 if !urls.contains(url) { urls.append(url) }
             } catch { continue }
+        }
+        if !urls.isEmpty {
+            containerLock.lock(); cachedWritableURLs = urls; containerLock.unlock()
         }
         return urls
     }
@@ -262,15 +307,15 @@ enum WidgetSharedStore {
 
     // MARK: - Read / write
 
-    /// Writes the snapshot (and artwork when supplied). Pass
-    /// `artworkData: nil, clearArtwork: true` on track change before the new
-    /// cover arrives so the widget never shows the previous song's cover.
-    /// Returns false when no shared container is available (degraded
-    /// signing); the caller should simply skip reloading timelines then.
+    /// Writes the snapshot. `clearArtwork: true` is only for
+    /// the no-track placeholder (prunes every per-song cover
+    /// file); a track change never clears, because the next
+    /// song's cover is pre-fetched under its own key.
+    /// Returns false when no shared container is available
+    /// (degraded signing); callers skip reloading then.
     @discardableResult
     static func write(
         _ snapshot: WidgetNowPlayingSnapshot,
-        artworkData: Data? = nil,
         clearArtwork: Bool = false
     ) -> Bool {
         let containers = writableContainerURLs()
@@ -279,13 +324,13 @@ enum WidgetSharedStore {
         var wrote = false
         for container in containers {
             do {
-                if let artworkData {
-                    try artworkData.write(
-                        to: container.appendingPathComponent(artworkFileName),
-                        options: .atomic)
-                } else if clearArtwork {
-                    try? FileManager.default.removeItem(
-                        at: container.appendingPathComponent(artworkFileName))
+                if clearArtwork {
+                    for name in (try? FileManager.default.contentsOfDirectory(
+                        atPath: container.path)) ?? []
+                    where name.hasPrefix("widget-artwork") {
+                        try? FileManager.default.removeItem(
+                            at: container.appendingPathComponent(name))
+                    }
                     // Drop any legacy MV frame files an earlier
                     // build left in the container.
                     for index in 0..<legacyMVFrameCount {
@@ -303,19 +348,109 @@ enum WidgetSharedStore {
         return wrote
     }
 
-    /// Writes only the artwork file, leaving the snapshot untouched.
-    /// Used when a cover finishes downloading: the snapshot captured
-    /// at track change is already stale (lyric/progress), and writing
-    /// it back would rewind the widget.
+    /// Per-song artwork file name, derived deterministically
+    /// from the track key (FNV-1a) so app and widget agree
+    /// without exchanging the name, and a pre-fetched next-song
+    /// cover is found by the pre-scheduled timeline entry the
+    /// moment it flips — no reload needed for the cover itself.
+    static func artworkFileName(forTrackKey key: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return "widget-artwork-\(String(hash, radix: 16)).jpg"
+    }
+
+    static func artworkExists(forTrackKey key: String) -> Bool {
+        let name = artworkFileName(forTrackKey: key)
+        return readableContainerURLs().contains {
+            FileManager.default.fileExists(
+                atPath: $0.appendingPathComponent(name).path)
+        }
+    }
+
+    /// Artwork bytes for a song, newest copy across candidate
+    /// containers. Read by the widget view at render time, so a
+    /// cover that lands after the timeline was built still
+    /// shows on the next entry flip (<=2 s while playing)
+    /// without spending a budgeted reload.
+    static func artworkData(forTrackKey key: String?) -> Data? {
+        guard let key else { return nil }
+        let name = artworkFileName(forTrackKey: key)
+        var best: (modified: Date, data: Data)?
+        for container in readableContainerURLs() {
+            let url = container.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url) else { continue }
+            let modified = (try? FileManager.default
+                .attributesOfItem(atPath: url.path)[.modificationDate]
+                as? Date) ?? .distantPast
+            if best == nil || modified > best!.modified {
+                best = (modified, data)
+            }
+        }
+        return best?.data
+    }
+
+    /// Writes one song's pre-scaled artwork file, leaving the
+    /// snapshot untouched (writing a captured snapshot back
+    /// would rewind lyric/progress). Other songs' files are
+    /// pruned except `keepingTrackKeys` (current + next), so
+    /// the container holds at most two covers.
     @discardableResult
-    static func writeArtwork(_ data: Data) -> Bool {
+    static func writeArtwork(_ data: Data, forTrackKey key: String,
+                             keepingTrackKeys: [String] = []) -> Bool {
+        let name = artworkFileName(forTrackKey: key)
+        let keep = Set(keepingTrackKeys.map(artworkFileName(forTrackKey:))
+            + [name])
         var wrote = false
         for container in writableContainerURLs() {
             if (try? data.write(
-                to: container.appendingPathComponent(artworkFileName),
+                to: container.appendingPathComponent(name),
+                options: .atomic)) != nil { wrote = true }
+            for other in (try? FileManager.default.contentsOfDirectory(
+                atPath: container.path)) ?? []
+            where other.hasPrefix("widget-artwork-") && !keep.contains(other) {
+                try? FileManager.default.removeItem(
+                    at: container.appendingPathComponent(other))
+            }
+        }
+        return wrote
+    }
+
+    // MARK: - Audio level （律动）
+
+    @discardableResult
+    static func writeAudioLevel(_ level: WidgetAudioLevel) -> Bool {
+        guard let data = try? JSONEncoder().encode(level) else { return false }
+        var wrote = false
+        for container in writableContainerURLs() {
+            if (try? data.write(
+                to: container.appendingPathComponent(audioLevelFileName),
                 options: .atomic)) != nil { wrote = true }
         }
         return wrote
+    }
+
+    /// Latest level across candidate containers; `.zero` when
+    /// absent, not playing, or stale (>2.5 s — app killed or
+    /// paused without a final write).
+    static func readAudioLevel(at date: Date = Date()) -> WidgetAudioLevel {
+        var best: WidgetAudioLevel?
+        for container in readableContainerURLs() {
+            guard let data = try? Data(contentsOf: container
+                    .appendingPathComponent(audioLevelFileName)),
+                  let level = try? JSONDecoder().decode(
+                    WidgetAudioLevel.self, from: data)
+            else { continue }
+            if best == nil || level.updatedAt > best!.updatedAt {
+                best = level
+            }
+        }
+        guard let best, best.isPlaying,
+              date.timeIntervalSince(best.updatedAt) <= 2.5
+        else { return .zero }
+        return best
     }
 
     // MARK: - Poster style flag
@@ -421,29 +556,23 @@ enum WidgetSharedStore {
         return best
     }
 
-    /// Snapshot + artwork for the widget. Nil when the shared
-    /// container is unavailable or nothing has been written yet
-    /// (placeholder state).
-    static func read() -> (snapshot: WidgetNowPlayingSnapshot,
-                           artworkData: Data?)? {
-        // Newest snapshot across every candidate container wins;
-        // a stale copy in a remapped group must never shadow the
-        // container the app is actually writing to.
-        var best: (container: URL, snapshot: WidgetNowPlayingSnapshot)?
+    /// Newest snapshot across every candidate container; a
+    /// stale copy in a remapped group must never shadow the
+    /// container the app is actually writing to. Artwork is
+    /// loaded separately by track key at render time
+    /// (`artworkData(forTrackKey:)`), never embedded here.
+    static func read() -> WidgetNowPlayingSnapshot? {
+        var best: WidgetNowPlayingSnapshot?
         for container in readableContainerURLs() {
             guard let data = try? Data(
                     contentsOf: container.appendingPathComponent(snapshotFileName)),
                   let snapshot = try? JSONDecoder().decode(
                       WidgetNowPlayingSnapshot.self, from: data)
             else { continue }
-            if best == nil || snapshot.updatedAt > best!.snapshot.updatedAt {
-                best = (container, snapshot)
+            if best == nil || snapshot.updatedAt > best!.updatedAt {
+                best = snapshot
             }
         }
-        guard let best else { return nil }
-        let artwork = best.snapshot.hasArtwork
-            ? try? Data(contentsOf: best.container.appendingPathComponent(artworkFileName))
-            : nil
-        return (best.snapshot, artwork ?? nil)
+        return best
     }
 }

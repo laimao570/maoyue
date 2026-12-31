@@ -80,12 +80,17 @@ struct SectionHeader: View {
     var action: (() -> Void)?
 
     @State private var isHovering = false
+    private var phoneLayout = PhonePageLayout()
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.small) {
-            Capsule()
-                .fill(Theme.accentGradient)
-                .frame(width: 4, height: 22)
+            // Phone pages follow Apple Music （洋洋 2026-12-31): a plain
+            // 22pt section title, no accent bar. Wider windows keep it.
+            if !phoneLayout.isEnabled {
+                Capsule()
+                    .fill(Theme.accentGradient)
+                    .frame(width: 4, height: 22)
+            }
             if let action {
                 Button(action: action) {
                     HStack(spacing: Theme.Spacing.tight) {

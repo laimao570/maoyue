@@ -302,6 +302,20 @@ struct SearchView: View {
                 }
             }
             #endif
+            // Phone 设置 is a tab now; the gear sheet stays for
+            // compact windows / desktop only.
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom != .phone {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("设置")
+                }
+            }
+            #else
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showSettings = true
@@ -310,6 +324,7 @@ struct SearchView: View {
                 }
                 .accessibilityLabel("设置")
             }
+            #endif
         }
         .sheet(isPresented: $showSettings) {
             NavigationStack {

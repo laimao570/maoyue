@@ -250,7 +250,7 @@ private struct QueueRow: View {
                 else { player.jumpTo(track) }
             } label: {
                 HStack(spacing: Theme.Spacing.control) {
-                    CachedAsyncImage(url: CoverFallbackResolver.ownCoverURLString(track)?.resizedImageURL(96), animated: false)
+                    TrackArtworkImage(track: track, size: 96)
                         .frame(width: 36, height: 36)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     VStack(alignment: .leading, spacing: Theme.Spacing.micro) {

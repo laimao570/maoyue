@@ -128,15 +128,25 @@ private struct AppNavigationBarBackground: ViewModifier {
 
 #if os(iOS)
 /// Decorate the system bar on older releases; UIKit still owns layout,
-/// titles, buttons, scroll-edge transitions and the back gesture.
+/// titles and the back gesture. No foggy scroll-edge blur on either
+/// edge （洋洋 2026-12-31): iOS 26 hides the system scroll edge effect
+/// so content passes under the clear Liquid Glass chrome untouched,
+/// older systems get a transparent, blur-free bar background.
 private struct PhoneNavigationGlass: ViewModifier {
     let backgroundColor: Color?
     var phoneLayout = PhonePageLayout()
     @ViewBuilder
     func body(content: Content) -> some View {
         if phoneLayout.isEnabled {
-            if #available(iOS 26.0, *) { content }
-            else { content.background(LegacyPhoneNavigationGlass(backgroundColor: backgroundColor)) }
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content.scrollEdgeEffectHidden(true, for: [.top, .bottom])
+            } else {
+                content.background(LegacyPhoneNavigationGlass(backgroundColor: backgroundColor))
+            }
+            #else
+            content.background(LegacyPhoneNavigationGlass(backgroundColor: backgroundColor))
+            #endif
         } else { content }
     }
 }
@@ -191,13 +201,13 @@ private final class NavigationGlassController: UIViewController {
         if reduceTransparency {
             appearance.backgroundColor = pageBackground ?? .systemBackground
         } else {
-            appearance.backgroundEffect = UIBlurEffect(style: dark
-                ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+            // No backdrop blur: the foggy material edge is gone
+            // （洋洋 2026-12-31). A clear translucent tint only, the
+            // pre-iOS 26 stand-in for Liquid Glass; toolbar buttons
+            // keep their own glass surfaces.
             appearance.backgroundColor = (dark ? UIColor.black : .white)
                 .withAlphaComponent(GlassSurfaceStyle.faceOpacity(dark: dark))
-            appearance.backgroundImage = faceHighlight()
-            appearance.shadowColor = UIColor.white.withAlphaComponent(
-                GlassSurfaceStyle.highlightOpacity(dark: dark) * 0.35)
+            appearance.shadowColor = .clear
         }
         bar.standardAppearance = appearance
         // At the scroll edge, match the page without a material tint or seam.
@@ -210,21 +220,6 @@ private final class NavigationGlassController: UIViewController {
         bar.compactScrollEdgeAppearance = scrollEdge
     }
 
-    private func faceHighlight() -> UIImage {
-        let size = CGSize(width: 2, height: 128)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
-            let colors = [UIColor.white.withAlphaComponent(dark ? 0.07 : 0.18).cgColor,
-                          UIColor.white.withAlphaComponent(0.01).cgColor,
-                          UIColor.black.withAlphaComponent(dark ? 0.06 : 0.02).cgColor]
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                         colors: colors as CFArray, locations: [0, 0.5, 1]) {
-                renderer.cgContext.drawLinearGradient(gradient, start: .zero,
-                    end: CGPoint(x: 0, y: size.height), options: [])
-            }
-        }.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
-    }
 }
 
 #endif

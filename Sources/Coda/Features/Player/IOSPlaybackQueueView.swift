@@ -89,7 +89,7 @@ struct IOSInlinePlaybackQueueView: View {
             player.jumpToUpcoming(at: upcomingIndex, matching: track.id)
         } label: {
             HStack(spacing: Theme.Spacing.control) {
-                CachedAsyncImage(url: CoverFallbackResolver.ownCoverURLString(track)?.resizedImageURL(144), animated: false)
+                TrackArtworkImage(track: track, size: 144)
                     .frame(width: 48, height: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 VStack(alignment: .leading, spacing: Theme.Spacing.tight) {

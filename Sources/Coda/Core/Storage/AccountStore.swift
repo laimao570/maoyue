@@ -447,7 +447,7 @@ final class AccountStore: ObservableObject {
         case .kuwo: (userID, nickname, avatar) = (KuwoMusicAPI.shared.userID, KuwoMusicAPI.shared.nickname, KuwoMusicAPI.shared.avatarURL)
         case .migu: (userID, nickname, avatar) = (MiguMusicAPI.shared.userID, MiguMusicAPI.shared.nickname, MiguMusicAPI.shared.avatarURL)
         case .bilibili: (userID, nickname, avatar) = (BilibiliMusicAPI.shared.userID, BilibiliMusicAPI.shared.nickname, BilibiliMusicAPI.shared.avatarURL)
-        case .apple: (userID, nickname, avatar) = (AppleMusicAPI.shared.userID, AppleMusicAPI.shared.nickname, nil)
+        case .apple: (userID, nickname, avatar) = (AppleMusicAPI.shared.userID, AppleMusicAPI.shared.nickname, AppleMusicAPI.shared.avatarURL)
         case .kugou, .netease: (userID, nickname, avatar) = (KugouMusicAuth.shared.userId, KugouMusicAuth.shared.nickname, KugouMusicAuth.shared.avatarURL?.absoluteString)
         }
         let vip = provider == .kugou ? KugouMusicAuth.shared.vipType

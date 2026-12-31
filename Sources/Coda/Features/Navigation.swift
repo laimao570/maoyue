@@ -18,6 +18,13 @@ private struct OpenDestinationKey: EnvironmentKey {
     static let defaultValue: (Destination) -> Void = { _ in }
 }
 
+/// Phone tab switching from inside a page (e.g. the home avatar opens
+/// 我的， like Apple Music's account button). No-op outside the phone
+/// tab interface.
+private struct SelectPhoneTabKey: EnvironmentKey {
+    static let defaultValue: (IOSTab) -> Void = { _ in }
+}
+
 extension EnvironmentValues {
     var popDestination: (() -> Void)? {
         get { self[PopDestinationKey.self] }
@@ -32,6 +39,11 @@ extension EnvironmentValues {
     var openDestination: (Destination) -> Void {
         get { self[OpenDestinationKey.self] }
         set { self[OpenDestinationKey.self] = newValue }
+    }
+
+    var selectPhoneTab: (IOSTab) -> Void {
+        get { self[SelectPhoneTabKey.self] }
+        set { self[SelectPhoneTabKey.self] = newValue }
     }
 }
 

@@ -146,17 +146,30 @@ struct LibraryView: View {
             }
         }
         .toolbar {
+            // Phone 我的 has no top-right actions （洋洋 2026-12-31):
+            // 设置 is a tab now, 识曲 stays in 搜索， 最近 keeps its black
+            // capsule in the page. Compact windows keep both buttons.
             #if os(iOS)
-            if account.provider == .netease {
-                ToolbarItem(placement: .primaryAction) {
-                    NavigationLink(value: Destination.songRecognition) {
-                        Image(systemName: "waveform")
+            if UIDevice.current.userInterfaceIdiom != .phone {
+                if account.provider == .netease {
+                    ToolbarItem(placement: .primaryAction) {
+                        NavigationLink(value: Destination.songRecognition) {
+                            Image(systemName: "waveform")
+                        }
+                        .accessibilityLabel("听歌识曲")
+                        .accessibilityHint("识别正在播放的歌曲")
                     }
-                    .accessibilityLabel("听歌识曲")
-                    .accessibilityHint("识别正在播放的歌曲")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("设置")
                 }
             }
-            #endif
+            #else
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showSettings = true
@@ -165,6 +178,7 @@ struct LibraryView: View {
                 }
                 .accessibilityLabel("设置")
             }
+            #endif
         }
         .sheet(isPresented: $showSettings) {
             NavigationStack {

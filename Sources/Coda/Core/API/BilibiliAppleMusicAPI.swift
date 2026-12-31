@@ -1035,7 +1035,37 @@ final class AppleMusicAPI: @unchecked Sendable {
 
     var credentials: [String: String] { credentialLock.withLock { storedCredentials } }
     var userID: String { Self.libraryUserID }
-    var nickname: String { credentials["nickname"] ?? "Apple Music 资料库" }
+    var nickname: String {
+        let custom = credentials["nickname"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return custom.isEmpty || custom == "Apple Music 资料库" ? "Apple Music 资料库" : custom
+    }
+    /// Manually chosen avatar (MusicKit/StoreKit expose no Apple
+    /// account name or avatar to third parties — verified against
+    /// Apple docs 2026-12-31; the account page avatar stays Apple's).
+    /// Stored as a local file; every surface reads this one URL.
+    var avatarURL: String? {
+        guard let path = credentials["avatarPath"], !path.isEmpty,
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path).absoluteString
+    }
+    func saveCustomProfile(nickname: String?, avatarJPEG: Data?) throws {
+        var next = credentials
+        if let nickname {
+            let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            next["nickname"] = trimmed.isEmpty ? "Apple Music 资料库" : trimmed
+        }
+        if let avatarJPEG {
+            let directory = CodaPaths.applicationSupport
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("apple-music-avatar.jpg")
+            try avatarJPEG.write(to: file, options: .atomic)
+            next["avatarPath"] = file.path
+        }
+        guard ProviderCredentialDefaults.shared.set(next, forKey: Self.credentialKey) else {
+            throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
+        }
+        credentialLock.withLock { storedCredentials = next }
+    }
 
     var isAuthorized: Bool {
         #if canImport(MusicKit)
@@ -1080,8 +1110,13 @@ final class AppleMusicAPI: @unchecked Sendable {
         if #available(iOS 16.0, macOS 13.0, *) {
             switch await MusicAuthorization.request() {
             case .authorized:
-                return ["userid": Self.libraryUserID, "authorized": "1",
-                        "nickname": "Apple Music 资料库"]
+                var record = credentials
+                record["userid"] = Self.libraryUserID
+                record["authorized"] = "1"
+                if record["nickname"]?.isEmpty != false {
+                    record["nickname"] = "Apple Music 资料库"
+                }
+                return record
             case .denied:
                 throw BilibiliAppleError.business("未获得 Apple Music 授权，可在系统设置中允许后重试")
             case .restricted:
@@ -1119,13 +1154,42 @@ final class AppleMusicAPI: @unchecked Sendable {
             guard isAuthorized else { return .unauthorized }
             do {
                 let subscription = try await MusicSubscription.current
-                return subscription.canPlayCatalogContent ? .subscribed : .notSubscribed
+                if subscription.canPlayCatalogContent {
+                    rememberSubscription(true)
+                    return .subscribed
+                }
+                return .notSubscribed
             } catch {
+                // Same token failure as the home shelves: a sideload
+                // signing without the MusicKit App Service cannot get
+                // a developer token, so MusicSubscription throws even
+                // for a paying subscriber. Never report 未订阅 on a
+                // thrown check: last known subscribed state wins, else
+                // real library signal — catalog songs with play
+                // parameters in the library only exist with an active
+                // subscription / cloud library. Plan name and expiry
+                // are not exposed; none is invented.
+                if credentials["subscribedKnown"] == "1" { return .subscribed }
+                var request = MusicLibraryRequest<Song>()
+                request.limit = 25
+                if let response = try? await request.response(),
+                   response.items.contains(where: { $0.playParameters != nil }) {
+                    rememberSubscription(true)
+                    return .subscribed
+                }
                 return .failed
             }
         }
         #endif
         return .unsupported
+    }
+
+    private func rememberSubscription(_ subscribed: Bool) {
+        var next = credentials
+        next["subscribedKnown"] = subscribed ? "1" : "0"
+        if ProviderCredentialDefaults.shared.set(next, forKey: Self.credentialKey) {
+            credentialLock.withLock { storedCredentials = next }
+        }
     }
 
     /// Subscription state for the membership line; nil = cannot tell
@@ -1149,11 +1213,18 @@ final class AppleMusicAPI: @unchecked Sendable {
     @available(iOS 16.0, macOS 13.0, *)
     private static func artworkURL(_ artwork: Artwork?, preferred: Int = 3000) -> URL? {
         guard let artwork else { return nil }
-        for tier in [preferred, 300, 160] {
-            let width = min(tier, artwork.maximumWidth)
-            let height = min(tier, artwork.maximumHeight)
-            guard width > 0, height > 0 else { continue }
+        for tier in [preferred, 1200, 600, 300, 160] {
+            // Library artwork sometimes reports a 0 maximum; clamping to
+            // it produced no URL at all (grey home-shelf covers, 1.4.6).
+            let width = artwork.maximumWidth > 0 ? min(tier, artwork.maximumWidth) : tier
+            let height = artwork.maximumHeight > 0 ? min(tier, artwork.maximumHeight) : tier
             if let url = artwork.url(width: width, height: height) { return url }
+            // Non-square maxima can reject the clamped rectangle while
+            // accepting the largest square inside it.
+            let square = min(width, height)
+            if square > 0, let url = artwork.url(width: square, height: square) {
+                return url
+            }
         }
         return nil
     }
@@ -1168,6 +1239,65 @@ final class AppleMusicAPI: @unchecked Sendable {
             apple: AppleTrackReference(trackID: song.id.rawValue,
                                        artistID: nil, storefront: "CN"),
             fee: 0)
+    }
+
+    /// Library playlist/recent tracks arrive sparse: `Song.artwork` is
+    /// nil for most of them even though the Music app shows covers, so
+    /// every row, capsule and player surface went grey （洋洋 2026-12-31).
+    /// Complete missing covers at the source, in order: the song's own
+    /// artwork, its album's artwork (loaded on demand), then the Apple
+    /// catalog cover of the strictly same song (title + artist +
+    /// variant + duration). Order is preserved; only missing covers
+    /// cost a load, six at a time.
+    @available(iOS 16.0, macOS 13.0, *)
+    func enrichedLibrarySongs(_ songs: [Song]) async -> [ProviderSong] {
+        var result = songs.map(Self.librarySong)
+        let missing = result.indices.filter { result[$0].coverURL == nil }
+        guard !missing.isEmpty else { return result }
+        var index = 0
+        while index < missing.count {
+            let batch = Array(missing[index..<min(index + 6, missing.count)])
+            index += batch.count
+            await withTaskGroup(of: (Int, URL?).self) { group in
+                for position in batch {
+                    let song = songs[position]
+                    let providerSong = result[position]
+                    group.addTask {
+                        (position, await self.completedCover(for: song, providerSong: providerSong))
+                    }
+                }
+                for await (position, cover) in group {
+                    if let cover { result[position] = result[position].withCoverURL(cover) }
+                }
+            }
+        }
+        return result
+    }
+
+    @available(iOS 16.0, macOS 13.0, *)
+    private func completedCover(for song: Song, providerSong: ProviderSong) async -> URL? {
+        // Fetching a fuller representation fills in the artwork that
+        // sparse library tracks omit (known MusicKit behaviour).
+        if let detailed = try? await song.with([.albums]),
+           let cover = Self.artworkURL(detailed.artwork)
+               ?? Self.artworkURL(detailed.albums?.first?.artwork) {
+            return cover
+        }
+        let query = "\(providerSong.name) \(providerSong.artists)"
+        guard let candidates = try? await searchSongs(keyword: query, limit: 10)
+        else { return nil }
+        let accepted = candidates.compactMap { candidate -> (score: Int, cover: URL)? in
+            guard let cover = candidate.coverURL,
+                  CoverFallbackResolver.accepts(
+                    title: candidate.name, artists: candidate.artists,
+                    album: candidate.album, duration: candidate.duration,
+                    ownTitle: providerSong.name, ownArtist: providerSong.artists,
+                    ownAlbum: providerSong.album, ownDuration: providerSong.duration)
+            else { return nil }
+            let sameAlbum = MotionCoverMatcher.sameRelease(candidate.album, providerSong.album)
+            return (sameAlbum ? 2 : 1, cover)
+        }
+        return accepted.max(by: { $0.score < $1.score })?.cover
     }
     #endif
 
@@ -1198,12 +1328,19 @@ final class AppleMusicAPI: @unchecked Sendable {
                 // showed the grey music-note placeholder.
                 var coverURL = Self.artworkURL(detailed?.artwork ?? item.artwork)
                 if coverURL == nil {
+                    var firstSongs: [Song] = []
                     for track in detailed?.tracks ?? [] {
-                        if case .song(let song) = track,
-                           let cover = Self.artworkURL(song.artwork) {
-                            coverURL = cover
-                            break
+                        if case .song(let song) = track {
+                            if let cover = Self.artworkURL(song.artwork) {
+                                coverURL = cover
+                                break
+                            }
+                            if firstSongs.count < 3 { firstSongs.append(song) }
                         }
+                    }
+                    if coverURL == nil, !firstSongs.isEmpty {
+                        coverURL = await enrichedLibrarySongs(firstSongs)
+                            .compactMap(\.coverURL).first
                     }
                 }
                 var playlist = ProviderPlaylist(
@@ -1232,10 +1369,11 @@ final class AppleMusicAPI: @unchecked Sendable {
                 throw MusicProviderError.missingTrack
             }
             let detailed = try await item.with([.tracks])
-            var songs: [ProviderSong] = []
+            var librarySongs: [Song] = []
             for track in detailed.tracks ?? [] {
-                if case .song(let song) = track { songs.append(Self.librarySong(song)) }
+                if case .song(let song) = track { librarySongs.append(song) }
             }
+            let songs = await enrichedLibrarySongs(librarySongs)
             var playlist = ProviderPlaylist(
                 id: 0, name: item.name,
                 // Own artwork first, else the first track cover (same
@@ -1266,10 +1404,30 @@ final class AppleMusicAPI: @unchecked Sendable {
                 request.limit = max(1, min(limit, 100))
                 let response = try await request.response()
                 let now = Date()
-                return response.items.enumerated().map { index, song in
-                    (Self.librarySong(song), now.addingTimeInterval(-Double(index)))
+                let songs = await enrichedLibrarySongs(Array(response.items))
+                return songs.enumerated().map { index, song in
+                    (song, now.addingTimeInterval(-Double(index)))
                 }
             } catch {
+                // Tokenless sideload: MusicRecentlyPlayedRequest needs a
+                // user token. Fall back to this device's own listening
+                // history (real plays, newest first) instead of a blank
+                // shelf; when the token works again this path is unused.
+                let local = await MainActor.run { ListeningHistoryStore.shared.entries }
+                var seen = Set<String>()
+                let entries: [(song: ProviderSong, playedAt: Date)] = local
+                    .sorted { $0.startedAt > $1.startedAt }
+                    .filter { seen.insert($0.songKey).inserted }
+                    .prefix(max(1, min(limit, 100)))
+                    .map { entry in
+                        (ProviderSong(id: 0, name: entry.title,
+                                      artists: entry.artistNames, album: entry.album,
+                                      coverURL: entry.artworkURL.flatMap { URL(string: $0) },
+                                      duration: 0, source: .apple,
+                                      apple: AppleTrackReference(trackID: "", storefront: "CN"),
+                                      fee: 0), entry.startedAt)
+                    }
+                if !entries.isEmpty { return entries }
                 throw homeError("最近播放", error)
             }
         }
@@ -1331,7 +1489,7 @@ final class AppleMusicAPI: @unchecked Sendable {
         if authorizationState != .authorized {
             return BilibiliAppleError.business("Apple Music 未授权，授权后可查看推荐、我的歌单与最近播放")
         }
-        return BilibiliAppleError.business("Apple Music \(operation)加载失败（\(nsError.domain) \(nsError.code)），请重试")
+        return BilibiliAppleError.business("Apple Music \(operation)暂时加载不出来，请稍后重试")
     }
 
     #if canImport(MusicKit)
@@ -1367,6 +1525,12 @@ final class AppleMusicAPI: @unchecked Sendable {
                 }
                 return Array(playlists.prefix(max(1, limit)))
             } catch {
+                // No developer/user token (sideload signing without the
+                // MusicKit App Service): public chart albums keep the
+                // shelf filled with real Apple data.
+                if let fallback = try? await publicChartPlaylists(limit: limit), !fallback.isEmpty {
+                    return fallback
+                }
                 throw homeError("推荐歌单", error)
             }
         }
@@ -1384,8 +1548,11 @@ final class AppleMusicAPI: @unchecked Sendable {
                 request.limit = max(1, min(limit, 100))
                 let response = try await request.response()
                 guard let chart = response.songCharts.first else { return [] }
-                return chart.items.prefix(max(1, limit)).map(Self.librarySong)
+                return await enrichedLibrarySongs(Array(chart.items.prefix(max(1, limit))))
             } catch {
+                if let fallback = try? await publicChartSongs(limit: limit), !fallback.isEmpty {
+                    return fallback
+                }
                 throw homeError("热门歌曲", error)
             }
         }
@@ -1405,6 +1572,9 @@ final class AppleMusicAPI: @unchecked Sendable {
                 guard let chart = response.playlistCharts.first else { return [] }
                 return chart.items.prefix(max(1, limit)).map(Self.catalogPlaylist)
             } catch {
+                if let fallback = try? await publicChartPlaylists(limit: limit), !fallback.isEmpty {
+                    return fallback
+                }
                 throw homeError("排行榜", error)
             }
         }
@@ -1412,8 +1582,94 @@ final class AppleMusicAPI: @unchecked Sendable {
         throw BilibiliAppleError.business("当前系统版本不支持 Apple Music 榜单")
     }
 
+
+    // MARK: Public chart fallback (no MusicKit token)
+    //
+    // Learned from open MusicKit clients (MusadoraKit/Euphonic use
+    // MusicCatalogChartsRequest + personal recommendations, which need
+    // the automatic developer token) and Apple's public RSS feeds:
+    // when the token cannot be issued — sideload re-signing under an
+    // App ID without the MusicKit App Service — the same most-played
+    // charts are published token-free at rss.marketingtools.apple.com.
+    // Real Apple chart data, labelled as chart content, never faked
+    // personalization. Token recovery automatically restores the
+    // personalized shelves because these only run on failure.
+
+    private func publicFeed(kind: String, limit: Int) async throws -> (storefront: String, results: [[String: Any]]) {
+        var lastError: Error?
+        for storefront in ["cn", "tw", "hk", "us"] {
+            let url = "https://rss.marketingtools.apple.com/api/v2/\(storefront)/music/most-played/\(max(1, min(limit, 100)))/\(kind).json"
+            do {
+                guard let endpoint = URL(string: url) else { continue }
+                var request = URLRequest(url: endpoint)
+                request.timeoutInterval = 15
+                request.setValue(baDesktopUA, forHTTPHeaderField: "User-Agent")
+                let (data, response) = try await session.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let feed = object["feed"] as? [String: Any],
+                      let results = feed["results"] as? [[String: Any]], !results.isEmpty
+                else { continue }
+                return (storefront.uppercased(), results)
+            } catch { lastError = error }
+        }
+        if let lastError { throw lastError }
+        return ("CN", [])
+    }
+
+    func publicChartSongs(limit: Int = 30) async throws -> [ProviderSong] {
+        let (storefront, results) = try await publicFeed(kind: "songs", limit: limit)
+        return results.compactMap { row in
+            let trackID = baString(row["id"])
+            let name = baClean(row["name"])
+            guard !trackID.isEmpty, !name.isEmpty else { return nil }
+            return ProviderSong(
+                id: Int(trackID) ?? 0, name: name, artists: baClean(row["artistName"]),
+                album: "", coverURL: Self.artwork(row["artworkUrl100"]),
+                duration: 0, source: .apple,
+                apple: AppleTrackReference(trackID: trackID, storefront: storefront),
+                fee: 0)
+        }
+    }
+
+    /// Chart albums as shelf cards (the public feed has no playlists);
+    /// creator line carries the artist so the card never pretends to be
+    /// a personal playlist. Opens via the rss-album: route above.
+    func publicChartPlaylists(limit: Int = 30) async throws -> [ProviderPlaylist] {
+        let (storefront, results) = try await publicFeed(kind: "albums", limit: limit)
+        return results.compactMap { row in
+            let albumID = baString(row["id"])
+            let name = baClean(row["name"])
+            guard !albumID.isEmpty, !name.isEmpty else { return nil }
+            var playlist = ProviderPlaylist(
+                id: 0, name: name, coverURL: Self.artwork(row["artworkUrl100"]),
+                trackCount: 0, source: .apple, creatorName: baClean(row["artistName"]))
+            playlist.applePlaylistID = "rss-album:\(storefront):\(albumID)"
+            return playlist
+        }
+    }
+
     /// 目录歌单详情（个性化推荐 / 榜单歌单不在资料库里，走目录请求）。
     func catalogPlaylistSongs(id: String) async throws -> (playlist: ProviderPlaylist, songs: [ProviderSong]) {
+        // Public-feed fallback cards carry their own routing prefixes so
+        // they open without a MusicKit token.
+        if id.hasPrefix("rss-album:") {
+            let albumID = String(id.dropFirst("rss-album:".count))
+            let response = try await albumSongs(id: albumID)
+            var playlist = ProviderPlaylist(id: 0, name: response.album.name,
+                                            coverURL: response.album.coverURL,
+                                            trackCount: response.songs.count, source: .apple)
+            playlist.applePlaylistID = id
+            return (playlist, response.songs)
+        }
+        if id.hasPrefix("rss-chart:") {
+            let songs = try await publicChartSongs(limit: 100)
+            var playlist = ProviderPlaylist(id: 0, name: "Apple Music 热门歌曲",
+                                            coverURL: songs.first?.coverURL,
+                                            trackCount: songs.count, source: .apple)
+            playlist.applePlaylistID = id
+            return (playlist, songs)
+        }
         try requireAuthorized()
         #if canImport(MusicKit)
         if #available(iOS 16.0, macOS 13.0, *) {
@@ -1425,10 +1681,11 @@ final class AppleMusicAPI: @unchecked Sendable {
                     throw MusicProviderError.missingTrack
                 }
                 let detailed = try await item.with([.tracks])
-                var songs: [ProviderSong] = []
+                var librarySongs: [Song] = []
                 for track in detailed.tracks ?? [] {
-                    if case .song(let song) = track { songs.append(Self.librarySong(song)) }
+                    if case .song(let song) = track { librarySongs.append(song) }
                 }
+                let songs = await enrichedLibrarySongs(librarySongs)
                 var playlist = Self.catalogPlaylist(item)
                 if playlist.coverURL == nil {
                     playlist.coverURL = Self.artworkURL(detailed.artwork)

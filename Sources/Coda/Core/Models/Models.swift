@@ -658,7 +658,14 @@ extension String {
         }
         if host.hasSuffix(".mzstatic.com") {
             // Apple artwork size token: …/300x300bb.jpg → requested size.
-            let px = min(size, 3000)
+            // Never ask mzstatic for more than the artwork actually
+            // has: library track art tops out ~1200, and rewriting its
+            // token to 3000x3000 404s — the grey poster hero while the
+            // song rows (small tiers) looked fine (2026-12-31). A 100px
+            // search token may still step up to the catalog 1200 tier.
+            let token = components.path.range(of: #"\d+(?=x\d+bb\.)"#, options: .regularExpression)
+                .flatMap { Int(components.path[$0]) } ?? size
+            let px = min(size, max(token, 1200), 3000)
             components.path = components.path.replacingOccurrences(
                 of: #"\d+x\d+(bb\.)"#, with: "\(px)x\(px)$1", options: .regularExpression)
             components.fragment = "coda-image-pixels=\(size)"

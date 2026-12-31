@@ -27,9 +27,9 @@ enum IMusicPresentationMetrics {
 
     static let dismissDistance: CGFloat = 110
     static let dismissPrediction: CGFloat = 190
-    static let expandTransitionDuration: TimeInterval = 0.56
-    static let dismissTransitionDuration: TimeInterval = 0.46
-    static let transitionSpringDamping: CGFloat = 0.84
+    static let expandTransitionDuration: TimeInterval = 0.62
+    static let dismissTransitionDuration: TimeInterval = 0.52
+    static let transitionSpringDamping: CGFloat = 0.90
     static let expandFadeDelay: CGFloat = 0.08
     static let dismissFadeDelay: CGFloat = 0.22
     static let miniPlayerExpandDistance: CGFloat = 28
@@ -970,6 +970,10 @@ final class IMusicCapsuleFlight {
         layout(in: frame.size)
         lightBlur.alpha = 1 - blend
         darkBlur.alpha = blend
+        // Opaque-enough body under the glass: clear glass alone let
+        // the card text ghost through the clone mid-flight.
+        view.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.72)
+            .blended(with: UIColor.black.withAlphaComponent(0.55), by: blend)
         fill.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.16)
             .blended(with: UIColor.white.withAlphaComponent(0.16), by: blend)
         titleLabel.textColor = UIColor.label.blended(with: .white, by: blend)
@@ -1885,8 +1889,10 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         // height + alpha fade showed homepage text through the
         // card and both real capsules at once (recording
         // 2026-12-31). Other styles keep the original motion.
+        // Gentle rise, not a half-screen slide: 0.42H read as stiff
+        // whole-card scaling next to the flying clone (2026-12-31).
         let capsuleCardStart = CGAffineTransform(
-            translationX: 0, y: frame.height * 0.42).scaledBy(x: 0.96, y: 0.96)
+            translationX: 0, y: frame.height * 0.16).scaledBy(x: 0.985, y: 0.985)
         let capsuleCardEnd = CGAffineTransform(
             translationX: 0, y: frame.height * 1.02).scaledBy(x: 0.96, y: 0.96)
         if opening {

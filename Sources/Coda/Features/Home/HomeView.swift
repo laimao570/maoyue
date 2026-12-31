@@ -309,63 +309,92 @@ private struct StandardHomeView: View {
     @ObservedObject private var dailySongs = SidebarResources.daily
     @ObservedObject private var recents = SidebarResources.recents
     @State private var showSettings = false
+
+    /// Phone home follows Apple Music （洋洋 2026-12-31): large title,
+    /// account avatar top-right, featured cards first. Wider windows
+    /// keep the previous toolbar and shelf order.
+    private var isPhoneHome: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder
     var body: some View {
+        #if os(iOS)
+        if isPhoneHome {
+            // 最近 / 识曲 / 设置 top-right buttons are gone on the phone:
+            // 最近 lives in 我的， 设置 is a tab, 识曲 stays in 搜索 / 我的.
+            pageContent.toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    HomeAvatarButton()
+                }
+            }
+        } else {
+            pageContent
+                .toolbar {
+                    // 三个按钮同属 .primaryAction，按声明顺序从左到右排：时钟 → 识曲 → 设置。
+                    // 不要把时钟放回 .topBarTrailing：不同 placement 之间的相对顺序不由声明顺序决定。
+                    ToolbarItem(placement: .primaryAction) {
+                        NavigationLink(value: Destination.recents) {
+                            Image(systemName: "clock")
+                        }
+                        .tint(.primary)
+                        .accessibilityLabel("最近播放")
+                        .accessibilityHint("打开最近播放的歌曲列表")
+                    }
+                    if account.provider == .netease {
+                        ToolbarItem(placement: .primaryAction) {
+                            NavigationLink(value: Destination.songRecognition) {
+                                Image(systemName: "waveform")
+                            }
+                            .tint(.primary)
+                            .accessibilityLabel("听歌识曲")
+                            .accessibilityHint("识别正在播放的歌曲")
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .tint(.primary)
+                        .accessibilityLabel("设置")
+                    }
+                }
+                .sheet(isPresented: $showSettings) {
+                    NavigationStack {
+                        SettingsView()
+                            .navigationTitle("设置")
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("完成") {
+                                        showSettings = false
+                                    }
+                                }
+                            }
+                    }
+                    .environment(\.openDestination, { destination in
+                        showSettings = false
+                        openDestination(destination)
+                    })
+                }
+        }
+        #else
+        pageContent
+        #endif
+    }
+
+    private var pageContent: some View {
         ScenePreservingScrollView {
             homeBody
         }
         .loadingCrossfade(model.loadingModules)
         .background(Theme.LikedMusic.background(colorScheme))
         .appRootNavigationTitle(String(localized: "主页"))
-        #if os(iOS)
-        .toolbar {
-            // 三个按钮同属 .primaryAction，按声明顺序从左到右排：时钟 → 识曲 → 设置。
-            // 不要把时钟放回 .topBarTrailing：不同 placement 之间的相对顺序不由声明顺序决定。
-            ToolbarItem(placement: .primaryAction) {
-                NavigationLink(value: Destination.recents) {
-                    Image(systemName: "clock")
-                }
-                .tint(.primary)
-                .accessibilityLabel("最近播放")
-                .accessibilityHint("打开最近播放的歌曲列表")
-            }
-            if account.provider == .netease {
-                ToolbarItem(placement: .primaryAction) {
-                    NavigationLink(value: Destination.songRecognition) {
-                        Image(systemName: "waveform")
-                    }
-                    .tint(.primary)
-                    .accessibilityLabel("听歌识曲")
-                    .accessibilityHint("识别正在播放的歌曲")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .tint(.primary)
-                .accessibilityLabel("设置")
-            }
-        }
-        .sheet(isPresented: $showSettings) {
-            NavigationStack {
-                SettingsView()
-                    .navigationTitle("设置")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") {
-                                showSettings = false
-                            }
-                        }
-                    }
-            }
-            .environment(\.openDestination, { destination in
-                showSettings = false
-                openDestination(destination)
-            })
-        }
-        #endif
         .task(id: suggestionReadiness) {
             // The liked library arrives after the profile when switching platforms.
             await refreshRecommendations()
@@ -391,15 +420,93 @@ private struct StandardHomeView: View {
     }
 
     private var homeBody: some View {
-        VStack(alignment: .leading, spacing: 30) {
+        VStack(alignment: .leading, spacing: isPhoneHome ? 28 : 30) {
+            if isPhoneHome {
+                // Apple Music order: 专属精选推荐大卡 → 最近播放 → 其余架子。
+                if !recommendedPlaylists.isEmpty {
+                    featuredShelf
+                } else if account.isLoggedIn,
+                          discovery.failedSlots.contains(.playlists) {
+                    shelfFailure(title: "专属精选推荐",
+                                 message: discovery.slotErrors[.playlists] ?? String(localized: "推荐加载失败，请重试")) {
+                        Task { await discovery.retry(slot: .playlists, loggedIn: account.isLoggedIn) }
+                    }
+                }
+                if !recents.value.isEmpty {
+                    recentTracksShelf
+                } else if account.isLoggedIn, let message = recents.error {
+                    shelfFailure(title: "最近播放", message: message) {
+                        Task { await loadRecents(force: true) }
+                    }
+                }
+            }
             if showsDailySongRows {
                 dailySongRows
             }
             loadedBody
         }
-        .pageHeaderTopPadding(phoneLayout.contentInset - 8)
+        // Phone content sits right under the large title, Apple Music
+        // style; wider windows keep the previous breathing room.
+        .pageHeaderTopPadding(isPhoneHome ? 4 : phoneLayout.contentInset - 8)
         .padding(.bottom, phoneLayout.contentInset - 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 专属精选推荐 (phone): the current platform's recommended playlists
+    /// as Apple Music-sized featured cards (~250x320pt), real data only.
+    private var featuredShelf: some View {
+        Shelf(title: "专属精选推荐", spacing: 12, rowHeight: 320,
+              itemCount: recommendedPlaylists.count,
+              resetKey: recommendedPlaylists.first?.id,
+              cardWidth: 250) { visibleCount in
+            ForEach(recommendedPlaylists.prefix(visibleCount)) { playlist in
+                NavigationLink(value: Destination.playlist(playlist.id)) {
+                    featuredCard(playlist)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("推荐歌单：\(playlist.name)")
+            }
+        }
+    }
+
+    private func featuredCard(_ playlist: PlaylistSummary) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(1024), animated: false)
+                .frame(width: 250, height: 320)
+                .background(.quaternary.opacity(0.45))
+            LinearGradient(colors: [.clear, .black.opacity(0.62)],
+                           startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(playlist.name)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if let copywriter = playlist.copywriter, !copywriter.isEmpty {
+                    Text(copywriter)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: 250, height: 320)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .overlay(alignment: .topTrailing) {
+            if playlist.playCount > 0 {
+                PlayCountBadge(count: playlist.playCount)
+                    .padding(Theme.Spacing.small)
+            }
+        }
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 7)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     /// Changes only when the account or the presence of liked songs changes,
@@ -490,9 +597,9 @@ private struct StandardHomeView: View {
                     .padding(.horizontal, Theme.Layout.contentInset)
             }
 
-            if !recents.value.isEmpty {
+            if !isPhoneHome, !recents.value.isEmpty {
                 recentTracksShelf
-            } else if account.isLoggedIn, let message = recents.error {
+            } else if !isPhoneHome, account.isLoggedIn, let message = recents.error {
                 shelfFailure(title: "最近播放", message: message) {
                     Task { await loadRecents(force: true) }
                 }
@@ -500,7 +607,7 @@ private struct StandardHomeView: View {
 
             if account.provider.supports(.personalizedSuggestions) { HomeSongRecommendationLists(model: suggestions) }
 
-            if !recommendedPlaylists.isEmpty {
+            if !isPhoneHome, !recommendedPlaylists.isEmpty {
                 Shelf(title: "推荐歌单", rowHeight: Theme.Layout.coverShelfHeight,
                       itemCount: recommendedPlaylists.count, resetKey: recommendedPlaylists.first?.id) { visibleCount in
                     ForEach(recommendedPlaylists.prefix(visibleCount)) { playlist in
@@ -518,7 +625,7 @@ private struct StandardHomeView: View {
 
             // A failed shelf explains itself and retries alone; it never
             // hides the shelves around it.
-            if recommendedPlaylists.isEmpty, account.isLoggedIn,
+            if !isPhoneHome, recommendedPlaylists.isEmpty, account.isLoggedIn,
                discovery.failedSlots.contains(.playlists) {
                 shelfFailure(title: "推荐歌单",
                              message: discovery.slotErrors[.playlists] ?? String(localized: "推荐加载失败，请重试")) {
@@ -683,17 +790,21 @@ private struct StandardHomeView: View {
     /// Heartbeat 没有 iMusic 那种本机播放历史，所以没登录时这个区不显示。
     private var recentTracksShelf: some View {
         let records = Array(recents.value.prefix(12))
+        // Phone cards match Apple Music's 最近播放 (~150pt); wider
+        // windows keep the shared 178pt cover size.
+        let cardSize: CGFloat = isPhoneHome ? 150 : Theme.Layout.cardSize
         return Shelf(title: "最近播放", seeAll: { openDestination(.recents) },
-                     rowHeight: Theme.Layout.coverShelfHeight,
-                     itemCount: records.count, resetKey: records.first?.id) { visibleCount in
+                     rowHeight: isPhoneHome ? 150 + 52 : Theme.Layout.coverShelfHeight,
+                     itemCount: records.count, resetKey: records.first?.id,
+                     cardWidth: cardSize) { visibleCount in
             ForEach(records.prefix(visibleCount)) { record in
                 Button {
                     player.play(tracks: records.map(\.song), source: .none,
                                 startAt: record.song, context: .recents)
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        CachedAsyncImage(url: record.song.album.picUrl?.resizedImageURL(1024), animated: false)
-                            .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
+                        TrackArtworkImage(track: record.song, size: 512)
+                            .frame(width: cardSize, height: cardSize)
                             .background(.quaternary.opacity(0.45))
                             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                             .overlay(
@@ -708,7 +819,7 @@ private struct StandardHomeView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    .frame(width: Theme.Layout.cardSize, alignment: .leading)
+                    .frame(width: cardSize, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -799,6 +910,38 @@ private struct StandardHomeView: View {
             player.play(tracks: tracks, source: .playlist(id),
                         context: .playlist(id: id, name: detail.playlist.name))
         }
+    }
+}
+
+/// Apple Music-style account avatar at the phone home's top right
+/// (36pt): the current account's avatar (including a custom-picked
+/// one, which is what `profile.avatarUrl` carries), tapping opens 我的.
+struct HomeAvatarButton: View {
+    @EnvironmentObject private var account: AccountStore
+    @Environment(\.selectPhoneTab) private var selectPhoneTab
+
+    var body: some View {
+        Button {
+            selectPhoneTab(.library)
+        } label: {
+            ZStack {
+                Circle().fill(.quaternary.opacity(0.45))
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+                CachedAsyncImage(
+                    url: account.profile?.avatarUrl.flatMap { URL(string: $0) }?.resizedImageURL(128),
+                    animated: false)
+                    .frame(width: 36, height: 36)
+                    .clipShape(Circle())
+            }
+            .frame(width: 36, height: 36)
+            .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
+            .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel("我的")
+        .accessibilityHint("打开我的页面")
     }
 }
 

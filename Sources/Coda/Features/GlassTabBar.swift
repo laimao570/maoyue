@@ -1,13 +1,36 @@
 import SwiftUI
 
 enum IOSTab: Hashable {
-    case home, search, library
+    case home, search, settings, library
+
+    /// Phone bottom-bar order （洋洋 2026-12-31, Apple Music interaction):
+    /// 主页 / 搜索 / 设置 / 我的， icon + small label. Search is reached
+    /// only from this bar; settings is a tab page, not a sheet.
+    static let phoneTabs: [IOSTab] = [.home, .search, .settings, .library]
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .home: return "主页"
+        case .search: return "搜索"
+        case .settings: return "设置"
+        case .library: return "我的"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: return "house"
+        case .search: return "magnifyingglass"
+        case .settings: return "gearshape"
+        case .library: return "person.crop.circle"
+        }
+    }
 }
 
 extension IOSTab {
     /// Bottom navigation order for compact windows (iPad / Mac). The phone
-    /// uses `PhoneBottomChrome` instead: 推荐 / 音乐库 circles around the
-    /// mini-player capsule, 探索 reached by swiping the capsule up.
+    /// uses `PhoneBottomChrome` instead: the four `phoneTabs` under the
+    /// mini-player capsule, collapsing on scroll like Apple Music.
     static let barItems: [GlassTabBar.Item] = [
         .init(tab: .home, title: "推荐", icon: "house"),
         .init(tab: .search, title: "探索", icon: "magnifyingglass"),
@@ -163,94 +186,161 @@ struct GlassTabBar: View {
     }
 }
 
-/// Safari-style minimal phone bottom bar: a round glass button on each
-/// side （推荐 left, 音乐库 right) and the floating mini-player capsule in
-/// the middle. Every element is its own glass surface with its own
-/// outline; nothing shares a container that would fuse them together.
-/// Colours come from the system (primary / secondary / accent), so the
-/// bar follows light and dark appearance automatically.
+/// Apple Music-style phone bottom bar （洋洋 2026-12-31): the mini-player
+/// capsule floats above a four-tab glass bar （主页 / 搜索 / 设置 / 我的，
+/// icon + small label). Scrolling content up collapses the tab bar away,
+/// leaving the current page's round button on the left, the capsule in
+/// the middle and a round search button on the right; scrolling back
+/// down (or reaching the top) expands the labels again. Every element is
+/// its own clear-glass surface with its own outline and coloured halo
+/// (赖猫软件源 1.1.0 standard); nothing shares a fused container.
 enum PhoneBottomChromeMetrics {
+    /// Diameter of the collapsed state's round side buttons.
     static let circleDiameter: CGFloat = 56
     static let capsuleHeight: CGFloat = 56
-    /// Safari-shrunk size while scrolling (or after a downward swipe on
-    /// the capsule): circles and capsule settle at this height.
-    static let shrunkHeight: CGFloat = 44
+    /// Expanded tab bar height: 22pt icon + 10pt label, Apple Music rhythm.
+    static let tabBarHeight: CGFloat = 56
+    /// Gap between the mini capsule and the tab bar under it.
+    static let capsuleTabSpacing: CGFloat = 8
     static let spacing: CGFloat = 10
     static let horizontalMargin: CGFloat = 12
     static let bottomMargin: CGFloat = 6
     /// Bottom clearance scrollable pages reserve so the last row can
-    /// scroll clear of the expanded bar.
-    static var clearance: CGFloat { capsuleHeight + bottomMargin + 12 }
+    /// scroll clear of the expanded bar (capsule + tab bar).
+    static var clearance: CGFloat {
+        capsuleHeight + capsuleTabSpacing + tabBarHeight + bottomMargin + 12
+    }
 }
 
 struct PhoneBottomChrome: View {
     @Binding var selection: IOSTab
     var onReselect: (IOSTab) -> Void = { _ in }
-    /// 0 = expanded, 1 = shrunk (scroll policy hint / manual swipe).
-    var collapseFraction: CGFloat = 0
+    /// True once scrolling (or a downward capsule swipe) collapsed the
+    /// tab bar into the left-current / capsule / right-search row.
+    var isShrunk = false
     /// Second capsule line shows the synced lyric instead of the artist.
     var showsSyncedLyrics = false
     var transitionNamespace: Namespace.ID?
-    /// Capsule swiped up (open 探索， or expand while shrunk) / down (shrink).
+    /// Capsule swiped up (expand a collapsed bar) / down (collapse it).
+    /// Swipe up no longer opens search: search lives in the tab bar only.
     var onSwipeUpCapsule: () -> Void = {}
     var onSwipeDownCapsule: () -> Void = {}
+    /// Tapping the collapsed left button expands the tab bar again.
+    var onExpand: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var fraction: CGFloat { min(max(collapseFraction, 0), 1) }
-    private var circleDiameter: CGFloat {
-        PhoneBottomChromeMetrics.circleDiameter
-            - (PhoneBottomChromeMetrics.circleDiameter - PhoneBottomChromeMetrics.shrunkHeight) * fraction
-    }
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(alignment: .center, spacing: PhoneBottomChromeMetrics.spacing) {
-            circleButton(tab: .home, title: "推荐", icon: "house")
-            IOSMiniPlayerBar(presentation: .phoneCapsule,
-                             collapseFraction: fraction,
-                             showsSyncedLyrics: showsSyncedLyrics,
-                             onSwipeUp: onSwipeUpCapsule,
-                             onSwipeDown: onSwipeDownCapsule)
-                .frame(maxWidth: .infinity)
-                .modifier(PhoneMiniTransitionSource(namespace: transitionNamespace))
-            circleButton(tab: .library, title: "音乐库", icon: "music.note.list")
+        VStack(spacing: PhoneBottomChromeMetrics.capsuleTabSpacing) {
+            // One capsule instance in both states: its flight anchor,
+            // scrub state and rotating cover survive the collapse.
+            HStack(alignment: .center, spacing: PhoneBottomChromeMetrics.spacing) {
+                if isShrunk {
+                    circleButton(tab: selection, title: selection.title,
+                                 icon: selection.icon, action: onExpand)
+                        .transition(sideButtonTransition)
+                }
+                IOSMiniPlayerBar(presentation: .phoneCapsule,
+                                 collapseFraction: 0,
+                                 showsSyncedLyrics: showsSyncedLyrics,
+                                 onSwipeUp: onSwipeUpCapsule,
+                                 onSwipeDown: onSwipeDownCapsule)
+                    .frame(maxWidth: .infinity)
+                    .modifier(PhoneMiniTransitionSource(namespace: transitionNamespace))
+                if isShrunk {
+                    circleButton(tab: .search, title: "搜索", icon: "magnifyingglass") {
+                        if selection == .search {
+                            onExpand()
+                        } else {
+                            select(.search)
+                        }
+                    }
+                    .transition(sideButtonTransition)
+                }
+            }
+            if !isShrunk {
+                tabBar
+                    .transition(reduceMotion
+                        ? .opacity
+                        : .move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .padding(.horizontal, PhoneBottomChromeMetrics.horizontalMargin)
-        // One container so the three glass pieces share lighting;
+        // One container so the glass pieces share lighting;
         // each keeps its own outline, nothing fuses together.
         .compatGlassContainer(spacing: PhoneBottomChromeMetrics.spacing)
     }
 
-    private func circleButton(tab: IOSTab, title: LocalizedStringKey, icon: String) -> some View {
+    private var sideButtonTransition: AnyTransition {
+        reduceMotion ? .opacity
+            : .scale(scale: 0.6).combined(with: .opacity)
+    }
+
+    /// Expanded state: four tabs, icon over small label, selected tab on
+    /// the shared cold-glass glow pill. One clear-glass capsule surface.
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(IOSTab.phoneTabs, id: \.self) { tab in
+                tabButton(tab)
+            }
+        }
+        .padding(4)
+        .frame(height: PhoneBottomChromeMetrics.tabBarHeight)
+        .blocksTouchPassThrough(in: Capsule())
+        .independentGlass(in: Capsule())
+    }
+
+    private func tabButton(_ tab: IOSTab) -> some View {
         let isSelected = selection == tab
         return Button {
-            if selection == tab {
-                onReselect(tab)
-            } else {
-                withAnimation(reduceMotion ? .easeOut(duration: 0.15)
-                              : .spring(response: 0.35, dampingFraction: 0.82)) {
-                    selection = tab
+            if isSelected { onReselect(tab) } else { select(tab) }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 22, weight: .semibold))
+                    .symbolVariant(isSelected ? .fill : .none)
+                Text(tab.title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.55))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(Theme.ColdGlass.glow
+                            .opacity(colorScheme == .dark ? 0.24 : 0.32))
                 }
             }
-        } label: {
-            // Unified chrome tone (洋洋 2026-12-30): icons follow the
-            // system primary like the mini-player heart, the
-            // brand blue survives only as a small selected dot. The
-            // old saturated-blue icon on a blue fill inside the glass
-            // fought every other control on the bar.
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    /// Collapsed state's round glass button (current page left, search
+    /// right), same unified chrome tone as the tab bar icons.
+    private func circleButton(tab: IOSTab, title: LocalizedStringKey, icon: String,
+                              action: @escaping () -> Void) -> some View {
+        let isSelected = selection == tab
+        return Button(action: action) {
             ZStack(alignment: .bottom) {
                 Image(systemName: icon)
-                    .font(.system(size: 22 - 3 * fraction, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .symbolVariant(isSelected ? .fill : .none)
                     .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.55))
-                    .frame(width: circleDiameter, height: circleDiameter)
+                    .frame(width: PhoneBottomChromeMetrics.circleDiameter,
+                           height: PhoneBottomChromeMetrics.circleDiameter)
                 if isSelected {
                     Circle().fill(Theme.ColdGlass.glow)
                         .frame(width: 4, height: 4)
                         .padding(.bottom, 7)
                 }
             }
-            .frame(width: circleDiameter, height: circleDiameter)
+            .frame(width: PhoneBottomChromeMetrics.circleDiameter,
+                   height: PhoneBottomChromeMetrics.circleDiameter)
             .contentShape(Circle())
             // Glass inside the label so the unified press scale
             // moves disc and glyph together.
@@ -259,6 +349,38 @@ struct PhoneBottomChrome: View {
         .buttonStyle(.pressable)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func select(_ tab: IOSTab) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                      : .spring(response: 0.35, dampingFraction: 0.82)) {
+            selection = tab
+        }
+    }
+}
+
+/// Bottom clearance for phone tab roots whose content is a Form/List
+/// (no trailing `PlayerClearanceSpacer` row): content scrolls under
+/// the floating glass bar and the last row can still clear it.
+struct PhoneTabBottomClearance: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            if #available(iOS 17.0, *) {
+                content.contentMargins(.bottom, PhoneBottomChromeMetrics.clearance,
+                                       for: .scrollContent)
+            } else {
+                content.safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: PhoneBottomChromeMetrics.clearance)
+                }
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 
@@ -323,8 +445,8 @@ struct IOSMiniPlayerBar: View {
     /// Phone capsule only: second line is the realtime synced lyric.
     var showsSyncedLyrics = false
     /// Phone capsule vertical swipes. When set, swipe up no longer expands
-    /// the player page (tap still does): up opens 探索 / expands the bar,
-    /// down shrinks it.
+    /// the player page (tap still does): up expands the collapsed tab
+    /// bar, down collapses it. Search is tab-bar only.
     var onSwipeUp: (() -> Void)?
     var onSwipeDown: (() -> Void)?
 
@@ -342,11 +464,29 @@ struct IOSMiniPlayerBar: View {
     @State private var isScrubbingCapsule = false
     @State private var scrubPosition: TimeInterval = 0
     @State private var scrubTrackID: Int?
+    /// Completed cover for a track that arrived coverless (Apple
+    /// library songs): own cover first, strict cross-platform
+    /// completion second, same as list rows and the player page.
+    @State private var completedCoverURLString: String?
 
     var body: some View {
         playerBarSurface
             .offset(x: dragOffset)
             .simultaneousGesture(barDragGesture)
+            .task(id: player.currentTrack?.playbackIdentityKey) {
+                completedCoverURLString = nil
+                guard let track = player.currentTrack,
+                      CoverFallbackResolver.ownCoverURLString(track) == nil
+                else { return }
+                completedCoverURLString =
+                    await CoverFallbackResolver.resolvedCoverURLString(for: track)
+                publishCapsuleSnapshot()
+            }
+    }
+
+    private var coverURLString: String? {
+        player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }
+            ?? completedCoverURLString
     }
 
     private var tapSuppressed: Bool { Date() < suppressTapUntil }
@@ -459,7 +599,7 @@ struct IOSMiniPlayerBar: View {
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel(nowPlayingAccessibilityLabel)
-                .accessibilityHint("打开正在播放，右边爱心收藏，上滑打开探索，下滑收缩底栏，左右拖动进度，松手跳转")
+                .accessibilityHint("打开正在播放，右边爱心收藏，上滑展开底栏，下滑收起底栏，左右拖动进度，松手跳转")
 
                 if fraction < 0.5 || isScrubbingCapsule {
                     Text(isScrubbingCapsule
@@ -518,7 +658,7 @@ struct IOSMiniPlayerBar: View {
             }
             #endif
         }
-        .accessibilityAction(named: "打开探索") { onSwipeUp?() }
+        .accessibilityAction(named: "展开底栏") { onSwipeUp?() }
         .accessibilityAdjustableAction { direction in
             guard player.duration > 0 else { return }
             let delta: TimeInterval = direction == .increment ? 10 : -10
@@ -542,9 +682,7 @@ struct IOSMiniPlayerBar: View {
             isPlaying: player.isPlaying,
             liked: player.currentTrack.map { account.likedTrackIDs.contains($0.id) } ?? false,
             capturedAt: Date(),
-            coverURL: player.currentTrack.flatMap {
-                CoverFallbackResolver.ownCoverURLString($0)
-            }?.resizedImageURL(128))
+            coverURL: coverURLString?.resizedImageURL(128))
         #endif
     }
 
@@ -593,7 +731,7 @@ struct IOSMiniPlayerBar: View {
 
     private func trackSummary(position: TimeInterval) -> some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
-            CachedAsyncImage(url: player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }?.resizedImageURL(128))
+            CachedAsyncImage(url: coverURLString?.resizedImageURL(128))
                 .aspectRatio(1, contentMode: .fit)
                 .frame(
                     width: artworkSize,
@@ -773,8 +911,8 @@ struct IOSMiniPlayerBar: View {
                     return
                 }
                 cancelCapsuleScrub()
-                // Phone capsule: up opens 探索 (or expands a shrunk bar),
-                // down shrinks the bar. Tap still opens the player page.
+                // Phone capsule: up expands a collapsed tab bar,
+                // down collapses it. Tap still opens the player page.
                 if onSwipeUp != nil || onSwipeDown != nil {
                     if value.translation.height < -24
                         || value.predictedEndTranslation.height < -60 {

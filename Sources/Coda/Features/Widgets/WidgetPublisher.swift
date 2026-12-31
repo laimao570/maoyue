@@ -6,6 +6,7 @@
 // WidgetSharedStore for the signing reality.
 
 #if os(iOS)
+import AVFoundation
 import Foundation
 import ImageIO
 import UIKit
@@ -58,7 +59,15 @@ enum WidgetPublisher {
     /// Track whose complete lyric timeline already spent its one
     /// lyrics-ready reload (see publish). Reset per track.
     private static var timelineReadyKey: String?
-    private static var artworkPendingTrackID: Int?
+    private static var artworkPendingKey: String?
+    private static var artworkFailedKey: String?
+    private static var nextArtworkTask: Task<Void, Never>?
+    private static var nextArtworkPendingKey: String?
+    private static var nextArtworkReadyKey: String?
+    private static var lastPlayStateReloadAt: Date?
+    private static var pendingPlayStateReloadTask: Task<Void, Never>?
+    /// 2 Hz writer for the medium widget's real-level律动 bars.
+    private static var audioLevelTask: Task<Void, Never>?
     /// Track key whose artwork file actually landed in the
     /// shared container. `hasArtwork` used to be `!trackChanged`,
     /// claiming a cover that never downloaded (no picUrl / fetch
@@ -133,8 +142,14 @@ enum WidgetPublisher {
             continuationTask = nil
             artworkTask?.cancel()
             artworkTask = nil
-            artworkPendingTrackID = nil
+            nextArtworkTask?.cancel()
+            nextArtworkTask = nil
+            artworkPendingKey = nil
+            artworkFailedKey = nil
+            nextArtworkPendingKey = nil
+            nextArtworkReadyKey = nil
             artworkReadyKey = nil
+            syncAudioLevelWriter(player: player)
             if WidgetSharedStore.write(.placeholder, clearArtwork: true) {
                 requestReload()
             }
@@ -143,6 +158,10 @@ enum WidgetPublisher {
             return
         }
         let now = Date()
+        // Before any dedupe return: play/pause/buffering/track
+        // changes must start/stop the level writer even when the
+        // snapshot publish itself is deduped away.
+        syncAudioLevelWriter(player: player)
         let position = isTrackChange
             ? 0
             : (positionOverride ?? player.livePlaybackTime)
@@ -177,6 +196,19 @@ enum WidgetPublisher {
         }
         let trackKey = track.playbackIdentityKey
         let trackChanged = isTrackChange || lastTrackKey != trackKey
+        if trackChanged {
+            // Next song's cover was pre-fetched while the
+            // previous song played: already in the shared
+            // container under this song's key, so the widget
+            // shows it on the track-change reload itself instead
+            // of a placeholder until a fresh download lands.
+            if WidgetSharedStore.artworkExists(forTrackKey: trackKey) {
+                artworkReadyKey = trackKey
+            } else if artworkReadyKey != trackKey {
+                artworkReadyKey = nil
+            }
+            if artworkFailedKey != trackKey { artworkFailedKey = nil }
+        }
         if trackChanged { timelineReadyKey = nil }
         lastTrackID = track.id
         lastTrackKey = trackKey
@@ -215,7 +247,7 @@ enum WidgetPublisher {
             || isTrackChange
             || player.isBuffering
             || (player.lyrics == nil && !player.lyricsLoadFailed)
-            || artworkPendingTrackID == track.id
+            || (artworkReadyKey != trackKey && artworkFailedKey != trackKey)
         // Identity, not id alone: a same-id different song (or a
         // changed next track) inside the dedupe window used to
         // be swallowed, leaving the widget on the previous title.
@@ -282,9 +314,14 @@ enum WidgetPublisher {
             nextTrackID: next?.id, nextTitle: next?.name,
             nextArtist: next?.artistNames, nextAlbum: next?.album.name,
             nextDuration: next?.duration, trackEndDate: endDate,
-            contentPending: contentPending
+            contentPending: contentPending,
+            trackKey: trackKey, nextTrackKey: next?.playbackIdentityKey
         )
-        guard WidgetSharedStore.write(snapshot, clearArtwork: trackChanged) else { return }
+        // No artwork clearing on track change: covers live in
+        // per-song files (current + pre-fetched next) and the
+        // view loads by track key, so the old song's file can
+        // never show under the new title.
+        guard WidgetSharedStore.write(snapshot) else { return }
         lastContentPending = contentPending
         if trackChanged {
             pendingForceReloadTask?.cancel()
@@ -328,19 +365,22 @@ enum WidgetPublisher {
                 lastForceReloadAt = now
                 requestReload()
             }
-        } else if (playStateChanged && (!player.isPlaying
-                || lastTrackReloadAt == nil
-                || now.timeIntervalSince(lastTrackReloadAt!) >= 3))
+        } else if playStateChanged
             || (seekDeviation && lastTrackReloadAt != nil
                 && now.timeIntervalSince(lastTrackReloadAt!) > 30) {
-            // Pause: user action, reload now. Resume right after
-            // a track change is write-only (the provider's
-            // pending re-read picks the corrected play state up)
-            // so starting a song from paused does not burn a
-            // second reload. A large position deviation long
-            // after the track reload means buffering/seek landed
-            // late and the timeline must be rebuilt once.
-            // This also covers any pending burst reload.
+            // Pause AND resume: user action, reload now — the
+            // widget must not sit on the wrong play state / a
+            // frozen progress bar. (Resume used to be write-only
+            // inside 3 s of a track change and relied on the
+            // provider's short re-read policy; those policy
+            // refreshes are themselves budgeted and get deferred
+            // once the budget is spent, so the widget stayed
+            // "paused" — one of the 跟不上 reports. That re-read
+            // policy is gone; budget is saved elsewhere instead:
+            // no per-line/per-second reloads, progress and
+            // lyrics walk the pre-scheduled timeline, artwork
+            // and audio level are read from files at render.)
+            // Rapid toggle spam coalesces to one trailing reload.
             pendingTrackReloadTask?.cancel()
             pendingTrackReloadTask = nil
             pendingForceReloadTask?.cancel()
@@ -348,7 +388,15 @@ enum WidgetPublisher {
             if !lines.isEmpty, player.isPlaying, !player.isBuffering {
                 timelineReadyKey = trackKey
             }
-            requestReload()
+            if playStateChanged, let last = lastPlayStateReloadAt,
+               now.timeIntervalSince(last) < 1.5 {
+                schedulePlayStateReload()
+            } else {
+                pendingPlayStateReloadTask?.cancel()
+                pendingPlayStateReloadTask = nil
+                if playStateChanged { lastPlayStateReloadAt = now }
+                requestReload()
+            }
         } else if continuationReload {
             // Next 60 lines are written; reload once so the new
             // timeline is installed before the old entries run
@@ -356,9 +404,10 @@ enum WidgetPublisher {
             // which the system may defer past the seam.
             requestReload()
         } else if !trackChanged, timelineReadyKey != trackKey,
-                  player.isPlaying, !player.isBuffering,
+                  !player.isBuffering,
                   !lines.isEmpty,
-                  currentLine != nil || !upcoming.isEmpty {
+                  currentLine != nil || !upcoming.isEmpty
+                    || !player.isPlaying {
             // Lyrics-ready reload, once per song. The track-change
             // snapshot has no lyrics (they had not landed yet) and
             // the old design relied on the provider's short
@@ -378,8 +427,16 @@ enum WidgetPublisher {
         scheduleContinuation(upcoming: upcoming, totalLines: lines.count,
                              scheduledThrough: min(lines.count, (active ?? -1) + 1 + upcoming.count),
                              isPlaying: player.isPlaying && !player.isBuffering)
-        if trackChanged {
-            fetchArtwork(for: track, snapshot: snapshot)
+        if artworkReadyKey != trackKey, artworkPendingKey != trackKey,
+           artworkFailedKey != trackKey {
+            // Track change, or a relaunch mid-song where the
+            // cover file never landed (the old code only fetched
+            // on track change, so that widget stayed coverless
+            // for the whole song).
+            fetchArtwork(for: track, isNextPrefetch: false)
+        }
+        if player.isPlaying, let next {
+            prefetchNextArtwork(next, currentKey: trackKey)
         }
     }
 
@@ -464,6 +521,66 @@ enum WidgetPublisher {
         }
     }
 
+    /// Trailing reload for play/pause toggle spam.
+    private static func schedulePlayStateReload() {
+        pendingPlayStateReloadTask?.cancel()
+        pendingPlayStateReloadTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            pendingPlayStateReloadTask = nil
+            lastPlayStateReloadAt = Date()
+            requestReload()
+        }
+    }
+
+    // MARK: - Audio level writer
+
+    /// Starts/stops the 2 Hz real-level writer. Levels come
+    /// from `AudioSpectrum`'s PCM->FFT chain (same source as
+    /// the player page's capsule spectrum) — never a timer
+    /// animation or fabricated beat. The PCM tap is pre-volume,
+    /// so audibility is applied here: paused, buffering, app
+    /// volume 0, system output volume 0, or no live tap all
+    /// write zeros; the widget also zeroes a stale file.
+    /// Writing is a tiny App Group JSON and does NOT reload
+    /// timelines — the widget re-reads it when pre-scheduled
+    /// entries flip (~2 s), the honest律动 cadence WidgetKit
+    /// allows.
+    private static func syncAudioLevelWriter(player: PlayerService) {
+        let shouldRun = player.currentTrack != nil
+            && player.isPlaying && !player.isBuffering
+        if shouldRun {
+            guard audioLevelTask == nil else { return }
+            audioLevelTask = Task { @MainActor in
+                while !Task.isCancelled {
+                    writeAudioLevelOnce()
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+            }
+        } else if audioLevelTask != nil {
+            audioLevelTask?.cancel()
+            audioLevelTask = nil
+            WidgetSharedStore.writeAudioLevel(.zero)
+        }
+    }
+
+    private static func writeAudioLevelOnce() {
+        let player = PlayerService.shared
+        let spectrum = AudioSpectrum.shared
+        let systemVolume = AVAudioSession.sharedInstance().outputVolume
+        let audible = player.isPlaying && !player.isBuffering
+            && player.volume > 0.001 && systemVolume > 0.001
+            && spectrum.isLive
+        let gain = audible
+            ? Double(min(player.volume, systemVolume)) : 0
+        // 12 bars sampled across the 36 capsule bands.
+        let levels = (0..<12).map { bar in
+            min(max(Double(spectrum.capsuleLevel(at: bar * 3)) * gain, 0), 1)
+        }
+        WidgetSharedStore.writeAudioLevel(WidgetAudioLevel(
+            levels: levels, isPlaying: audible, updatedAt: Date()))
+    }
+
     private static func scheduleContinuation(upcoming: [WidgetUpcomingLyric],
                                              totalLines: Int, scheduledThrough: Int,
                                              isPlaying: Bool) {
@@ -533,56 +650,107 @@ enum WidgetPublisher {
         return UIImage(cgImage: cgImage)
     }
 
-    private static func fetchArtwork(for track: Track, snapshot: WidgetNowPlayingSnapshot) {
-        artworkTask?.cancel()
-        artworkReadyKey = nil
-        artworkPendingTrackID = track.id
-        artworkTask = Task {
+    /// Pre-fetch the NEXT song's cover while the current one
+    /// plays, into its per-song file. Natural advance and
+    /// manual next then show the cover on the track-change
+    /// reload itself; previously the download only started at
+    /// the change, so the widget sat on a placeholder (or the
+    /// pre-scheduled entry had no cover at all) for seconds.
+    private static func prefetchNextArtwork(_ next: Track, currentKey: String) {
+        let key = next.playbackIdentityKey
+        guard key != currentKey, nextArtworkReadyKey != key,
+              nextArtworkPendingKey != key else { return }
+        if WidgetSharedStore.artworkExists(forTrackKey: key) {
+            nextArtworkReadyKey = key
+            return
+        }
+        fetchArtwork(for: next, isNextPrefetch: true)
+    }
+
+    private static func fetchArtwork(for track: Track, isNextPrefetch: Bool) {
+        let key = track.playbackIdentityKey
+        if isNextPrefetch {
+            nextArtworkTask?.cancel()
+            nextArtworkPendingKey = key
+        } else {
+            artworkTask?.cancel()
+            artworkPendingKey = key
+        }
+        let task = Task {
             // Own cover first, else the same strict cross-platform
-            // completion the player page/list use. The widget used
-            // to try only the track's own fields, so songs with no
-            // own cover (e.g. some Qishui tracks) sat on the
-            // music-note placeholder forever even though the app
-            // had already completed their cover elsewhere.
+            // completion the player page/list use — same source
+            // as the player page, requested at the player page's
+            // 1536 tier (each CDN's highest tier that covers it,
+            // see `resizedImageURL`), then pre-scaled to 1200 px
+            // for the App Group: the medium widget fills at most
+            // ~364 pt wide (~1092 px @3x), so 1200 stored pixels
+            // is the highest quality the widget can display,
+            // without the decode/archive cost of the raw poster.
+            // (Was 384 px, which the full-bleed poster upscaled
+            // into blur.)
             var jpeg: Data?
             for attempt in 0..<2 {
                 if attempt > 0 {
                     try? await Task.sleep(for: .seconds(3))
                 }
-                guard !Task.isCancelled,
-                      lastTrackKey == track.playbackIdentityKey else { return }
+                guard !Task.isCancelled else { return }
+                if !isNextPrefetch, lastTrackKey != key { return }
                 guard let url = await CoverFallbackResolver
-                    .resolvedCoverURLString(for: track)?.resizedImageURL(384)
+                    .resolvedCoverURLString(for: track)?.resizedImageURL(1536)
                 else { continue }
                 guard let (data, _) = try? await URLSession.shared.data(from: url),
                       // Bounded decode: some platform covers ignore
                       // the requested size and arrive at original
                       // size; UIImage(data:) would decode all of it
                       // just to re-encode a widget thumbnail.
-                      let image = Self.thumbnail(data, maxSide: 384)
+                      let image = Self.thumbnail(data, maxSide: 1200)
                 else { continue }
-                jpeg = image.jpegData(compressionQuality: 0.85)
+                jpeg = image.jpegData(compressionQuality: 0.92)
                 if jpeg != nil { break }
             }
-            guard !Task.isCancelled,
-                  lastTrackKey == track.playbackIdentityKey else { return }
-            if artworkPendingTrackID == track.id { artworkPendingTrackID = nil }
+            guard !Task.isCancelled else { return }
+            if isNextPrefetch {
+                if nextArtworkPendingKey == key { nextArtworkPendingKey = nil }
+            } else {
+                if artworkPendingKey == key { artworkPendingKey = nil }
+                guard lastTrackKey == key else { return }
+            }
             guard let jpeg else {
-                // No cover anywhere / download failed twice: clear
-                // contentPending so the provider stops re-reading;
-                // the placeholder is then honest, not stale.
-                publish(player: PlayerService.shared)
+                // No cover anywhere / download failed twice: mark
+                // failed so publish stops retrying every time and
+                // contentPending clears; placeholder is honest.
+                if !isNextPrefetch {
+                    artworkFailedKey = key
+                    publish(player: PlayerService.shared)
+                }
                 return
             }
-            // Store the artwork file only — writing the captured
-            // snapshot back would rewind lyric/progress to seconds
-            // ago if the widget reloaded in between. The fresh
-            // publish below flips hasArtwork on the current snapshot.
-            guard WidgetSharedStore.writeArtwork(jpeg) else { return }
-            artworkReadyKey = track.playbackIdentityKey
+            // Store the per-song file only — writing a captured
+            // snapshot back would rewind lyric/progress. Keep
+            // current + next files, prune the rest.
+            let keep = [lastTrackKey, key].compactMap { $0 }
+            guard WidgetSharedStore.writeArtwork(
+                jpeg, forTrackKey: key, keepingTrackKeys: keep)
+            else { return }
+            if isNextPrefetch {
+                nextArtworkReadyKey = key
+                // No publish/reload: the pre-scheduled next-track
+                // entry loads this file by key when it flips.
+                return
+            }
+            artworkReadyKey = key
             lastPublishedSignature = nil
-            publish(player: PlayerService.shared)
+            let player = PlayerService.shared
+            publish(player: player)
+            if !player.isPlaying {
+                // Paused: no future timeline entries will flip to
+                // pick the file up, so spend one reload to show
+                // the cover. While playing the next ~2 s entry
+                // flip reads the file with no budgeted reload.
+                requestReload()
+            }
         }
+        if isNextPrefetch { nextArtworkTask = task } else { artworkTask = task }
     }
 }
 #endif

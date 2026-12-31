@@ -1,4 +1,8 @@
 import SwiftUI
+#if os(iOS)
+import PhotosUI
+import UIKit
+#endif
 
 /// Presentation state for the account section. Sheets, alerts and dialogs are
 /// hosted on the settings Form (see `MusicAccountsPresenter`): on iOS a
@@ -27,6 +31,11 @@ struct MusicAccountsSection: View {
     /// because an account switch resets the player (queue, stream and
     /// reporting belong to the old account).
     @State private var stackOrder: [String] = []
+    @State private var editingAppleProfile = false
+    @State private var appleNicknameDraft = ""
+    #if os(iOS)
+    @State private var appleAvatarItem: PhotosPickerItem?
+    #endif
     @State private var dragOffset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -205,6 +214,51 @@ struct MusicAccountsSection: View {
             .listRowInsets(EdgeInsets())
             .animation(AppAnimation.standard, value: manager.isSwitching)
         }
+        .sheet(isPresented: $editingAppleProfile) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("昵称（例如：赖猫）", text: $appleNicknameDraft)
+                        #if os(iOS)
+                        PhotosPicker(selection: $appleAvatarItem, matching: .images) {
+                            Label("选择头像照片", systemImage: "photo.on.rectangle")
+                        }
+                        #endif
+                    } footer: {
+                        Text("苹果不向第三方开放 Apple 账户头像和昵称，这里选的只存在本机，账号卡、转盘和歌单头像都会用它。")
+                    }
+                }
+                .navigationTitle("Apple Music 头像昵称")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { editingAppleProfile = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            Task {
+                                var jpeg: Data?
+                                #if os(iOS)
+                                if let item = appleAvatarItem,
+                                   let data = try? await item.loadTransferable(type: Data.self),
+                                   let image = UIImage(data: data) {
+                                    jpeg = image.jpegData(compressionQuality: 0.85)
+                                }
+                                #endif
+                                do {
+                                    try AppleMusicAPI.shared.saveCustomProfile(
+                                        nickname: appleNicknameDraft, avatarJPEG: jpeg)
+                                    try manager.rememberCurrent()
+                                    await AccountStore.shared.refreshLibrary()
+                                } catch {
+                                    presentation.errorMessage = error.localizedDescription
+                                }
+                                editingAppleProfile = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
         .task(id: "\(manager.currentID ?? "guest")|\(manager.accounts.map { "\($0.id):\($0.credentials.hashValue)" }.sorted().joined(separator: "|"))") {
             do { try manager.rememberCurrent() } catch { presentation.errorMessage = error.localizedDescription }
             await manager.refreshMemberships()
@@ -310,6 +364,13 @@ struct MusicAccountsSection: View {
             requestSwitch(to: item)
         }
         .contextMenu {
+            if item.provider == .apple {
+                Button("设置头像和昵称", systemImage: "person.crop.circle.badge.plus") {
+                    appleNicknameDraft = AppleMusicAPI.shared.nickname == "Apple Music 资料库"
+                        ? "" : AppleMusicAPI.shared.nickname
+                    editingAppleProfile = true
+                }
+            }
             if !isCurrent { Button("切换到此账号", systemImage: "arrow.left.arrow.right") { requestSwitch(to: item) } }
             Button("删除账号", systemImage: "trash", role: .destructive) { presentation.pendingRemoval = item }
         }
