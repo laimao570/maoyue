@@ -15,7 +15,7 @@ struct ProfileDetailPage<Content: View>: View {
     var artworkBackdropURL: String?
     var usesArtworkBackdrop: Bool
     @ViewBuilder var content: () -> Content
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
     @Environment(\.colorScheme) private var colorScheme
 
     init(artworkBackdropURL: String? = nil, usesArtworkBackdrop: Bool = false,
@@ -42,7 +42,7 @@ struct ProfileDetailHeader<Details: View, Actions: View>: View {
     let category: LocalizedStringKey
     @ViewBuilder var details: () -> Details
     @ViewBuilder var actions: () -> Actions
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
 
     init(imageURL: String?, title: String, category: LocalizedStringKey,
          @ViewBuilder details: @escaping () -> Details,
@@ -134,7 +134,7 @@ struct ProfileDetailCoverShelf<Content: View>: View {
     var loading = HorizontalPageLoading()
     var circularCover = false
     @ViewBuilder var content: (Int) -> Content
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
 
     init(itemCount: Int, resetKey: AnyHashable = 0,
          loading: HorizontalPageLoading = .init(), circularCover: Bool = false,
@@ -162,7 +162,7 @@ struct ProfileDetailCoverShelf<Content: View>: View {
 /// The circular artist card used by profile shelves.
 struct ProfileDetailArtistCardBody: View {
     let artist: ArtistSummary
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
 
     init(artist: ArtistSummary) {
         self.artist = artist

@@ -295,7 +295,7 @@ struct HomeView: View {
 }
 
 private struct StandardHomeView: View {
-    private var phoneLayout = PhonePageLayout()
+    var phoneLayout = PhonePageLayout()
     @ObservedObject private var albumPages = HomeViewModel.shared.albumPages
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -1033,7 +1033,7 @@ struct HomeToplistsSection: View {
     @Environment(\.openDestination) private var openDestination
     // Read, not observed: playback updates must not rebuild every chart row.
     private let player = PlayerService.shared
-    private var phoneLayout = PhonePageLayout()
+    var phoneLayout = PhonePageLayout()
 
     init(model: HomeViewModel, contentInset: CGFloat) {
         self.model = model

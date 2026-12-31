@@ -4,7 +4,7 @@ struct DailySongsView: View {
     @ObservedObject private var resource = SidebarResources.daily
     @State private var filter = ""
     @State private var sort: MusicLibrarySort = .original
-    private var trackLayout = MusicLibraryTrackLayout()
+    var trackLayout = MusicLibraryTrackLayout()
     @State private var replacements: [Int: Track] = [:]
     private var tracks: [Track] { resource.value.map { replacements[$0.id] ?? $0 } }
     private var pageTitle: String { account.provider.dailySongsTitle }

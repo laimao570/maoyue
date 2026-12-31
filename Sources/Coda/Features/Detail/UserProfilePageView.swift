@@ -28,7 +28,7 @@ struct UserProfilePageView: View {
     @State private var errorMessage: String?
     @Environment(\.openDestination) private var openDestination
 
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
 
     private var profile: NeteaseAPI.UserDetailResponse.Profile? { detail?.profile }
 

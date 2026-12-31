@@ -581,7 +581,7 @@ struct AccountDetailsView: View {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openLogin) private var openLogin
     @Environment(\.openDestination) private var openDestination
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
     @State private var detailRefresh = PanelRefreshGate()
     @State private var recordsRefresh = PanelRefreshGate()
     @State private var displayedAccount: String?

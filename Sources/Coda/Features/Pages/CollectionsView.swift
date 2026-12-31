@@ -31,7 +31,7 @@ struct CollectionsView: View {
         var id: String { rawValue }
     }
 
-    private var trackLayout = MusicLibraryTrackLayout()
+    var trackLayout = MusicLibraryTrackLayout()
     @State private var tab: Tab = .albums
     @State private var isLoading = true
 

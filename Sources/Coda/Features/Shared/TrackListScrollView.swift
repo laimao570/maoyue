@@ -75,7 +75,7 @@ struct MusicLibraryLoadingView: View {
     var horizontalInset: CGFloat = Theme.Layout.trackListInset
     /// Caps each horizontal column at one width on every platform.
     var fixedColumnWidth: CGFloat?
-    private var layout = MusicLibraryTrackLayout()
+    var layout = MusicLibraryTrackLayout()
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .body) private var artworkSize: CGFloat = Theme.Layout.trackArtworkSize
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = Theme.Layout.trackRowHeight

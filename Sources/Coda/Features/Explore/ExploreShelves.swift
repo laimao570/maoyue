@@ -6,7 +6,7 @@ import SwiftUI
 /// ExploreViewModel, which dispatches to the current platform.
 struct ExploreCategoryView: View {
     let category: String
-    private var phoneLayout = PhonePageLayout()
+    var phoneLayout = PhonePageLayout()
     @StateObject private var model = ExploreViewModel()
 
     init(category: String) { self.category = category }

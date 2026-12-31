@@ -80,7 +80,7 @@ struct SectionHeader: View {
     var action: (() -> Void)?
 
     @State private var isHovering = false
-    private var phoneLayout = PhonePageLayout()
+    var phoneLayout = PhonePageLayout()
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.small) {

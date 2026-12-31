@@ -8,7 +8,7 @@ struct DownloadedMusicView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     private let player = PlayerService.shared
     @Environment(\.openDestination) private var openDestination
-    private var trackLayout = MusicLibraryTrackLayout()
+    var trackLayout = MusicLibraryTrackLayout()
     @State private var filter = ""
     @State private var sort: MusicLibrarySort = .original
     @State private var isSelecting = false

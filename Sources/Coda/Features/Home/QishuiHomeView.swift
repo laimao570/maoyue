@@ -13,7 +13,7 @@ struct QishuiHomeView: View {
     #if os(macOS)
     @State private var modeIcons: [String: CGImage] = [:]
     #endif
-    private let layout = PhonePageLayout()
+    var layout = PhonePageLayout()
 
     /// Phone home matches the other platforms' 主页 (large title +
     /// avatar top-right, content right under the title).

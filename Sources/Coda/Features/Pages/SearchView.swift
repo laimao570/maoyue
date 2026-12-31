@@ -257,7 +257,7 @@ final class SearchViewModel: ObservableObject {
 }
 
 struct SearchView: View {
-    private var phoneLayout = PhonePageLayout()
+    var phoneLayout = PhonePageLayout()
     @StateObject private var model: SearchViewModel
     @StateObject private var exploreModel = ExploreViewModel()
     @State private var searchText: String = ""

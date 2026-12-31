@@ -12,7 +12,7 @@ struct RecentsView: View {
     private var loadFailed: Bool { resource.error != nil }
 
     @EnvironmentObject private var account: AccountStore
-    private var trackLayout = MusicLibraryTrackLayout()
+    var trackLayout = MusicLibraryTrackLayout()
     private let player = PlayerService.shared
 
     private var displayedRecords: [RecentSongPlayRecord] {
@@ -115,7 +115,7 @@ struct CloudView: View {
         guard account.isLoggedIn else { return nil }
         return account.provider == .netease ? NeteaseClient.shared.authenticationFingerprint : account.offlineScope
     }
-    private var trackLayout = MusicLibraryTrackLayout()
+    var trackLayout = MusicLibraryTrackLayout()
     @ObservedObject private var resource = SidebarResources.cloud
     private var items: [CloudSongItem] { resource.value?.data ?? [] }
     private var sizeInfo: String? {

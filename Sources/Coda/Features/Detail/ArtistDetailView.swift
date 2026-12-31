@@ -20,7 +20,7 @@ struct ArtistDetailView: View {
     private let player = PlayerService.shared
     @Environment(\.openDestination) private var openDestination
     @EnvironmentObject private var account: AccountStore
-    private var layout = ProfileDetailLayout()
+    var layout = ProfileDetailLayout()
 
     private var isCompact: Bool { layout.isCompact }
 
