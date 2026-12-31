@@ -327,11 +327,9 @@ private struct StandardHomeView: View {
         if isPhoneHome {
             // 最近 / 识曲 / 设置 top-right buttons are gone on the phone:
             // 最近 lives in 我的， 设置 is a tab, 识曲 stays in 搜索 / 我的.
-            pageContent.toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    HomeAvatarButton()
-                }
-            }
+            // No top-right buttons on phone （洋洋 2026-12-31):
+            // page sits up against the large title.
+            pageContent
         } else {
             pageContent
                 .toolbar {
@@ -447,7 +445,7 @@ private struct StandardHomeView: View {
         }
         // Phone content sits right under the large title, Apple Music
         // style; wider windows keep the previous breathing room.
-        .pageHeaderTopPadding(isPhoneHome ? 4 : phoneLayout.contentInset - 8)
+        .pageHeaderTopPadding(isPhoneHome ? 0 : phoneLayout.contentInset - 8)
         .padding(.bottom, phoneLayout.contentInset - 8)
         .frame(maxWidth: .infinity, alignment: .leading)
     }

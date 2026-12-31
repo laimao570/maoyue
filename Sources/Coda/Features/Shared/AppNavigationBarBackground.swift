@@ -57,13 +57,39 @@ private struct AppRootNavigationTitle: ViewModifier {
     @ObservedObject private var player = PlayerChromeState.shared
     #endif
     @Environment(\.compactWindowLayout) private var compactWindowLayout
+    var phoneLayout = PhonePageLayout()
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        #if os(iOS)
+        if phoneLayout.isEnabled {
+            // Phone root pages （洋洋 2026-12-31 再往上移）: no system
+            // large-title bar (its empty toolbar row pushed every page
+            // down); the 34pt title sits right under the safe area,
+            // Apple Music style, identical on all four tabs.
+            content
+                .navigationTitle("")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HStack(spacing: 0) {
+                        Text(title)
+                            .font(.system(size: 34, weight: .bold))
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                }
+        } else {
+            content
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.large)
+        }
+        #else
         content
-            #if os(iOS)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.large)
-            #else
             .navigationTitle(compactWindowLayout ? "" : title)
             .toolbar {
                 // AppKit's editor-style title moves leading when actions appear.

@@ -27,9 +27,13 @@ enum IMusicPresentationMetrics {
 
     static let dismissDistance: CGFloat = 110
     static let dismissPrediction: CGFloat = 190
-    static let expandTransitionDuration: TimeInterval = 0.62
-    static let dismissTransitionDuration: TimeInterval = 0.52
-    static let transitionSpringDamping: CGFloat = 0.90
+    /// Style-driven (设置 › 胶囊过渡, default 液态绽放 0.58/0.48/0.86).
+    static var transitionStyle: CapsuleTransitionStyle {
+        SettingsManager.shared.capsuleTransitionStyle
+    }
+    static var expandTransitionDuration: TimeInterval { transitionStyle.expandDuration }
+    static var dismissTransitionDuration: TimeInterval { transitionStyle.dismissDuration }
+    static var transitionSpringDamping: CGFloat { CGFloat(transitionStyle.springDamping) }
     static let expandFadeDelay: CGFloat = 0.08
     static let dismissFadeDelay: CGFloat = 0.22
     static let miniPlayerExpandDistance: CGFloat = 28
@@ -854,7 +858,15 @@ final class IMusicCapsuleFlight {
     private var coverDiameter: CGFloat = 40
     private let view = UIView()
     private let lightBlur = IMusicCapsuleFlight.makeCapsuleSurface(dark: false)
-    private let darkBlur = IMusicCapsuleFlight.makeCapsuleSurface(dark: true)
+    // One glass surface only: the inside (dark) look is a plain
+    // black overlay cross-faded by alpha, not a second glass layer
+    // sampling the backdrop every frame of the flight.
+    private let darkBlur: UIView = {
+        let v = UIView()
+        v.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        v.alpha = 0
+        return v
+    }()
 
     /// The flying clone must match the real capsule it replaces: native
     /// `UIGlassEffect` (clear) on iOS 26+, where the real capsule is
@@ -968,7 +980,7 @@ final class IMusicCapsuleFlight {
         view.layer.cornerRadius = frame.height / 2
         coverDiameter = startCoverDiameter + (36 - startCoverDiameter) * blend
         layout(in: frame.size)
-        lightBlur.alpha = 1 - blend
+        lightBlur.alpha = 1
         darkBlur.alpha = blend
         // Opaque-enough body under the glass: clear glass alone let
         // the card text ghost through the clone mid-flight.
@@ -1891,19 +1903,21 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         // 2026-12-31). Other styles keep the original motion.
         // Gentle rise, not a half-screen slide: 0.42H read as stiff
         // whole-card scaling next to the flying clone (2026-12-31).
+        let style = IMusicPresentationMetrics.transitionStyle
         let capsuleCardStart = CGAffineTransform(
-            translationX: 0, y: frame.height * 0.16).scaledBy(x: 0.985, y: 0.985)
+            translationX: 0, y: frame.height * CGFloat(style.cardTravelFactor))
+            .scaledBy(x: CGFloat(style.cardStartScale), y: CGFloat(style.cardStartScale))
         let capsuleCardEnd = CGAffineTransform(
             translationX: 0, y: frame.height * 1.02).scaledBy(x: 0.96, y: 0.96)
         if opening {
             if capsuleFlight != nil {
                 player.transform = capsuleCardStart
-                player.alpha = 1
+                player.alpha = CGFloat(style.cardStartAlpha)
             } else {
                 player.transform = collapsed
                 player.alpha = 0
             }
-            player.layer.cornerRadius = reduceMotion ? 0 : 28
+            player.layer.cornerRadius = reduceMotion ? 0 : CGFloat(style.cardCornerRadius)
         } else if capsuleFlight != nil {
             player.alpha = 1
         }
@@ -1914,19 +1928,27 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
                 dampingRatio: IMusicPresentationMetrics.transitionSpringDamping
             )
         capsuleFlight?.spin(duration: transitionDuration(using: context))
+        // Choreography (swiftui-animation + emil-design-eng): shared
+        // elements lead, card follows 6% later, background retreats.
         spring.addAnimations {
-            if capsuleFlight != nil {
-                player.transform = self.opening ? .identity : capsuleCardEnd
-            } else {
-                player.transform = self.opening ? .identity : collapsed
-            }
-            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : 28
             artwork?.land(at: liveTarget, in: window)
             if let capsuleEnd {
                 capsuleFlight?.pose(frame: capsuleEnd, inside: self.opening)
             }
         }
-        if capsuleFlight != nil {
+        spring.addAnimations({
+            if capsuleFlight != nil {
+                player.transform = self.opening ? .identity : capsuleCardEnd
+            } else {
+                player.transform = self.opening ? .identity : collapsed
+            }
+            player.layer.cornerRadius = self.opening || reduceMotion
+                ? 0 : CGFloat(style.cardCornerRadius)
+        }, delayFactor: reduceMotion ? 0 : CGFloat(style.cardDelayFactor))
+        if capsuleFlight != nil && style.cardStartAlpha < 1 {
+            // 轻盈淡入 only: gentle cross-fade by design.
+            spring.addAnimations { player.alpha = self.opening ? 1 : CGFloat(style.cardStartAlpha) }
+        } else if capsuleFlight != nil {
             // Opaque throughout: no fade, no homepage through card.
         } else if opening {
             spring.addAnimations(

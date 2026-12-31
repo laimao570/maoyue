@@ -33,20 +33,11 @@ struct QishuiHomeView: View {
                 HomeDiscoverySections(model: discovery, songRows: false)
                 PlayerClearanceSpacer()
             }
-            .pageHeaderTopPadding(isPhoneHome ? 4 : layout.contentInset)
+            .pageHeaderTopPadding(isPhoneHome ? 0 : layout.contentInset)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.LikedMusic.background(colorScheme))
         .appRootNavigationTitle(String(localized: isPhoneHome ? "主页" : "推荐"))
-        #if os(iOS)
-        .toolbar {
-            if isPhoneHome {
-                ToolbarItem(placement: .primaryAction) {
-                    HomeAvatarButton()
-                }
-            }
-        }
-        #endif
         #if os(macOS)
         .task {
             let icons = await ListeningModeIcons.thumbnails.value

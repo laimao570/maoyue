@@ -1255,14 +1255,15 @@ struct IMusicPlayerPage: View {
                 setLyricsPage(queuePageVisible || !showLyricsOnMobile)
             } label: {
                 accessoryGlyph(showLyricsOnMobile && !queuePageVisible ? "quote.bubble.fill" : "quote.bubble",
-                               isActive: showLyricsOnMobile && !queuePageVisible)
+                               isActive: showLyricsOnMobile && !queuePageVisible,
+                               crispRing: true)
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(showLyricsOnMobile && !queuePageVisible ? "返回歌曲页" : "显示同步歌词")
             .accessibilityAddTraits(showLyricsOnMobile && !queuePageVisible ? .isSelected : [])
             .accessibilityIdentifier("showSynchronizedLyrics")
 
-            IMusicRoutePickerButton(diameter: 44, glyphSize: 20, tint: IMusicPlayerPalette.highlight, background: .clear, glassBackground: true)
+            IMusicRoutePickerButton(diameter: 44, glyphSize: 20, tint: IMusicPlayerPalette.highlight, background: .clear, ringBackground: true)
                 .frame(maxWidth: .infinity)
 
             Button {
@@ -1273,45 +1274,64 @@ struct IMusicPlayerPage: View {
                 withAnimation(pageAnimation) { showQueueOnMobile.toggle() }
                 if !showQueueOnMobile, showLyricsOnMobile { scheduleLyricsControlsAutoHide() }
             } label: {
-                accessoryGlyph("list.bullet", isActive: showQueueOnMobile)
+                accessoryGlyph("list.bullet", isActive: showQueueOnMobile, crispRing: true)
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("播放队列")
             .accessibilityIdentifier("showPlaybackQueue")
 
         }
-        // The three floating accessory controls share one glass container
-        // on OS 26+ so their clear-glass circles light as a group.
-        .compatGlassContainer(spacing: 24)
+        // No GlassEffectContainer here any more: the bottom three
+        // (lyrics / AirPlay / queue) are fill-free stroke rings, so
+        // there is no glass left to fuse and no container lighting
+        // pass over the animated backdrop (卡顿治理 C).
         .frame(maxWidth: 360)
     }
 
-    private func accessoryGlyph(_ systemName: String, isActive: Bool) -> some View {
-        VStack(spacing: 3) {
+    /// `crispRing` is the bottom-row treatment (lyrics / queue, and
+    /// AirPlay via `RoutePickerSurface`): no fill and no glass at
+    /// all — just a 1pt stroke ring around a semibold glyph. Each
+    /// `liquidGlass(.clearInteractive)` disc was a backdrop-sampling
+    /// layer plus a halo stroke with a radius-7 glow shadow behind
+    /// it; three of those over the animated backdrop re-sampled
+    /// every frame (卡) and the refracted rim + glyph shadow read
+    /// as 糊. A plain vector ring samples nothing, stays razor
+    /// sharp, and press feedback still comes from `.pressable`.
+    /// Queue-page shuffle/repeat keep the glass disc (unchanged).
+    private func accessoryGlyph(_ systemName: String, isActive: Bool,
+                                crispRing: Bool = false) -> some View {
+        let glyph = VStack(spacing: 3) {
             Image(systemName: systemName)
-                .font(.system(size: 20, weight: .bold))
+                // Semibold, not bold, on the bottom row: bold
+                // strokes at 20pt close up quote.bubble/list.bullet
+                // counters and merge into a blob (糊 feedback).
+                .font(.system(size: 20, weight: crispRing ? .semibold : .bold))
                 .foregroundStyle(isActive ? IMusicPlayerPalette.glow
                                           : IMusicPlayerPalette.highlight)
-                // Dark separation shadow: a near-white line glyph
-                // on clear glass over a grey backdrop otherwise
-                // merges into the disc (bottom-row "糊" feedback).
-                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                // No shadow on the bottom row: the old radius-2
+                // black shadow smeared every glyph edge. The ring
+                // plus full-strength highlight carries contrast.
+                .shadow(color: crispRing ? .clear : .black.opacity(0.45),
+                        radius: crispRing ? 0 : 2, y: crispRing ? 0 : 1)
             Circle()
                 .fill(isActive ? IMusicPlayerPalette.glow : Color.clear)
                 .frame(width: 4, height: 4)
         }
         .frame(width: 44, height: 44)
-        // Extremely clear native glass (赖猫软件源 1.1.0 standard):
-        // almost no tint fill, so the disc stops reading as a
-        // solid grey-blue plate; the coloured halo rides only
-        // the rim/outer glow inside `liquidGlass`. No extra
-        // stroke overlay — that doubled the rim into a thick
-        // grey outline. Glass is applied after layout, and the
-        // row's GlassEffectContainer fuses the three discs'
-        // lighting. Pre-OS 26 keeps the clear-tint fallback.
-        .liquidGlass(.clearInteractive,
-                     tint: Theme.ColdGlass.glow.opacity(0.05),
-                     in: Circle())
+        return Group {
+            if crispRing {
+                glyph.overlay {
+                    Circle().strokeBorder(
+                        isActive ? IMusicPlayerPalette.glow.opacity(0.9)
+                                 : IMusicPlayerPalette.highlight.opacity(0.55),
+                        lineWidth: 1)
+                }
+            } else {
+                glyph.liquidGlass(.clearInteractive,
+                                  tint: Theme.ColdGlass.glow.opacity(0.05),
+                                  in: Circle())
+            }
+        }
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
     }
@@ -4206,9 +4226,10 @@ struct IMusicRoutePickerButton: View {
     var request = 0
     var tint: Color = .white.opacity(0.8)
     var background: Color = .white.opacity(0.1)
-    /// Clear Liquid Glass circle instead of the flat fill (player page
-    /// accessory row, inside its glass container).
-    var glassBackground = false
+    /// Fill-free 1pt stroke ring instead of the flat fill (player
+    /// page bottom row; same crisp treatment as its neighbours —
+    /// no glass sampling layer, no halo shadow).
+    var ringBackground = false
 
     @State private var isAirPlayActive = false
     @State private var isPressed = false
@@ -4217,7 +4238,9 @@ struct IMusicRoutePickerButton: View {
     var body: some View {
         IMusicRoutePickerRepresentable(request: request)
             .frame(width: diameter, height: diameter)
-            .modifier(RoutePickerSurface(glass: glassBackground, fill: background))
+            .modifier(RoutePickerSurface(ring: ringBackground,
+                                         active: isAirPlayActive,
+                                         fill: background))
             // The picker is a UIView, so no ButtonStyle reaches
             // it; mirror the unified press (0.97 + light haptic)
             // with a simultaneous gesture that leaves the
@@ -4244,18 +4267,16 @@ struct IMusicRoutePickerButton: View {
                 // AnchoredAirPlayPicker uses) and the same `airplayaudio`
                 // symbol is drawn here instead. Size stays `glyphSize`
                 // (20pt, matching the 20pt symbols on either side per the
-                // 1.0.2 size fix); weight is bold, whose stroke is ~1.9x
-                // regular — Apple Music's glyph measures ~1.8x the stock
-                // picker's stroke in the user's screenshots.
-                // Semibold, not bold: airplayaudio's concentric
-                // arcs merge into a white blob at bold weight in
-                // a 44pt disc (bottom-row "糊" feedback). The
-                // dark shadow separates the glyph from clear
-                // glass over a grey backdrop.
+                // 1.0.2 size fix).
+                // Semibold, not bold, and no shadow: airplayaudio's
+                // concentric arcs merge into a white blob at bold
+                // weight in a 44pt disc, and the old radius-2 black
+                // shadow glued the arcs together (bottom-row "糊"
+                // feedback). Full-strength tint on a fill-free ring
+                // keeps the arcs separated and high-contrast.
                 Image(systemName: "airplayaudio")
                     .font(.system(size: glyphSize, weight: .semibold))
                     .foregroundStyle(isAirPlayActive ? IMusicPlayerPalette.glow : tint)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -4278,19 +4299,23 @@ struct IMusicRoutePickerButton: View {
 }
 
 private struct RoutePickerSurface: ViewModifier {
-    let glass: Bool
+    let ring: Bool
+    var active = false
     let fill: Color
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if glass {
-            // Same extremely-clear recipe as the flanking
-            // accessory discs: near-zero tint fill, halo only
-            // on the rim/outer glow, no second stroke overlay.
-            content
-                .liquidGlass(.clearInteractive,
-                             tint: Theme.ColdGlass.glow.opacity(0.05),
-                             in: Circle())
+        if ring {
+            // Same fill-free ring as the flanking bottom-row
+            // buttons: one crisp 1pt stroke, zero glass sampling,
+            // zero halo shadow. Ring turns glow while AirPlay is
+            // the current route, matching the glyph.
+            content.overlay {
+                Circle().strokeBorder(
+                    active ? IMusicPlayerPalette.glow.opacity(0.9)
+                           : IMusicPlayerPalette.highlight.opacity(0.55),
+                    lineWidth: 1)
+            }
         } else {
             content.background(fill, in: Circle())
         }
@@ -4308,7 +4333,7 @@ private struct IMusicRoutePickerRepresentable: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(request: request) }
 
     /// The picker is kept only as the route-presentation mechanism: its own
-    /// glyph is hidden (clear tints) and the visible glyph is the bold SF
+    /// glyph is hidden (clear tints) and the visible glyph is the semibold SF
     /// Symbol drawn in IMusicRoutePickerButton's overlay. Taps still land
     /// on the picker itself — the overlay does not intercept them — so the
     /// route sheet opens exactly as before.

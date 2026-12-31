@@ -63,14 +63,18 @@ struct SettingsView: View {
                 SettingsAppearanceOverride(colorScheme: settings.appearance.preferredColorScheme)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showsQuickPanel = true
-                    } label: {
-                        Image(systemName: "puzzlepiece.extension")
-                            .foregroundStyle(Theme.accent)
+                // No top buttons on the phone settings tab
+                // （洋洋 2026-12-31); quick panel stays on iPad.
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            showsQuickPanel = true
+                        } label: {
+                            Image(systemName: "puzzlepiece.extension")
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .accessibilityLabel("快捷插件面板")
                     }
-                    .accessibilityLabel("快捷插件面板")
                 }
             }
             .sheet(isPresented: $showsQuickPanel) {
@@ -155,6 +159,21 @@ struct SettingsView: View {
                         .pickerStyle(.menu)
                         .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
                     }
+                    #if os(iOS)
+                    HStack(spacing: 12) {
+                        SettingsRowLabel(icon: "capsule.portrait", title: "胶囊过渡",
+                                         subtitle: "点底部胶囊展开播放页、下拉收回的手感：\(settings.capsuleTransitionStyle.subtitle)")
+                        Spacer(minLength: 8)
+                        Picker("胶囊过渡", selection: $settings.capsuleTransitionStyle) {
+                            ForEach(CapsuleTransitionStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: SettingsLayout.valueWidth, alignment: .trailing)
+                    }
+                    #endif
                     #if os(macOS)
                     SettingsToggleRow(icon: "text.bubble", title: "桌面歌词",
                                       subtitle: "在屏幕上悬浮显示当前歌词，可拖动调整位置",
@@ -391,6 +410,7 @@ struct SettingsView: View {
             .init(title: "主题模式", subtitle: "跟随系统 浅色 深色", section: "外观、歌词与交互", page: nil),
             .init(title: "主界面环境背景", subtitle: "背景随封面颜色变化", section: "外观、歌词与交互", page: nil),
             .init(title: "进度条样式", subtitle: "鎏金一线 日月星辰 流体胶囊 动态声波 律动波浪 高潮分段 光晕极光条 律动 高潮点", section: "外观、歌词与交互", page: nil),
+            .init(title: "胶囊过渡", subtitle: "液态绽放 丝滑飞入 轻盈淡入 展开 收回 动效", section: "外观、歌词与交互", page: nil),
             .init(title: "官方源", subtitle: "自定义音源 会员 试听", section: "音源、存储与系统", page: nil),
             .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台 竞速", section: "音源、存储与系统", page: nil),
             .init(title: "歌曲缓存", subtitle: "缓存上限 存储空间 清理 预加载 Wi-Fi", section: "音源、存储与系统", page: nil),

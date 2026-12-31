@@ -387,7 +387,7 @@ struct SearchView: View {
             VStack(spacing: 0) {
                 inlineSearchField
                     .padding(.horizontal, Theme.Layout.contentInset)
-                    .pageHeaderTopPadding(8)
+                    .pageHeaderTopPadding(2)
                     .padding(.bottom, Theme.Spacing.component)
                 searchContent
             }
@@ -481,13 +481,13 @@ struct SearchView: View {
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
-                        .pageHeaderTopPadding(8)
+                        .pageHeaderTopPadding(2)
                 }
                 #else
                 if phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
-                        .pageHeaderTopPadding(8)
+                        .pageHeaderTopPadding(2)
                 }
                 #endif
                 // Keyword chips are search suggestions only: when the field

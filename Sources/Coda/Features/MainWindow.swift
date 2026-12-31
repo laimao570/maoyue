@@ -368,6 +368,13 @@ struct MainWindow: View {
         }
         .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
         .frame(height: compactBottomChromeHeight)
+        // One glass container for the whole compact bottom chrome
+        // (track capsule + 3 transport discs + tab bar = 5 glass
+        // surfaces): shared lighting/backdrop sampling instead of
+        // five independent samples, same as PhoneBottomChrome.
+        // Spacing = the bar gap, so surfaces keep their own outline
+        // and never enter the merge distance.
+        .compatGlassContainer(spacing: Theme.Layout.FloatingChrome.barSpacing)
         .background {
             // Transparent padding and gaps belong to the chrome too. A hit
             // shape alone stops taps reaching the page; a tap gesture here

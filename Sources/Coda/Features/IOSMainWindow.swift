@@ -777,6 +777,9 @@ public struct IOSMainWindow: View {
     }
 
     @State private var selectedTab: IOSTab = .home
+    /// Tabs visited at least once stay alive (scroll/nav state) but
+    /// hidden pages are not drawn: no paging TabView, no ghosting.
+    @State private var visitedTabs: Set<IOSTab> = [.home]
 
     @State private var showLogin = false
     @State private var homePath: [Destination] = []
@@ -1007,21 +1010,39 @@ public struct IOSMainWindow: View {
     /// player cover still covers the whole bar while it is open.
     private var tabInterface: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
-                tabStack(.home) { HomeView() }
-                    .tag(IOSTab.home)
-                tabStack(.search) { SearchView(query: "") }
-                    .tag(IOSTab.search)
-                tabStack(.settings) {
-                    SettingsView()
-                        .appRootNavigationTitle(String(localized: "设置"))
-                        .modifier(PhoneTabBottomClearance())
+            // Instant switch, visited pages kept alive but hidden
+            // (not drawn, no glass sampling): the old paging TabView
+            // animated through heavy pages and ghosted two pages.
+            ZStack {
+                if visitedTabs.contains(.home) {
+                    tabStack(.home) { HomeView() }
+                        .opacity(selectedTab == .home ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .home)
+                        .accessibilityHidden(selectedTab != .home)
                 }
-                .tag(IOSTab.settings)
-                tabStack(.library) { LibraryView(showLogin: $showLogin) }
-                    .tag(IOSTab.library)
+                if visitedTabs.contains(.search) {
+                    tabStack(.search) { SearchView(query: "") }
+                        .opacity(selectedTab == .search ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .search)
+                        .accessibilityHidden(selectedTab != .search)
+                }
+                if visitedTabs.contains(.settings) {
+                    tabStack(.settings) {
+                        SettingsView()
+                            .appRootNavigationTitle(String(localized: "设置"))
+                            .modifier(PhoneTabBottomClearance())
+                    }
+                    .opacity(selectedTab == .settings ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .settings)
+                    .accessibilityHidden(selectedTab != .settings)
+                }
+                if visitedTabs.contains(.library) {
+                    tabStack(.library) { LibraryView(showLogin: $showLogin) }
+                        .opacity(selectedTab == .library ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .library)
+                        .accessibilityHidden(selectedTab != .library)
+                }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
 
             PhoneBottomChromeHost(
                 tracker: bottomBarShrink,
@@ -1037,12 +1058,13 @@ public struct IOSMainWindow: View {
         }
         .environment(\.bottomBarShrinkTracker, bottomBarShrink)
         .environment(\.selectPhoneTab) { tab in
-            withAnimation(reduceMotion ? .easeOut(duration: 0.15)
-                          : .spring(response: 0.35, dampingFraction: 0.82)) {
-                selectedTab = tab
-            }
+            visitedTabs.insert(tab)
+            selectedTab = tab
         }
-        .onChange(of: selectedTab) { _ in bottomBarShrink.reset() }
+        .onChange(of: selectedTab) { tab in
+            visitedTabs.insert(tab)
+            bottomBarShrink.reset()
+        }
         .onChange(of: settings.bottomBarScrollShrinkEnabled) { enabled in
             if !enabled { bottomBarShrink.reset() }
         }

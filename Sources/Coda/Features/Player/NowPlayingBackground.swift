@@ -85,8 +85,13 @@ struct NowPlayingBackground: View {
             // 05:00 while the player is up eases in/out live.
             while !Task.isCancelled {
                 let hour = Calendar.current.component(.hour, from: Date())
-                withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 1.2)) {
-                    isNight = hour < 5
+                // Only publish on the 00:00/05:00 crossing; setting the
+                // same value every minute still invalidated the whole
+                // background (and restarted its animations) for nothing.
+                if isNight != (hour < 5) {
+                    withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 1.2)) {
+                        isNight = hour < 5
+                    }
                 }
                 try? await Task.sleep(for: .seconds(60))
             }
@@ -123,7 +128,15 @@ struct NowPlayingBackground: View {
     private func blurredArtworkBackground(
         in size: CGSize
     ) -> some View {
-        AsyncImage(url: artworkURL) { phase in
+        // Downsample to what the blur can actually show: at the
+        // default radius 20 a 384px decode is indistinguishable
+        // full-screen, while the old code decoded the original
+        // cover (often 1200px+) and blurred it at full resolution.
+        // Low/zero blur keeps a larger tier so the slider's sharp
+        // end stays sharp.
+        let blur = settings.playerBackgroundBlur
+        let pixels = blur >= 20 ? 384 : (blur >= 8 ? 768 : 1200)
+        AsyncImage(url: artworkURL?.absoluteString.resizedImageURL(pixels) ?? artworkURL) { phase in
             if case .success(let image) = phase {
                 image
                     .resizable()
@@ -145,6 +158,10 @@ struct NowPlayingBackground: View {
                         effectiveSaturation * (isNight ? 0.8 : 1)
                     )
                     .overlay(Color.black.opacity(0.22))
+                    // Rasterise blur+saturation once; style/night/seep
+                    // opacity changes above it then composite the
+                    // cached raster instead of re-blurring full-screen.
+                    .drawingGroup()
             }
         }
     }
@@ -166,6 +183,10 @@ struct NowPlayingBackground: View {
                         .scaleEffect(1.35)
                         .blur(radius: 48)
                         .saturation(isNight ? 0.8 : 1)
+                        // Cache the radius-48 blur as one raster; the
+                        // seep then animates opacity only (compositor)
+                        // instead of re-blurring on every progress tick.
+                        .drawingGroup()
                 }
             }
             .opacity(min(incomingSeep, 1) * 0.55)

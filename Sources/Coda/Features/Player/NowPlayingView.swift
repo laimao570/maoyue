@@ -1490,14 +1490,20 @@ struct NowPlayingView: View {
                         .frame(width: 28, height: 20)
                 } else {
                     Image(systemName: icon)
-                        .font(.system(size: 20, weight: .medium))
+                        // Semibold + near-full white: medium at
+                        // 0.65 read as 糊 beside the bottom row.
+                        .font(.system(size: 20, weight: .semibold))
                 }
             }
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
+                .foregroundStyle(.white.opacity(selected ? 1 : 0.85))
                 .frame(width: 44, height: 44)
                 .background {
+                    // Selected state is a crisp stroke, not a
+                    // fill wash (去填充, same rule as the phone
+                    // bottom row); no glass/material sampling.
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.white.opacity(selected ? 0.16 : 0))
+                        .strokeBorder(.white.opacity(selected ? 0.55 : 0),
+                                      lineWidth: 1)
                         .padding(3)
                 }
                 .contentShape(Rectangle())

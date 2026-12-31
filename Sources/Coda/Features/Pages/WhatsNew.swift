@@ -51,6 +51,20 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.4.8", date: "2026-12-31", sections: [
+            Section(kind: .fixed, items: [
+                "切底栏标签不再卡顿重影，点哪页瞬间到哪页。",
+                "右上角按钮去掉了，页面整体再上移。",
+                "全局更流畅：转盘、胶囊过渡不卡了，玻璃效果保留不降画质。",
+                "播放页下方三个按钮不再发糊，通透描边、图标清楚。",
+            ]),
+            Section(kind: .improved, items: [
+                "胶囊展开收回过渡重做，封面歌名歌词爱心对应飞行。",
+            ]),
+            Section(kind: .added, items: [
+                "设置里新增「胶囊过渡」：液态绽放、丝滑飞入、轻盈淡入三种手感可选。",
+            ]),
+        ]),
         Entry(version: "1.4.7", date: "2026-12-31", sections: [
             Section(kind: .fixed, items: [
                 "Apple Music 首页能加载了：拿不到令牌时用公开榜单和本机历史兜底，不再整页报错。",

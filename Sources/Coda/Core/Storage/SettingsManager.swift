@@ -189,6 +189,102 @@ enum ProgressBarStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// Capsule transition style （胶囊过渡）, switchable in
+/// 设置 › 外观、歌词与交互 (洋洋 2026-12-31: 三种手感都做、放设置里).
+/// All three keep the shared-element capsule flight (cover/title/
+/// lyric/heart correspond 1:1), follow-finger pull-down and the
+/// Reduce Motion fade; only spring, card travel and fade differ.
+enum CapsuleTransitionStyle: String, CaseIterable, Identifiable {
+    /// 液态绽放 (default): glass shell blooms from the capsule,
+    /// slight spring rebound, shared elements lead, card follows.
+    case liquidBloom
+    /// 丝滑飞入: longer travel, near-critically damped, no bounce.
+    case smoothFly
+    /// 轻盈淡入: short, small travel, gentle cross-fade.
+    case lightFade
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .liquidBloom: return String(localized: "液态绽放")
+        case .smoothFly: return String(localized: "丝滑飞入")
+        case .lightFade: return String(localized: "轻盈淡入")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .liquidBloom: return String(localized: "胶囊像液态玻璃绽放成播放页，带一点回弹（默认）。")
+        case .smoothFly: return String(localized: "行程更长、落点稳，不回弹。")
+        case .lightFade: return String(localized: "行程最短，轻轻淡入淡出。")
+        }
+    }
+
+    var expandDuration: Double {
+        switch self {
+        case .liquidBloom: return 0.58
+        case .smoothFly: return 0.66
+        case .lightFade: return 0.42
+        }
+    }
+    var dismissDuration: Double {
+        switch self {
+        case .liquidBloom: return 0.48
+        case .smoothFly: return 0.56
+        case .lightFade: return 0.36
+        }
+    }
+    /// Spring damping: bloom rebounds a touch, fly lands flat,
+    /// fade is critically damped.
+    var springDamping: Double {
+        switch self {
+        case .liquidBloom: return 0.86
+        case .smoothFly: return 0.94
+        case .lightFade: return 1.0
+        }
+    }
+    /// Card start offset as a fraction of page height (opening).
+    var cardTravelFactor: Double {
+        switch self {
+        case .liquidBloom: return 0.10
+        case .smoothFly: return 0.22
+        case .lightFade: return 0.04
+        }
+    }
+    var cardStartScale: Double {
+        switch self {
+        case .liquidBloom: return 0.97
+        case .smoothFly: return 0.94
+        case .lightFade: return 0.985
+        }
+    }
+    /// Corner radius the card morphs from/to (capsule-like shell).
+    var cardCornerRadius: Double {
+        switch self {
+        case .liquidBloom: return 36
+        case .smoothFly: return 28
+        case .lightFade: return 20
+        }
+    }
+    /// Card follow delay: shared elements lead in bloom, move
+    /// together in fly/fade (emil-design-eng choreography).
+    var cardDelayFactor: Double {
+        switch self {
+        case .liquidBloom: return 0.06
+        case .smoothFly, .lightFade: return 0
+        }
+    }
+    /// Opening card alpha: only lightFade cross-fades; the other
+    /// two stay opaque so homepage text never ghosts through.
+    var cardStartAlpha: Double {
+        switch self {
+        case .liquidBloom, .smoothFly: return 1
+        case .lightFade: return 0.35
+        }
+    }
+}
+
 @MainActor
 final class SettingsManager: ObservableObject {
     static let shared = SettingsManager()
@@ -261,6 +357,8 @@ final class SettingsManager: ObservableObject {
         static let twoFingerLongPressQuickPanel = "settings.twoFingerLongPressQuickPanelEnabled"
         /// Player progress-bar style (five switchable drawings).
         static let progressBarStyle = "settings.progressBarStyle"
+        /// Capsule open/close transition style (three feelings).
+        static let capsuleTransitionStyle = "settings.capsuleTransitionStyle"
         static let preloadCount = "settings.preloadCount"
         static let preloadWiFiOnly = "settings.preloadWiFiOnly"
     }
@@ -648,6 +746,9 @@ final class SettingsManager: ObservableObject {
     @Published var progressBarStyle: ProgressBarStyle {
         didSet { UserDefaults.standard.set(progressBarStyle.rawValue, forKey: Keys.progressBarStyle) }
     }
+    @Published var capsuleTransitionStyle: CapsuleTransitionStyle {
+        didSet { UserDefaults.standard.set(capsuleTransitionStyle.rawValue, forKey: Keys.capsuleTransitionStyle) }
+    }
     private init() {
         let defaults = UserDefaults.standard
         audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init(rawValue:)) ?? .exhigh
@@ -727,5 +828,7 @@ final class SettingsManager: ObservableObject {
         preloadWiFiOnly = defaults.object(forKey: Keys.preloadWiFiOnly) as? Bool ?? true
         progressBarStyle = defaults.string(forKey: Keys.progressBarStyle)
             .flatMap(ProgressBarStyle.init(rawValue:)) ?? .gildedLine
+        capsuleTransitionStyle = defaults.string(forKey: Keys.capsuleTransitionStyle)
+            .flatMap(CapsuleTransitionStyle.init(rawValue:)) ?? .liquidBloom
     }
 }

@@ -615,7 +615,7 @@ struct LibraryView: View {
             profileActions
                 .padding(.horizontal, 16)
         }
-        .padding(.top, 8)
+        .padding(.top, 0)
         .task { await accountManager.refreshMemberships() }
         .onAppear { cacheCurrentPlaylists() }
         .onChange(of: account.libraryRevision) { _ in cacheCurrentPlaylists() }
@@ -830,14 +830,23 @@ struct LibraryView: View {
                     .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
                     .offset(y: 34)
                 if let selected = previewHomeAccount ?? selectedHomeAccount {
-                    Ellipse()
-                        .trim(from: 0.14, to: 0.36)
-                        .stroke(platformColor(selected.provider).opacity(0.55),
-                                style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .blur(radius: 1)
-                        .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
-                        .offset(y: 34)
-                        .animation(.easeInOut(duration: 0.35), value: selected.id)
+                    // Glow without a blur pass: a wide faint stroke under
+                    // the crisp one reads the same at this size, and the
+                    // arc no longer re-rasters an offscreen blur on every
+                    // drag frame that rebuilds the carousel.
+                    ZStack {
+                        Ellipse()
+                            .trim(from: 0.14, to: 0.36)
+                            .stroke(platformColor(selected.provider).opacity(0.16),
+                                    style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        Ellipse()
+                            .trim(from: 0.14, to: 0.36)
+                            .stroke(platformColor(selected.provider).opacity(0.55),
+                                    style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    }
+                    .frame(width: 1.06 * rx * 2, height: 1.35 * ry * 2)
+                    .offset(y: 34)
+                    .animation(.easeInOut(duration: 0.35), value: selected.id)
                 }
 
                 AccountOrbitStage(
@@ -902,7 +911,13 @@ struct LibraryView: View {
                         let nextPos = start - Double(value.translation.width) / (rx * step)
                         carouselPosition = nextPos
                         let nearest = Int(nextPos.rounded())
-                        carouselPreviewIndex = ((nearest % count) + count) % count
+                        // Only publish on a slot crossing: re-assigning the
+                        // same preview every touch event invalidates the
+                        // whole page (header, share stats, shelves) again.
+                        let preview = ((nearest % count) + count) % count
+                        if carouselPreviewIndex != preview {
+                            carouselPreviewIndex = preview
+                        }
                         #if os(iOS)
                         if nearest != carouselHapticIndex {
                             carouselHapticIndex = nearest
@@ -983,6 +998,18 @@ struct LibraryView: View {
                     let opacity = 0.34 + 0.66 * pow(depth, 1.25)
                     let badgeOpacity = 0.35 + 0.65 * depth
                     let focus = max(0, (depth - 0.92) / 0.08)      // foreground only
+                    // Filter/shadow parameters are quantised: blur,
+                    // saturation and shadow radius each force an
+                    // offscreen re-raster when they change, so feeding
+                    // them the continuous depth re-rendered every avatar
+                    // on every animation frame. In 1/6 (depth) and 1/4
+                    // (focus) steps they only re-raster a few times per
+                    // slot crossing; everything that still moves every
+                    // frame — offset, scale, opacity — is compositor-only.
+                    // The settled values are unchanged at the front
+                    // (depth 1) and the back (depth 0).
+                    let depthStep = (depth * 6).rounded() / 6
+                    let focusStep = (focus * 4).rounded() / 4
 
                     ZStack(alignment: .bottomTrailing) {
                         // Blur & desaturate ONLY the avatar image so the badge stays crisp.
@@ -991,19 +1018,24 @@ struct LibraryView: View {
                                                      nickname: item.nickname, size: 92)
                         }
                         .frame(width: 92, height: 92)
-                        .saturation(0.55 + 0.45 * depth)
-                        .blur(radius: (1 - depth) * 2.2)
+                        .saturation(0.55 + 0.45 * depthStep)
+                        .blur(radius: (1 - depthStep) * 2.2)
                         .clipShape(Circle())
                         .overlay(
-                            Circle().stroke(Color.white.opacity(0.9 * focus), lineWidth: 1.8))
-                        .shadow(color: colorFor(item.provider).opacity(0.45 * focus),
-                                radius: 14 * focus, y: 6 * focus)
+                            Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.8)
+                                .opacity(focus))
+                        .shadow(color: colorFor(item.provider).opacity(0.45 * focusStep),
+                                radius: 14 * focusStep, y: 6 * focusStep)
                         .background(alignment: .bottom) {
                             // Elliptical contact shadow under the hero.
+                            // Constant fill + blur, faded by opacity, so
+                            // the blurred raster is cached and only the
+                            // compositor alpha changes per frame.
                             Ellipse()
-                                .fill(Color.black.opacity(0.18 * focus))
+                                .fill(Color.black.opacity(0.18))
                                 .frame(width: 64, height: 12)
                                 .blur(radius: 4)
+                                .opacity(focus)
                                 .offset(y: 10)
                         }
 

@@ -306,7 +306,10 @@ struct MusicAccountsSection: View {
                 }
             }
             Spacer(minLength: 10)
-            CachedAsyncImage(url: item.avatarURL.flatMap(URL.init(string:))) {
+            // 58pt avatar: bound the decode to 192px instead of the
+            // platform's full-size original (same tier the orbit uses
+            // at 256 for its 92pt hero, scaled down for this surface).
+            CachedAsyncImage(url: item.avatarURL?.resizedImageURL(192)) {
                 AccountAvatarPlaceholder(provider: item.provider,
                                          nickname: item.nickname, size: 58)
             }
@@ -837,7 +840,9 @@ struct StatusDot: View {
 
     var body: some View {
         // The timeline is paused unless the dot is breathing.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isPulsing)) { context in
+        // 15fps is plenty for a 1.5s breathing dot; 30 only doubled
+        // the wakeups while a validity check runs.
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !isPulsing)) { context in
             Circle()
                 .fill(color)
                 .frame(width: 8, height: 8)

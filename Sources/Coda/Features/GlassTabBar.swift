@@ -113,9 +113,12 @@ struct GlassTabBar: View {
                 : restX
 
             ZStack(alignment: .leading) {
+                // Offset (transform), not position (layout): the pill
+                // slides/drag-tracks on the compositor without a layout
+                // pass or glass-shape resize per frame.
                 selectionPill
                     .frame(width: cellW - 8, height: contentHeight)
-                    .position(x: pillX, y: geo.size.height / 2)
+                    .offset(x: pillX - (cellW - 8) / 2)
 
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     Button {
@@ -269,9 +272,12 @@ struct PhoneBottomChrome: View {
             }
         }
         .padding(.horizontal, PhoneBottomChromeMetrics.horizontalMargin)
-        // One container so the glass pieces share lighting;
-        // each keeps its own outline, nothing fuses together.
-        .compatGlassContainer(spacing: PhoneBottomChromeMetrics.spacing)
+        // One container so the glass pieces share lighting/sampling;
+        // each keeps its own outline, nothing fuses together. Spacing
+        // stays at the smallest gap (capsule↔tab bar, 8) so neighbouring
+        // surfaces never enter the merge distance and inflate the
+        // sampled union.
+        .compatGlassContainer(spacing: PhoneBottomChromeMetrics.capsuleTabSpacing)
     }
 
     private var sideButtonTransition: AnyTransition {
@@ -354,10 +360,9 @@ struct PhoneBottomChrome: View {
     }
 
     private func select(_ tab: IOSTab) {
-        withAnimation(reduceMotion ? .easeOut(duration: 0.15)
-                      : .spring(response: 0.35, dampingFraction: 0.82)) {
-            selection = tab
-        }
+        // Tab switching is a dozens-of-times-a-day action: instant,
+        // no page animation to ghost or lag behind the finger.
+        selection = tab
     }
 }
 
@@ -538,23 +543,31 @@ struct IOSMiniPlayerBar: View {
     /// finger, release seeks, nothing seeks mid-drag. That
     /// replaces swipe-to-skip on this capsule; skipping stays on
     /// the player page / other mini-player presentations.
+    @ViewBuilder
     private var phoneCapsuleContent: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30,
-                                paused: !player.isPlaying)) { _ in
-            #if os(iOS)
-            if let nowPlayingSource {
-                MiniCapsuleFlightVisibility(source: nowPlayingSource) {
-                    phoneCapsuleBody(position: isScrubbingCapsule
-                                     ? scrubPosition : player.livePlaybackTime)
-                }
-            } else {
-                phoneCapsuleBody(position: isScrubbingCapsule
-                                 ? scrubPosition : player.livePlaybackTime)
+        #if os(iOS)
+        if let nowPlayingSource {
+            // Visibility wrapper observes the flight state, so the
+            // 30 fps timeline genuinely pauses while the real capsule
+            // is hidden under its flight clone (no body re-evaluation,
+            // no progress/rotation redraw, no glass work for an
+            // invisible surface) and resumes the frame it lands.
+            MiniCapsuleFlightVisibility(source: nowPlayingSource) { isHidden in
+                capsuleTimeline(paused: isHidden)
             }
-            #else
+        } else {
+            capsuleTimeline(paused: false)
+        }
+        #else
+        capsuleTimeline(paused: false)
+        #endif
+    }
+
+    private func capsuleTimeline(paused: Bool) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30,
+                                paused: paused || !player.isPlaying)) { _ in
             phoneCapsuleBody(position: isScrubbingCapsule
                              ? scrubPosition : player.livePlaybackTime)
-            #endif
         }
         .onAppear { publishCapsuleSnapshot() }
         .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in cancelCapsuleScrub() }
@@ -576,9 +589,14 @@ struct IOSMiniPlayerBar: View {
             // surface below it in the modifier chain.
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
+                    // Full-width rect scaled on x (transform) instead of
+                    // an animated frame width (layout): the 30 fps
+                    // progress tick then costs no layout pass and no
+                    // glass-shape resize. Solid fill, identical pixels.
                     Rectangle()
                         .fill(Theme.ColdGlass.fill(scrubbing: isScrubbingCapsule))
-                        .frame(width: geo.size.width * progress)
+                        .frame(width: geo.size.width)
+                        .scaleEffect(x: max(progress, 0), anchor: .leading)
                     if isScrubbingCapsule {
                         // Same soft edge line the inside capsule's
                         // brightened fill implies, so the finger
@@ -980,10 +998,10 @@ private struct TrackCapsuleGlass: ViewModifier {
 /// and hit testing switch, with no implicit animation.
 private struct MiniCapsuleFlightVisibility<Content: View>: View {
     @ObservedObject var source: IMusicNowPlayingSource
-    @ViewBuilder var content: () -> Content
+    @ViewBuilder var content: (Bool) -> Content
 
     var body: some View {
-        content()
+        content(source.isMiniCapsuleHidden)
             .opacity(source.isMiniCapsuleHidden ? 0 : 1)
             .animation(nil, value: source.isMiniCapsuleHidden)
             .allowsHitTesting(!source.isMiniCapsuleHidden)
