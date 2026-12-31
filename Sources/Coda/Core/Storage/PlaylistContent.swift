@@ -124,6 +124,16 @@ final class PlaylistContent: ObservableObject {
                 Task { await snapshots.finishRefresh(id: playlistID, scope: scope, token: token) }
             }
         }
+        // First load auto-retries with the skeleton up instead
+        // of erroring on the first transient failure (2026-12-31
+        // 真机：点歌单先加载失败、必须点重试才加载 — the manual
+        // retry then succeeded immediately, so the first failure
+        // is transient: token/session warm-up or a dropped
+        // request). Cached content keeps the single-attempt
+        // refresh; only an empty first load retries, and the
+        // error state shows only after the last attempt.
+        let maxAttempts = tracks.isEmpty ? 3 : 1
+        for attempt in 0..<maxAttempts {
         do {
             let response = try await detailLoader(playlistID)
             guard await current(generation, scope: scope, token: token, background: background) else { return }
@@ -136,6 +146,10 @@ final class PlaylistContent: ObservableObject {
             loaded = applyingRecommendations(to: .init(detail: loaded, privileges: [:])).detail
             // A truncated membership response cannot remove the tail of a saved list.
             if loaded.trackIds.count < loaded.trackCount, !tracks.isEmpty {
+                if attempt + 1 < maxAttempts {
+                    try? await Task.sleep(for: .milliseconds(800 * (attempt + 1)))
+                    continue
+                }
                 errorMessage = String(localized: "歌单数据不完整，请重试")
                 return
             }
@@ -153,10 +167,23 @@ final class PlaylistContent: ObservableObject {
             isLoading = false
             await save(scope: scope, token: token)
             try await loadRemainingTracks(generation: generation, scope: scope, token: token, background: background)
+            return
         } catch {
             guard await current(generation, scope: scope, token: token, background: background) else { return }
+            if attempt + 1 < maxAttempts, !Task.isCancelled {
+                // Keep the skeleton up between attempts; no
+                // error flash for a failure that is about to
+                // be retried automatically.
+                isLoading = tracks.isEmpty
+                isLoadingMore = false
+                try? await Task.sleep(for: .milliseconds(800 * (attempt + 1)))
+                guard valid(generation, scope: scope) else { return }
+                continue
+            }
             errorMessage = error is OfflineAudioError
                 ? String(localized: "无法加载歌单，请重试") : error.localizedDescription
+            return
+        }
         }
     }
 
