@@ -70,6 +70,7 @@ struct MusicAccountsSection: View {
         .simultaneousGesture(swipeGesture)
     }
 
+
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 24)
             .onChanged { value in
@@ -146,8 +147,8 @@ struct MusicAccountsSection: View {
             // Aligned stack (洋洋定版，不要错开、不要扇形): all cards
             // share one frame, front card only. Swipe / indicator pills
             // browse without switching (song keeps playing); tap the
-            // front card to switch account. Login/remove only act on
-            // the front card.
+            // front card to switch account.
+            // Login/remove only act on the front card.
             VStack(spacing: 18) {
                 accountStack
                 if stackedItems.count > 1 { stackIndicators }
@@ -273,7 +274,7 @@ struct MusicAccountsSection: View {
             } else if let provider = pendingGuest {
                 pendingGuest = nil
                 if !manager.isBrowsingAsGuest(provider) {
-                    Task { await perform { try await manager.browseAsGuest(provider) } }
+                    Task { await perform { try await manager.browseAsGuest(provider, preservePlayback: true) } }
                 }
             }
         }
@@ -587,7 +588,7 @@ struct MusicAccountsSection: View {
     private func requestGuest(_ provider: MusicProvider) {
         guard !manager.isBrowsingAsGuest(provider) else { return }
         if manager.isSwitching { pendingGuest = provider; pendingAccount = nil; return }
-        Task { await perform { try await manager.browseAsGuest(provider) } }
+        Task { await perform { try await manager.browseAsGuest(provider, preservePlayback: true) } }
     }
     private func membershipTitle(_ item: MusicAccount) -> String { manager.membershipTitle(for: item) }
 

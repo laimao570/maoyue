@@ -476,12 +476,13 @@ struct SearchView: View {
 
     private var mixedResults: some View {
         ScenePreservingScrollView {
-            VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+            VStack(alignment: .leading, spacing: phoneLayout.isEnabled ? 14 : Theme.Spacing.section) {
                 #if os(iOS)
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
-                        .pageHeaderTopPadding(2)
+                        // Align with 主页/我的 top (洋洋 2026-12-31 再上移)
+                        .pageHeaderTopPadding(0)
                 }
                 #else
                 if phoneLayout.isEnabled {

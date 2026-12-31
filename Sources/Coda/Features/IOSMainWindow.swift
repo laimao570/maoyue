@@ -1001,7 +1001,7 @@ public struct IOSMainWindow: View {
     }
 
     /// Phone interface (every iOS version), Apple Music interaction
-    /// （洋洋 2026-12-31): four swipeable tab pages — 主页 / 搜索 / 设置 /
+    /// （洋洋 2026-12-31): four tab pages (tap-only, no horizontal page swipe — 洋洋 2026-12-31) — 主页 / 搜索 / 设置 /
     /// 我的 — under the mini-player capsule + tab bar. Scrolling a page
     /// up collapses the tab bar to current-page button + capsule +
     /// search button; scrolling back down expands the labels. Search is

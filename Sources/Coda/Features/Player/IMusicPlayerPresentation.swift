@@ -28,8 +28,13 @@ enum IMusicPresentationMetrics {
     static let dismissDistance: CGFloat = 110
     static let dismissPrediction: CGFloat = 190
     /// Style-driven (设置 › 胶囊过渡, default 液态绽放 0.58/0.48/0.86).
+    /// Read straight from UserDefaults: SettingsManager is @MainActor,
+    /// and these metrics are referenced from nonisolated contexts
+    /// (1.4.8 build error). Key must match
+    /// SettingsManager.Keys.capsuleTransitionStyle.
     static var transitionStyle: CapsuleTransitionStyle {
-        SettingsManager.shared.capsuleTransitionStyle
+        UserDefaults.standard.string(forKey: "settings.capsuleTransitionStyle")
+            .flatMap(CapsuleTransitionStyle.init(rawValue:)) ?? .liquidBloom
     }
     static var expandTransitionDuration: TimeInterval { transitionStyle.expandDuration }
     static var dismissTransitionDuration: TimeInterval { transitionStyle.dismissDuration }

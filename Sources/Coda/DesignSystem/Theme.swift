@@ -265,6 +265,15 @@ extension View {
         } else { self }
     }
 
+    /// Pulls grouped-form content up to match the other phone tabs
+    /// (洋洋 2026-12-31: 搜索/设置和主页/我的一样整体上移).
+    @ViewBuilder
+    func compatTopContentMargin(_ margin: CGFloat) -> some View {
+        if #available(iOS 17.0, macOS 14.0, *) {
+            contentMargins(.top, margin, for: .scrollContent)
+        } else { self }
+    }
+
     /// Hides the toolbar background; `toolbarBackgroundVisibility` is
     /// macOS 15+/iOS 18+, so iOS 17 falls back to `toolbarBackground`.
     @ViewBuilder

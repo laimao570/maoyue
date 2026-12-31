@@ -89,6 +89,13 @@ struct SettingsView: View {
                 // 最上面说明（洋洋定版）：大标题没有箭头，点标题即可展开/收起，
                 // 说明放在最上面、外观、歌词与交互等大标题之前，先说清怎么点。
                 Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("搜索设置", text: $settingsSearchText)
+                            .textFieldStyle(.plain)
+                            .autocorrectionDisabled()
+                    }
                     Text("点大标题展开，再点收起；点行标题看解释。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -125,6 +132,28 @@ struct SettingsView: View {
                                      forceExpandToken: forceExpandTokens["账号管理"] ?? 0)
                 #if DEBUG
                 TemporarySettingsSection(showOnboarding: { showsOnboardingPreview = true })
+                #endif
+
+                #if os(iOS)
+                // 快捷插件并入设置列表（洋洋 2026-12-31）：放在账号管理与
+                // 外观之间，格式与其它大标题一致，点开就是原来的插件面板；
+                // 手机不再只有双指长按一个入口。
+                SettingsCollapsibleSection("快捷插件", forceExpandToken: forceExpandTokens["快捷插件"] ?? 0) {
+                    Button {
+                        showsQuickPanel = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsRowLabel(icon: "puzzlepiece.extension", title: "快捷插件面板",
+                                             subtitle: "常用快捷入口、快捷工具箱、维护与诊断都在里面。")
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 #endif
 
                 // 外观、歌词与交互
@@ -200,7 +229,7 @@ struct SettingsView: View {
                                       subtitle: "中央迷你播放胶囊第二行逐句显示当前歌词；关闭或当前无歌词时显示歌手。",
                                       isOn: $settings.bottomBarSyncedLyricsEnabled)
                     SettingsToggleRow(icon: "hand.tap", title: "双指长按打开快捷插件",
-                                      subtitle: "在底栏区域双指长按打开快捷插件面板；本页左上角的快捷插件入口保留。",
+                                      subtitle: "在底栏区域双指长按打开快捷插件面板；上方「快捷插件」区也能打开。",
                                       isOn: $settings.twoFingerLongPressQuickPanelEnabled)
                     }
                     #endif
@@ -302,9 +331,9 @@ struct SettingsView: View {
         }
         .pageFormStyle()
         .tint(Theme.accent)
-        .searchable(text: $settingsSearchText, prompt: "搜索设置")
         #if os(iOS)
-        .compatListSpacing(section: 20, horizontalContentMargin: 4)
+        .compatListSpacing(section: 14, horizontalContentMargin: 4)
+        .compatTopContentMargin(-18)
         #endif
         .nativeTabBarScrolling()
         // Host presentations on the Form, never on a Section: iOS dismisses them when the List re-renders.
@@ -415,6 +444,7 @@ struct SettingsView: View {
             .init(title: "音源链顺序", subtitle: "官方 自定义 跨平台 竞速", section: "音源、存储与系统", page: nil),
             .init(title: "歌曲缓存", subtitle: "缓存上限 存储空间 清理 预加载 Wi-Fi", section: "音源、存储与系统", page: nil),
             .init(title: "账号管理", subtitle: "添加账号 导出 导入 切换账号 会员", section: "账号管理", page: nil),
+            .init(title: "快捷插件", subtitle: "快捷插件面板 工具箱 维护 诊断", section: "快捷插件", page: nil),
             .init(title: "检查更新", subtitle: "新版本 升级 更新公告 本版更新内容", section: "关于", page: .about),
         ]
         #if os(iOS)

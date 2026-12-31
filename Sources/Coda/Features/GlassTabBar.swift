@@ -92,10 +92,6 @@ struct GlassTabBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Finger x (in content space) while actively dragging the pill; nil at rest.
-    @State private var dragX: CGFloat?
-    @State private var isDragging = false
-
     private let innerInset: CGFloat = 4
     private var contentHeight: CGFloat { 56 - 14 * collapseFraction }
     private var settle: Animation {
@@ -108,13 +104,11 @@ struct GlassTabBar: View {
             let cellW = max(geo.size.width, 1) / CGFloat(count)
             let selectedIndex = items.firstIndex { $0.tab == selection } ?? 0
             let restX = cellW * (CGFloat(selectedIndex) + 0.5)
-            let pillX = isDragging
-                ? min(max(dragX ?? restX, cellW / 2), geo.size.width - cellW / 2)
-                : restX
+            let pillX = restX
 
             ZStack(alignment: .leading) {
                 // Offset (transform), not position (layout): the pill
-                // slides/drag-tracks on the compositor without a layout
+                // slides on the compositor without a layout
                 // pass or glass-shape resize per frame.
                 selectionPill
                     .frame(width: cellW - 8, height: contentHeight)
@@ -134,7 +128,8 @@ struct GlassTabBar: View {
                 }
             }
             .contentShape(Rectangle())
-            .simultaneousGesture(dragGesture(cellW: cellW, count: count))
+            // Tap-only tab switching (洋洋 2026-12-31): no left/right
+            // drag across the bar to switch pages.
         }
         .frame(height: contentHeight)
         .padding(innerInset)
@@ -169,24 +164,6 @@ struct GlassTabBar: View {
         min(max(Int(x / cellW), 0), count - 1)
     }
 
-    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                // Wait for a clear horizontal intent before "lifting" the pill,
-                // so a plain tap slides rather than teleporting to the finger.
-                guard abs(value.translation.width) > abs(value.translation.height), !items.isEmpty else { return }
-                if !isDragging && abs(value.translation.width) < 8 { return }
-                isDragging = true
-                dragX = value.location.x
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                if tab != selection { selection = tab }   // live switch, pill tracks finger
-            }
-            .onEnded { value in
-                guard isDragging, !items.isEmpty else { return }
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                withAnimation(settle) { selection = tab; dragX = nil; isDragging = false }
-            }
-    }
 }
 
 /// Apple Music-style phone bottom bar （洋洋 2026-12-31): the mini-player
@@ -242,9 +219,16 @@ struct PhoneBottomChrome: View {
             // scrub state and rotating cover survive the collapse.
             HStack(alignment: .center, spacing: PhoneBottomChromeMetrics.spacing) {
                 if isShrunk {
-                    circleButton(tab: selection, title: selection.title,
-                                 icon: selection.icon, action: onExpand)
-                        .transition(sideButtonTransition)
+                    // On the search page the left button would duplicate
+                    // the right search button; show home there instead
+                    // (Kai 2026-12-31) and tap returns home + expands.
+                    let leftTab: IOSTab = selection == .search ? .home : selection
+                    circleButton(tab: leftTab, title: leftTab.title,
+                                 icon: leftTab.icon) {
+                        if selection == .search { select(.home) }
+                        onExpand()
+                    }
+                    .transition(sideButtonTransition)
                 }
                 IOSMiniPlayerBar(presentation: .phoneCapsule,
                                  collapseFraction: 0,
