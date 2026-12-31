@@ -665,7 +665,7 @@ extension String {
             // search token may still step up to the catalog 1200 tier.
             let token = components.path.range(of: #"\d+(?=x\d+bb\.)"#, options: .regularExpression)
                 .flatMap { Int(components.path[$0]) } ?? size
-            let px = min(size, max(token, 1200), 3000)
+            let px = Swift.min(size, Swift.max(token, 1200), 3000)
             components.path = components.path.replacingOccurrences(
                 of: #"\d+x\d+(bb\.)"#, with: "\(px)x\(px)$1", options: .regularExpression)
             components.fragment = "coda-image-pixels=\(size)"
@@ -677,7 +677,7 @@ extension String {
             // resize:960:960 construction) can ask for a bigger tier.
             let signed = components.percentEncodedQuery?.contains("x-signature") == true
             if !signed {
-                let px = min(size, 2048)
+                let px = Swift.min(size, 2048)
                 components.path = components.path.replacingOccurrences(
                     of: #"resize:\d+:\d+"#, with: "resize:\(px):\(px)",
                     options: .regularExpression)
