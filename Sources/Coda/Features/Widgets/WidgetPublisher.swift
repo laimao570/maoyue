@@ -61,6 +61,7 @@ enum WidgetPublisher {
     private static var timelineReadyKey: String?
     private static var artworkPendingKey: String?
     private static var artworkFailedKey: String?
+    private static var artworkFailedAt: Date?
     private static var nextArtworkTask: Task<Void, Never>?
     private static var nextArtworkPendingKey: String?
     private static var nextArtworkReadyKey: String?
@@ -146,6 +147,7 @@ enum WidgetPublisher {
             nextArtworkTask = nil
             artworkPendingKey = nil
             artworkFailedKey = nil
+            artworkFailedAt = nil
             nextArtworkPendingKey = nil
             nextArtworkReadyKey = nil
             artworkReadyKey = nil
@@ -427,8 +429,10 @@ enum WidgetPublisher {
         scheduleContinuation(upcoming: upcoming, totalLines: lines.count,
                              scheduledThrough: min(lines.count, (active ?? -1) + 1 + upcoming.count),
                              isPlaying: player.isPlaying && !player.isBuffering)
+        let artworkRetryDue = artworkFailedKey != trackKey
+            || artworkFailedAt.map { now.timeIntervalSince($0) > 60 } == true
         if artworkReadyKey != trackKey, artworkPendingKey != trackKey,
-           artworkFailedKey != trackKey {
+           artworkRetryDue {
             // Track change, or a relaunch mid-song where the
             // cover file never landed (the old code only fetched
             // on track change, so that widget stayed coverless
@@ -667,6 +671,18 @@ enum WidgetPublisher {
         fetchArtwork(for: next, isNextPrefetch: true)
     }
 
+    /// A cancelled/superseded artwork task must clear its
+    /// pending mark: the early returns used to leave it set, so
+    /// skipping back to that song never re-fetched its cover
+    /// and the widget stayed on the placeholder (2026-12-31).
+    private static func clearArtworkPending(key: String, isNextPrefetch: Bool) {
+        if isNextPrefetch {
+            if nextArtworkPendingKey == key { nextArtworkPendingKey = nil }
+        } else if artworkPendingKey == key {
+            artworkPendingKey = nil
+        }
+    }
+
     private static func fetchArtwork(for track: Track, isNextPrefetch: Bool) {
         let key = track.playbackIdentityKey
         if isNextPrefetch {
@@ -688,27 +704,54 @@ enum WidgetPublisher {
             // without the decode/archive cost of the raw poster.
             // (Was 384 px, which the full-bleed poster upscaled
             // into blur.)
+            // Fallback chain (2026-12-31 真机：小组件只蓝底音符）:
+            // a single 1536 URL retried twice meant one CDN tier
+            // 404 (or an HTTP error body decoded as an image)
+            // left the widget coverless for the whole song. Now
+            // each attempt walks 1536 -> 800 -> the untouched
+            // original URL, checks the HTTP status, and the
+            // second attempt falls through to strict cross-
+            // platform completion when the own cover is broken.
             var jpeg: Data?
             for attempt in 0..<2 {
                 if attempt > 0 {
                     try? await Task.sleep(for: .seconds(3))
                 }
-                guard !Task.isCancelled else { return }
-                if !isNextPrefetch, lastTrackKey != key { return }
-                guard let url = await CoverFallbackResolver
-                    .resolvedCoverURLString(for: track)?.resizedImageURL(1536)
-                else { continue }
-                guard let (data, _) = try? await URLSession.shared.data(from: url),
-                      // Bounded decode: some platform covers ignore
-                      // the requested size and arrive at original
-                      // size; UIImage(data:) would decode all of it
-                      // just to re-encode a widget thumbnail.
-                      let image = Self.thumbnail(data, maxSide: 1200)
-                else { continue }
-                jpeg = image.jpegData(compressionQuality: 0.92)
+                if Task.isCancelled || (!isNextPrefetch && lastTrackKey != key) {
+                    Self.clearArtworkPending(key: key, isNextPrefetch: isNextPrefetch)
+                    return
+                }
+                let coverString = attempt == 0
+                    ? await CoverFallbackResolver.resolvedCoverURLString(for: track)
+                    : await CoverFallbackResolver.crossPlatformCoverURLString(for: track)
+                        ?? CoverFallbackResolver.ownCoverURLString(track)
+                guard let coverString else { continue }
+                var urls: [URL] = []
+                for size in [1536, 800] {
+                    if let url = coverString.resizedImageURL(size),
+                       !urls.contains(url) { urls.append(url) }
+                }
+                if let original = URL(string: coverString),
+                   !urls.contains(original) { urls.append(original) }
+                for url in urls {
+                    if Task.isCancelled { break }
+                    guard let (data, response) = try? await URLSession.shared.data(from: url),
+                          (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true,
+                          // Bounded decode: some platform covers ignore
+                          // the requested size and arrive at original
+                          // size; UIImage(data:) would decode all of it
+                          // just to re-encode a widget thumbnail.
+                          let image = Self.thumbnail(data, maxSide: 1200)
+                    else { continue }
+                    jpeg = image.jpegData(compressionQuality: 0.92)
+                    if jpeg != nil { break }
+                }
                 if jpeg != nil { break }
             }
-            guard !Task.isCancelled else { return }
+            if Task.isCancelled {
+                Self.clearArtworkPending(key: key, isNextPrefetch: isNextPrefetch)
+                return
+            }
             if isNextPrefetch {
                 if nextArtworkPendingKey == key { nextArtworkPendingKey = nil }
             } else {
@@ -721,7 +764,18 @@ enum WidgetPublisher {
                 // contentPending clears; placeholder is honest.
                 if !isNextPrefetch {
                     artworkFailedKey = key
+                    artworkFailedAt = Date()
                     publish(player: PlayerService.shared)
+                    // Retry once after the 60 s failure window
+                    // even if nothing else publishes meanwhile;
+                    // publish re-checks the window and the
+                    // current track, so a stale retry is a no-op.
+                    Task {
+                        try? await Task.sleep(for: .seconds(65))
+                        guard !Task.isCancelled, lastTrackKey == key,
+                              artworkReadyKey != key else { return }
+                        publish(player: PlayerService.shared)
+                    }
                 }
                 return
             }
@@ -739,10 +793,13 @@ enum WidgetPublisher {
                 return
             }
             artworkReadyKey = key
+            artworkFailedKey = nil
+            artworkFailedAt = nil
             lastPublishedSignature = nil
             let player = PlayerService.shared
             publish(player: player)
-            if !player.isPlaying {
+            if !player.isPlaying
+                || lastTrackReloadAt.map({ Date().timeIntervalSince($0) > 10 }) ?? true {
                 // Paused: no future timeline entries will flip to
                 // pick the file up, so spend one reload to show
                 // the cover. While playing the next ~2 s entry

@@ -46,12 +46,16 @@ struct MaoyueWidgetProvider: TimelineProvider {
         // 2 s while playing; each flip also re-reads the cover
         // file and the real audio-level file, which is what
         // drives the cover arrival and the律动 bars. Horizon is
-        // capped at 6 minutes (most songs); `.atEnd` then
+        // capped at 150 seconds (~75 entries: the 6-minute /
+        // ~180-entry timeline, each entry archiving the poster
+        // image, was heavy enough for the system to drop or
+        // truncate it — widget frozen, cover never arriving,
+        // 2026-12-31 真机）; `.atEnd` then
         // re-reads the fresh snapshot and extends. Entries stay
         // slim: no upcoming list, no next-track fields, no
         // artwork bytes.
         if base.snapshot.isPlaying, !base.snapshot.isStale(at: now) {
-            var horizon = now.addingTimeInterval(360)
+            var horizon = now.addingTimeInterval(150)
             if let end = base.snapshot.trackEndDate {
                 horizon = min(horizon, end)
             } else if base.snapshot.duration > 0 {
@@ -140,6 +144,16 @@ struct MaoyueWidgetProvider: TimelineProvider {
         } else if base.snapshot.isPlaying,
                   let end = base.snapshot.trackEndDate, end > now {
             completion(Timeline(entries: entries, policy: .after(end)))
+        } else if base.snapshot.isPlaying || base.snapshot.contentPending == true {
+            // Playing but no future entries (stale snapshot,
+            // end already passed, or content still landing):
+            // re-read soon instead of sitting on this song for
+            // 15 minutes — "小组件完全不跟着歌动" (2026-12-31).
+            // The app's track-change reload normally lands
+            // first; this is only the safety net, and the
+            // system still throttles it under budget pressure.
+            completion(Timeline(entries: entries,
+                                policy: .after(now.addingTimeInterval(30))))
         } else {
             completion(Timeline(entries: entries,
                                 policy: .after(now.addingTimeInterval(15 * 60))))
