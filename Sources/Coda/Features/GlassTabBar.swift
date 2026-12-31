@@ -459,13 +459,15 @@ struct IOSMiniPlayerBar: View {
     /// library songs): own cover first, strict cross-platform
     /// completion second, same as list rows and the player page.
     @State private var completedCoverURLString: String?
+    @State private var completedCoverKey: String?
 
     var body: some View {
         playerBarSurface
             .offset(x: dragOffset)
             .simultaneousGesture(barDragGesture)
-            .task(id: player.currentTrack?.playbackIdentityKey) {
+            .task(id: player.currentTrack.map(CoverFallbackResolver.coverIdentityKey)) {
                 completedCoverURLString = nil
+                completedCoverKey = nil
                 guard let track = player.currentTrack,
                       CoverFallbackResolver.ownCoverURLString(track) == nil
                 else { return }
@@ -474,16 +476,18 @@ struct IOSMiniPlayerBar: View {
                 // previous track must never paint onto the current one
                 // (Apple library covers串歌, 2026-12-31).
                 guard !Task.isCancelled,
-                      player.currentTrack?.playbackIdentityKey == track.playbackIdentityKey
+                      player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == CoverFallbackResolver.coverIdentityKey(track)
                 else { return }
                 completedCoverURLString = resolved
+                completedCoverKey = CoverFallbackResolver.coverIdentityKey(track)
                 publishCapsuleSnapshot()
             }
     }
 
     private var coverURLString: String? {
         player.currentTrack.flatMap { CoverFallbackResolver.ownCoverURLString($0) }
-            ?? completedCoverURLString
+            ?? (player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == completedCoverKey
+                ? completedCoverURLString : nil)
     }
 
     private var tapSuppressed: Bool { Date() < suppressTapUntil }

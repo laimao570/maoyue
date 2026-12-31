@@ -196,7 +196,7 @@ enum WidgetPublisher {
                 ))
             }
         }
-        let trackKey = track.playbackIdentityKey
+        let trackKey = CoverFallbackResolver.coverIdentityKey(track)
         let trackChanged = isTrackChange || lastTrackKey != trackKey
         if trackChanged {
             // Next song's cover was pre-fetched while the
@@ -317,7 +317,7 @@ enum WidgetPublisher {
             nextArtist: next?.artistNames, nextAlbum: next?.album.name,
             nextDuration: next?.duration, trackEndDate: endDate,
             contentPending: contentPending,
-            trackKey: trackKey, nextTrackKey: next?.playbackIdentityKey
+            trackKey: trackKey, nextTrackKey: next.map(CoverFallbackResolver.coverIdentityKey)
         )
         // No artwork clearing on track change: covers live in
         // per-song files (current + pre-fetched next) and the
@@ -661,7 +661,7 @@ enum WidgetPublisher {
     /// the change, so the widget sat on a placeholder (or the
     /// pre-scheduled entry had no cover at all) for seconds.
     private static func prefetchNextArtwork(_ next: Track, currentKey: String) {
-        let key = next.playbackIdentityKey
+        let key = CoverFallbackResolver.coverIdentityKey(next)
         guard key != currentKey, nextArtworkReadyKey != key,
               nextArtworkPendingKey != key else { return }
         if WidgetSharedStore.artworkExists(forTrackKey: key) {
@@ -684,7 +684,7 @@ enum WidgetPublisher {
     }
 
     private static func fetchArtwork(for track: Track, isNextPrefetch: Bool) {
-        let key = track.playbackIdentityKey
+        let key = CoverFallbackResolver.coverIdentityKey(track)
         if isNextPrefetch {
             nextArtworkTask?.cancel()
             nextArtworkPendingKey = key

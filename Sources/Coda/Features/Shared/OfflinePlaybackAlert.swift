@@ -1,14 +1,19 @@
+import Combine
 import SwiftUI
 
 struct OfflinePlaybackAlert: ViewModifier {
-    @ObservedObject var player: PlayerService
+    // Not observed whole: that invalidated the root (and every
+    // tab) on each progress publish. Mirror only the issue.
+    let player: PlayerService
+    @State private var issue: OfflinePlaybackIssue?
     let onDownloads: () -> Void
     var enabled = true
 
     func body(content: Content) -> some View {
-        content.alert(title, isPresented: Binding(get: { enabled && player.offlineIssue != nil }, set: {
+        content.onReceive(player.$offlineIssue) { issue = $0 }
+            .alert(title, isPresented: Binding(get: { enabled && issue != nil }, set: {
             if enabled && !$0 { player.offlineIssue = nil }
-        }), presenting: enabled ? player.offlineIssue : nil) { issue in
+        }), presenting: enabled ? issue : nil) { issue in
             if issue.kind == .missingTrack {
                 Button("播放下一首离线歌曲") { player.playNextAvailableOffline() }
             }
@@ -24,6 +29,6 @@ struct OfflinePlaybackAlert: ViewModifier {
     }
 
     private var title: String {
-        player.offlineIssue?.kind == .emptyQueue ? String(localized: "暂无离线歌曲") : String(localized: "歌曲暂不可离线播放")
+        issue?.kind == .emptyQueue ? String(localized: "暂无离线歌曲") : String(localized: "歌曲暂不可离线播放")
     }
 }

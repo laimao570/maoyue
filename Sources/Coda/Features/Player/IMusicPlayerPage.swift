@@ -584,7 +584,7 @@ struct IMusicPlayerPage: View {
             setArtwork(nil)
             return
         }
-        let trackID = track.playbackIdentityKey
+        let trackID = CoverFallbackResolver.coverIdentityKey(track)
         var urlString = CoverFallbackResolver.ownCoverURLString(track)
         // Bind artwork to the current song immediately: never keep the
         // previous track's cover (or crossfade from it) while the new
@@ -606,30 +606,30 @@ struct IMusicPlayerPage: View {
         var cachedImage: PlatformImage?
         if let own = urlString, let url = own.resizedImageURL(1536) {
             cachedImage = await ImageCache.shared.image(for: url)
-            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == trackID else { return }
         }
         if cachedImage == nil {
             // No cover on the track, or its cover failed to load:
             // complete it from the same song on another platform.
             urlString = await CoverFallbackResolver.crossPlatformCoverURLString(for: track)
-            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == trackID else { return }
             if let found = urlString, let url = found.resizedImageURL(1536) {
                 cachedImage = await ImageCache.shared.image(for: url)
-                guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
+                guard !Task.isCancelled, player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == trackID else { return }
             }
         }
         guard let urlString, cachedImage != nil else {
-            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == trackID else { return }
             setArtwork(nil)
             return
         }
         if let image = cachedImage {
             let prepared = await image.byPreparingForDisplay() ?? image
-            guard !Task.isCancelled, player.currentTrack?.playbackIdentityKey == trackID else { return }
+            guard !Task.isCancelled, player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == trackID else { return }
             setArtwork(prepared)
             artworkSourceKey = urlString
         } else {
-            guard player.currentTrack?.playbackIdentityKey == trackID else { return }
+            guard player.currentTrack.map(CoverFallbackResolver.coverIdentityKey) == trackID else { return }
             setArtwork(nil)
         }
     }

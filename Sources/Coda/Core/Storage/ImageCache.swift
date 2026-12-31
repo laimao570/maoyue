@@ -2,6 +2,9 @@ import CryptoKit
 import Foundation
 import ImageIO
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Two-tier (memory + disk) image cache with in-flight request coalescing.
 actor ImageCache {
@@ -28,6 +31,7 @@ actor ImageCache {
         var preview: PlatformImage?
     }
     private var inflight: [String: Request] = [:]
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
     init(directory: URL = CodaPaths.imageCache, session: URLSession = .shared,
          lifetime: TimeInterval = 30 * 86_400, maximumDiskBytes: Int64 = 256 * 1_024 * 1_024,
@@ -50,10 +54,25 @@ actor ImageCache {
         // them — a few 1024px player artworks (4 MB each) evicted the shelf
         // covers, and every tab re-entry re-read them from disk. 256 MB holds
         // the working set; NSCache still purges under system pressure.
-        memory.countLimit = 1_000
+        memory.countLimit = 600
         #endif
-        memory.totalCostLimit = 256 * 1024 * 1024
+        // 128 MB decoded ceiling (was 256): on a 4 GB phone the old
+        // budget plus the player/fluid textures pushed the app into
+        // jetsam (卡退) while scrolling shelves during playback.
+        // Disk cache and decode size are unchanged, so covers stay
+        // just as sharp; evicted covers re-read from disk.
+        memory.totalCostLimit = 128 * 1024 * 1024
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        // Shed decoded covers the moment the system warns, instead
+        // of waiting for NSCache's own purge while the player and
+        // fluid background also hold textures.
+        let memory = self.memory
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: nil
+        ) { _ in memory.removeAllObjects() }
+        #endif
     }
 
     private static func loadOfflineArtwork(for url: URL) async -> Data? {
@@ -168,14 +187,18 @@ actor ImageCache {
         // and decode all of them at once — a CPU/memory peak
         // exactly while playback is running. Six at a time
         // still fills the shelf ahead of the scroll.
+        // Cap and dedupe: every shelf used to prefetch its own 24
+        // covers, so one home load queued 100+ decodes at once.
+        var seen = Set<String>()
         let pending = urls.filter {
-            cachedImage(for: $0) == nil && inflight[$0.absoluteString] == nil
-        }
+            seen.insert($0.absoluteString).inserted
+                && cachedImage(for: $0) == nil && inflight[$0.absoluteString] == nil
+        }.prefix(48)
         guard !pending.isEmpty else { return }
         Task.detached(priority: .utility) { [self] in
             var index = 0
             while index < pending.count {
-                let batch = Array(pending[index..<min(index + 6, pending.count)])
+                let batch = Array(pending[index..<min(index + 4, pending.count)])
                 index += batch.count
                 await withTaskGroup(of: Void.self) { group in
                     for url in batch {

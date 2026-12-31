@@ -109,7 +109,7 @@ struct AlbumDetailView: View {
                         ProfileDetailCoverShelf(itemCount: otherAlbums.count, resetKey: albumID, loading: otherAlbumLoading) { visibleCount in
                             ForEach(otherAlbums.prefix(visibleCount)) { item in
                                 NavigationLink(value: Destination.album(item.id)) {
-                                    CoverCardBody(coverURL: item.picUrl?.resizedImageURL(1024),
+                                    CoverCardBody(coverURL: item.picUrl?.resizedImageURL(640),
                                                   title: item.name,
                                                   subtitle: Formatters.date(fromMS: item.publishTime))
                                 }

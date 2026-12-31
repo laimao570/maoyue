@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Shared rhythm for the recommendation page, including its nested song sections.
@@ -300,8 +301,11 @@ private struct StandardHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var account: AccountStore
-    /// Observed so the "based on this song" list can follow track changes.
-    @ObservedObject private var player = PlayerService.shared
+    /// NOT observed: observing the whole player re-evaluated this
+    /// entire page on every progress/buffering publish (卡顿).
+    /// Only the track identity is mirrored below.
+    private let player = PlayerService.shared
+    @State private var currentTrackID: Track.ID?
     @Environment(\.openDestination) private var openDestination
     @StateObject private var model = HomeViewModel.shared
     @StateObject private var suggestions = HomeSongSuggestionsModel.shared
@@ -397,7 +401,8 @@ private struct StandardHomeView: View {
             // The liked library arrives after the profile when switching platforms.
             await refreshRecommendations()
         }
-        .task(id: player.currentTrack?.id) {
+        .onReceive(player.$currentTrack.map { $0?.id }.removeDuplicates()) { currentTrackID = $0 }
+        .task(id: currentTrackID) {
             // The "based on this song" list follows the playing track in real time:
             // the title switches the moment the track changes, the list follows
             // once the new fetch returns. The liked list keeps its own cache.
@@ -450,13 +455,14 @@ private struct StandardHomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 专属精选推荐 (phone): the current platform's recommended playlists
-    /// as Apple Music-sized featured cards (~250x320pt), real data only.
+    /// 专属精选推荐 (phone): square cover cards. The earlier 250x320pt
+    /// portrait cards cropped square covers and dwarfed every other
+    /// shelf on a phone （洋洋 2026-12-31).
     private var featuredShelf: some View {
-        Shelf(title: "专属精选推荐", spacing: 12, rowHeight: 320,
+        Shelf(title: "专属精选推荐", spacing: 12, rowHeight: 176,
               itemCount: recommendedPlaylists.count,
               resetKey: recommendedPlaylists.first?.id,
-              cardWidth: 250) { visibleCount in
+              cardWidth: 176) { visibleCount in
             ForEach(recommendedPlaylists.prefix(visibleCount)) { playlist in
                 NavigationLink(value: Destination.playlist(playlist.id)) {
                     featuredCard(playlist)
@@ -469,8 +475,8 @@ private struct StandardHomeView: View {
 
     private func featuredCard(_ playlist: PlaylistSummary) -> some View {
         ZStack(alignment: .bottomLeading) {
-            CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(1024), animated: false)
-                .frame(width: 250, height: 320)
+            CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(640), animated: false)
+                .frame(width: 176, height: 176)
                 .background(.quaternary.opacity(0.45))
             LinearGradient(colors: [.clear, .black.opacity(0.62)],
                            startPoint: .center, endPoint: .bottom)
@@ -491,7 +497,7 @@ private struct StandardHomeView: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(width: 250, height: 320)
+        .frame(width: 176, height: 176)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -584,6 +590,11 @@ private struct StandardHomeView: View {
         return []
     }
 
+    /// Cover size for the lower home shelves: compact on phone,
+    /// shared 178pt on wider windows.
+    private var shelfCoverSize: CGFloat { isPhoneHome ? 140 : Theme.Layout.cardSize }
+    private var shelfRowHeight: CGFloat { isPhoneHome ? 140 + 84 : Theme.Layout.coverShelfHeight }
+
     private var loadedBody: some View {
         // Home order: 每日推荐 (top) → 最近播放 → 根据你喜爱的歌曲推荐 → 根据「X」为你推荐 → 推荐歌单 → 热门歌曲 → 雷达歌单 → 排行榜 → 新碟上架 → 推荐歌手.
         // Sections render only when their data is present.
@@ -606,13 +617,13 @@ private struct StandardHomeView: View {
             if account.provider.supports(.personalizedSuggestions) { HomeSongRecommendationLists(model: suggestions) }
 
             if !isPhoneHome, !recommendedPlaylists.isEmpty {
-                Shelf(title: "推荐歌单", rowHeight: Theme.Layout.coverShelfHeight,
-                      itemCount: recommendedPlaylists.count, resetKey: recommendedPlaylists.first?.id) { visibleCount in
+                Shelf(title: "推荐歌单", rowHeight: shelfRowHeight,
+                      itemCount: recommendedPlaylists.count, resetKey: recommendedPlaylists.first?.id, cardWidth: shelfCoverSize) { visibleCount in
                     ForEach(recommendedPlaylists.prefix(visibleCount)) { playlist in
                         NavigationLink(value: Destination.playlist(playlist.id)) {
-                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(1024),
+                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
                                           title: playlist.name, subtitle: playlist.copywriter,
-                                          playCount: playlist.playCount) {
+                                          playCount: playlist.playCount, size: shelfCoverSize) {
                                 playPlaylist(playlist.id)
                             }
                         }
@@ -634,13 +645,13 @@ private struct StandardHomeView: View {
             // Apple 我的歌单（资料库歌单）与推荐同架式；数据来自账号资料库，
             // 刷新失败时保留上次列表（AccountStore 不清空）。
             if account.provider == .apple, account.isLoggedIn, !myPlaylists.isEmpty {
-                Shelf(title: "我的歌单", rowHeight: Theme.Layout.coverShelfHeight,
-                      itemCount: myPlaylists.count, resetKey: myPlaylists.first?.id) { visibleCount in
+                Shelf(title: "我的歌单", rowHeight: shelfRowHeight,
+                      itemCount: myPlaylists.count, resetKey: myPlaylists.first?.id, cardWidth: shelfCoverSize) { visibleCount in
                     ForEach(myPlaylists.prefix(visibleCount)) { playlist in
                         NavigationLink(value: Destination.playlist(playlist.id)) {
-                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(1024),
+                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
                                           title: playlist.name, subtitle: playlist.copywriter,
-                                          playCount: playlist.playCount) {
+                                          playCount: playlist.playCount, size: shelfCoverSize) {
                                 playPlaylist(playlist.id)
                             }
                         }
@@ -664,12 +675,13 @@ private struct StandardHomeView: View {
             }
 
             if !model.radarPlaylists.isEmpty {
-                Shelf(title: "雷达歌单", rowHeight: Theme.Layout.coverShelfHeight,
-                      itemCount: model.radarPlaylists.count, resetKey: model.radarPlaylists.first?.id) { visibleCount in
+                Shelf(title: "雷达歌单", rowHeight: shelfRowHeight,
+                      itemCount: model.radarPlaylists.count, resetKey: model.radarPlaylists.first?.id, cardWidth: shelfCoverSize) { visibleCount in
                     ForEach(model.radarPlaylists.prefix(visibleCount)) { radar in
                         NavigationLink(value: Destination.radarPlaylist(radar.id)) {
-                            CoverCardBody(coverURL: radar.coverURL?.resizedImageURL(1024),
-                                          title: radar.title, subtitle: radar.subtitle) {
+                            CoverCardBody(coverURL: radar.coverURL?.resizedImageURL(640),
+                                          title: radar.title, subtitle: radar.subtitle,
+                                          size: shelfCoverSize) {
                                 playPlaylist(radar.id)
                             }
                         }
@@ -679,11 +691,11 @@ private struct StandardHomeView: View {
             }
 
             if !model.toplists.isEmpty {
-                Shelf(title: "排行榜", rowHeight: Theme.Layout.coverShelfHeight,
-                      itemCount: model.toplists.count, resetKey: model.toplists.first?.id) { visibleCount in
+                Shelf(title: "排行榜", rowHeight: shelfRowHeight,
+                      itemCount: model.toplists.count, resetKey: model.toplists.first?.id, cardWidth: shelfCoverSize) { visibleCount in
                     ForEach(model.toplists.prefix(visibleCount)) { toplist in
                         NavigationLink(value: Destination.playlist(toplist.id)) {
-                            toplistCard(toplist)
+                            toplistCard(toplist, size: shelfCoverSize)
                         }
                         .buttonStyle(.plain)
                     }
@@ -691,14 +703,14 @@ private struct StandardHomeView: View {
             }
 
             if !model.newAlbums.isEmpty {
-                Shelf(title: "新碟上架", rowHeight: Theme.Layout.coverShelfHeight,
+                Shelf(title: "新碟上架", rowHeight: shelfRowHeight,
                       itemCount: albumPages.items.count, resetKey: albumPages.items.first?.id,
                       loading: albumPages.loading { limit, offset in
                           let items = try await NeteaseAPI.newAlbums(limit: limit, offset: offset)
                           return .init(items: items, hasMore: items.count == limit)
-                      }) { visibleCount in
+                      }, cardWidth: shelfCoverSize) { visibleCount in
                     ForEach(albumPages.items.prefix(visibleCount)) { album in
-                        albumCard(album, size: HomeLayout.coverSize)
+                        albumCard(album, size: shelfCoverSize)
                     }
                 }
             }
@@ -788,11 +800,11 @@ private struct StandardHomeView: View {
     /// Heartbeat 没有 iMusic 那种本机播放历史，所以没登录时这个区不显示。
     private var recentTracksShelf: some View {
         let records = Array(recents.value.prefix(12))
-        // Phone cards match Apple Music's 最近播放 (~150pt); wider
-        // windows keep the shared 178pt cover size.
-        let cardSize: CGFloat = isPhoneHome ? 150 : Theme.Layout.cardSize
+        // Phone cards stay compact so covers do not dominate the
+        // page; wider windows keep the shared 178pt cover size.
+        let cardSize: CGFloat = isPhoneHome ? 132 : Theme.Layout.cardSize
         return Shelf(title: "最近播放", seeAll: { openDestination(.recents) },
-                     rowHeight: isPhoneHome ? 150 + 52 : Theme.Layout.coverShelfHeight,
+                     rowHeight: isPhoneHome ? 132 + 52 : Theme.Layout.coverShelfHeight,
                      itemCount: records.count, resetKey: records.first?.id,
                      cardWidth: cardSize) { visibleCount in
             ForEach(records.prefix(visibleCount)) { record in
@@ -837,11 +849,11 @@ private struct StandardHomeView: View {
     // MARK: - Cards
 
     /// iMusic's toplist card: square cover with the update frequency overlaid at the bottom.
-    private func toplistCard(_ toplist: ToplistItem) -> some View {
+    private func toplistCard(_ toplist: ToplistItem, size: CGFloat = size) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(1024), animated: false)
-                    .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
+                CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(640), animated: false)
+                    .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                 LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
@@ -850,20 +862,20 @@ private struct StandardHomeView: View {
                     .foregroundStyle(.white.opacity(0.9))
                     .padding(8)
             }
-            .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
+            .frame(width: size, height: size)
             Text(toplist.name)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
         }
-        .frame(width: Theme.Layout.cardSize, alignment: .leading)
+        .frame(width: size, alignment: .leading)
         .contentShape(Rectangle())
     }
 
     private func albumCard(_ album: AlbumSummary, size: CGFloat) -> some View {
         NavigationLink(value: Destination.album(album.id)) {
             CoverCardBody(
-                coverURL: album.picUrl?.resizedImageURL(1024),
+                coverURL: album.picUrl?.resizedImageURL(640),
                 title: album.name,
                 subtitle: album.artistName,
                 size: size,

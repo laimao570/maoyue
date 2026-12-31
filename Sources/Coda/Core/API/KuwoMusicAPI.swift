@@ -159,8 +159,10 @@ final class KuwoMusicAPI: @unchecked Sendable {
     /// account's own lists for a live one, so a QR login reads 有效
     /// instead of the old structural 暂无法验证. Nickname/avatar/VIP
     /// flags are harvested from whichever payload carries them
-    /// (playlist sync, then the vip endpoint); absent VIP flags stay
-    /// unknown rather than being guessed.
+    /// (playlist sync, then the vip endpoint). A successful vip
+    /// answer with no member evidence is 非会员 (洋洋 2026-12-31:
+    /// his Kuwo account is not a member and read 会员状态未知);
+    /// only a failed query stays unknown.
     func accountStatus(credentials account: [String: String]) async -> AccountStatus {
         guard Self.validSession(account) else {
             return AccountStatus(validity: .invalid, nickname: nil, avatar: nil, membership: .unknown)
@@ -199,6 +201,7 @@ final class KuwoMusicAPI: @unchecked Sendable {
 
     private func vipMembership(account: [String: String]) async -> MusicMembership {
         guard let url = kmURL("https://vip1.kuwo.cn/vip/v2/user/vip", [
+            "op": "ui",
             "uid": account["userid"] ?? "", "sid": account["sid"] ?? "",
         ]) else { return .unknown }
         var request = kmRequest(url, userAgent: Self.qrUA, referer: "https://www.kuwo.cn/")
@@ -206,7 +209,10 @@ final class KuwoMusicAPI: @unchecked Sendable {
         guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let json = try? kmJSON(data) else { return .unknown }
-        return MusicMembership.kuwo(json)
+        // The vip endpoint answered for this uid/sid: member flags
+        // present mean VIP, their absence means 非会员 — not unknown.
+        let parsed = MusicMembership.kuwo(json)
+        return parsed == .unknown ? .none : parsed
     }
 
     private static func harvestProfile(_ value: Any) -> (nickname: String?, avatar: String?) {

@@ -30,7 +30,7 @@ struct HomeBrowseView: View {
                     case .albums:
                         ForEach(albums) { album in
                             NavigationLink(value: Destination.album(album.id)) {
-                                CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
+                                CoverCardBody(coverURL: album.picUrl?.resizedImageURL(640),
                                               title: album.name, subtitle: album.artistName) {
                                     Task {
                                         if let detail = try? await NeteaseAPI.album(id: album.id) {

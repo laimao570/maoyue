@@ -78,7 +78,7 @@ struct CollectionsView: View {
                                 ForEach(account.likedAlbums) { album in
                                     NavigationLink(value: Destination.album(album.id)) {
                                         CoverCardBody(
-                                            coverURL: album.picUrl?.resizedImageURL(1024),
+                                            coverURL: album.picUrl?.resizedImageURL(640),
                                             title: album.name,
                                             subtitle: album.artistName
                                         )
@@ -205,7 +205,7 @@ struct LibrarySectionView: View {
                     if section == .myPlaylists, !stableTotalEntries.isEmpty {
                         CardGrid {
                             Button { openDestination(.allPlaylistsTotal(stableTotalEntries)) } label: {
-                                CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(1024),
+                                CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(640),
                                               title: "全部歌单总和",
                                               subtitle: "\(stableTotalEntries.count) 个歌单合并去重",
                                               reservesTitleSpace: true)
@@ -248,7 +248,7 @@ struct LibrarySectionView: View {
                                 CardGrid {
                                     ForEach(items) { album in
                                         Button { openAlbum(album, owner: item) } label: {
-                                            CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
+                                            CoverCardBody(coverURL: album.picUrl?.resizedImageURL(640),
                                                           title: album.name, subtitle: album.artistName)
                                         }.buttonStyle(.interactiveCard)
                                     }
@@ -262,7 +262,7 @@ struct LibrarySectionView: View {
                                 CardGrid(minWidth: 140, fixedColumnWidth: false) {
                                     ForEach(items) { artist in
                                         Button { openArtist(artist, owner: item) } label: {
-                                            CoverCardBody(coverURL: artist.picUrl?.resizedImageURL(1024),
+                                            CoverCardBody(coverURL: artist.picUrl?.resizedImageURL(640),
                                                           title: artist.name, subtitle: "")
                                         }.buttonStyle(.interactiveCard)
                                     }

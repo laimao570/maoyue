@@ -465,15 +465,43 @@ final class QishuiMusicAPI: ObservableObject {
                   let id = Int(Self.string(block["inner_block_id"])), id > 0,
                   let title = block["title"] as? String, !title.isEmpty else { return nil }
             let resources = Self.discoveryResources(block)
-            let cover = Self.knownCharts.first { $0.id == id }?.coverURL ?? resources.lazy.compactMap { resource in
+            // 榜单卡用榜首歌曲真封面（与歌单大海报规矩一致）；汽水官方
+            // discover-mix 抽象图只作拿不到榜首封面时的兜底，避免三张
+            // 抽象图、一张真人图的怪异混排。
+            let cover = resources.lazy.compactMap { resource -> URL? in
                 let entity = resource["entity"] as? [String: Any]
                 let ranked = entity?["ranked_track"] as? [String: Any]
                 return Self.song(ranked?["track"] as? [String: Any])?.coverURL
-            }.first
+            }.first ?? Self.knownCharts.first { $0.id == id }?.coverURL
             return ProviderPlaylist(id: id, name: title, coverURL: cover, trackCount: resources.count, source: .qishui)
         }
         var seen = Set<Int>()
-        return (discovered + Self.knownCharts).filter { seen.insert($0.id).inserted }
+        var result = (discovered + Self.knownCharts).filter { seen.insert($0.id).inserted }
+        // 发现接口没带榜首封面时（或整页只剩写死兜底榜），逐榜拉榜单
+        // 第一首的真封面补上；拉不到才保留官方抽象图，不编造封面。
+        let knownCovers = Dictionary(uniqueKeysWithValues: Self.knownCharts.map { ($0.id, $0.coverURL) })
+        let needingCover = result.filter { $0.coverURL == nil || $0.coverURL == knownCovers[$0.id] ?? nil }
+        if !needingCover.isEmpty {
+            let fetched = await withTaskGroup(of: (Int, URL?).self) { group in
+                for chart in needingCover {
+                    group.addTask { [self] in
+                        let cover = try? await chartEntries(id: chart.id).first?.song.coverURL
+                        return (chart.id, cover ?? nil)
+                    }
+                }
+                var covers: [Int: URL] = [:]
+                for await (id, cover) in group {
+                    if let cover { covers[id] = cover }
+                }
+                return covers
+            }
+            for index in result.indices {
+                if let cover = fetched[result[index].id] {
+                    result[index].coverURL = cover
+                }
+            }
+        }
+        return result
     }
 
     struct ChartEntry {

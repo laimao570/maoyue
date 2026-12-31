@@ -931,12 +931,18 @@ final class IMusicCapsuleFlight {
             blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(blur)
         }
+        // Autoresizing masks so UIKit interpolates subview geometry
+        // with the clone's frame during the spring; without them the
+        // labels/cover snapped to the end layout on frame one while
+        // the shell was still travelling (stiff, jumpy clone).
+        fill.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(fill)
 
         cover.image = image ?? snapshot.coverURL.flatMap {
             ImageCache.shared.cachedImage(for: $0)
         }
         cover.contentMode = .scaleAspectFill
+        cover.autoresizingMask = [.flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
         cover.clipsToBounds = true
         cover.layer.cornerCurve = .continuous
         view.addSubview(cover)
@@ -949,10 +955,14 @@ final class IMusicCapsuleFlight {
         subtitleLabel.lineBreakMode = .byTruncatingTail
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         timeLabel.textAlignment = .right
+        titleLabel.autoresizingMask = [.flexibleWidth, .flexibleTopMargin, .flexibleBottomMargin]
+        subtitleLabel.autoresizingMask = [.flexibleWidth, .flexibleTopMargin, .flexibleBottomMargin]
+        timeLabel.autoresizingMask = [.flexibleLeftMargin, .flexibleTopMargin, .flexibleBottomMargin]
         for label in [titleLabel, subtitleLabel, timeLabel] { view.addSubview(label) }
 
         heartIcon.image = UIImage(systemName: snapshot.liked ? "heart.fill" : "heart")
         heartIcon.contentMode = .center
+        heartIcon.autoresizingMask = [.flexibleLeftMargin, .flexibleTopMargin, .flexibleBottomMargin]
         heartIcon.tintColor = snapshot.liked
             ? UIColor(red: 0.996, green: 0.176, blue: 0.333, alpha: 1) : .white
         view.addSubview(heartIcon)
@@ -1057,6 +1067,10 @@ final class IMusicCapsuleFlight {
         cover.transform = CGAffineTransform(rotationAngle: from + duration * 36 * .pi / 180)
     }
 
+    func bringToFront() {
+        view.superview?.bringSubviewToFront(view)
+    }
+
     func finish() {
         guard !finished else { return }
         finished = true
@@ -1087,6 +1101,44 @@ private extension UIFont {
         ])
         return UIFont(descriptor: descriptor, size: pointSize)
     }
+}
+
+
+// MARK: - Morph shell (capsule -> player page, one surface)
+
+/// The single expanding surface the eye tracks. Previous rounds
+/// only retuned spring/duration while the player card popped in
+/// full-screen opaque (10% travel, alpha 1) and the capsule clone
+/// flew a short hop on top of it — two disconnected motions, so
+/// every retune felt the same. Now a cover-tinted shell starts
+/// exactly on the mini capsule frame and springs to full screen
+/// (and back), the real player content fades/scales in over it,
+/// and the clone rides on top to the inside capsule. Frame
+/// animation of one image view is GPU-cheap; no SwiftUI relayout.
+@MainActor
+private final class IMusicMorphShell: UIView {
+    init(frame: CGRect, image: UIImage?) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = frame.height / 2
+        backgroundColor = .black
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        let cover = UIImageView(image: image)
+        cover.contentMode = .scaleAspectFill
+        cover.frame = bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(cover)
+        // Player backdrop is cover-derived and dark; matching that
+        // tint keeps the shell -> content cross-fade continuous.
+        let shade = UIView()
+        shade.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+        shade.frame = bounds
+        shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(shade)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
 // MARK: - The cover
@@ -1808,11 +1860,13 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             if SettingsManager.shared.progressBarStyle == .aweCapsule,
                !UIAccessibility.isReduceMotionEnabled {
                 player.transform = CGAffineTransform(
-                    translationX: 0,
-                    y: frame.height * CGFloat(openingStyle.cardTravelFactor))
-                    .scaledBy(x: CGFloat(openingStyle.cardStartScale),
-                              y: CGFloat(openingStyle.cardStartScale))
-                player.alpha = CGFloat(openingStyle.cardStartAlpha)
+                    translationX: 0, y: 28)
+                    .scaledBy(x: 0.97, y: 0.97)
+                // Content starts invisible: the morph shell (added
+                // below, under the player) is what expands from the
+                // capsule; content fades in over it. Alpha 1 here
+                // was the full-screen pop every retune kept.
+                player.alpha = 0
                 player.clipsToBounds = true
                 player.layer.cornerCurve = .continuous
                 player.layer.cornerRadius = CGFloat(openingStyle.cardCornerRadius)
@@ -1858,6 +1912,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         let capsuleStyle = SettingsManager.shared.progressBarStyle == .aweCapsule
         let capsuleFlight: IMusicCapsuleFlight?
         let capsuleEnd: CGRect?
+        var capsuleMiniFrame: CGRect?
         if reduceMotion || !capsuleStyle {
             existingCapsuleFlight?.finish()
             capsuleFlight = nil
@@ -1876,6 +1931,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             // of the 208/184 deck — instead of skipping the flight.
             let insideFrame = markerFrame ?? Self.estimatedInsideCapsuleFrame(
                 container: container, player: player)
+            capsuleMiniFrame = miniFrame
             capsuleEnd = opening ? insideFrame : miniFrame
             if let existingCapsuleFlight {
                 capsuleFlight = existingCapsuleFlight
@@ -1926,15 +1982,40 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         // Gentle rise, not a half-screen slide: 0.42H read as stiff
         // whole-card scaling next to the flying clone (2026-12-31).
         let style = IMusicPresentationMetrics.transitionStyle
-        let capsuleCardStart = CGAffineTransform(
-            translationX: 0, y: frame.height * CGFloat(style.cardTravelFactor))
-            .scaledBy(x: CGFloat(style.cardStartScale), y: CGFloat(style.cardStartScale))
+        // Content motion is now only a gentle settle over the
+        // morph shell; the shell carries the capsule->page travel.
+        // (Old: card slid 10%H opaque / slid 102%H off-screen on
+        // dismiss while the clone hopped separately.)
+        let capsuleCardStart = CGAffineTransform(translationX: 0, y: 28)
+            .scaledBy(x: 0.97, y: 0.97)
         let capsuleCardEnd = CGAffineTransform(
-            translationX: 0, y: frame.height * 1.02).scaledBy(x: 0.96, y: 0.96)
+            translationX: 0, y: max(56, player.transform.ty + 40))
+            .scaledBy(x: 0.96, y: 0.96)
+        // Morph shell + home retreat, capsule style only.
+        let homeView = context.view(forKey: opening ? .from : .to)
+        var morphShell: IMusicMorphShell?
+        var dimView: UIView?
+        if capsuleFlight != nil, let capsuleMiniFrame {
+            let shellImage = artworkSource?.marker?.image
+                ?? source.snapshot?.coverURL.flatMap { ImageCache.shared.cachedImage(for: $0) }
+            let shell = IMusicMorphShell(
+                frame: opening ? capsuleMiniFrame : player.frame, image: shellImage)
+            if !opening { shell.layer.cornerRadius = CGFloat(style.cardCornerRadius) }
+            let dim = UIView(frame: container.bounds)
+            dim.backgroundColor = .black
+            dim.alpha = 0
+            dim.isUserInteractionEnabled = false
+            dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.insertSubview(dim, belowSubview: player)
+            container.insertSubview(shell, belowSubview: player)
+            capsuleFlight?.bringToFront()
+            morphShell = shell
+            dimView = dim
+        }
         if opening {
             if capsuleFlight != nil {
                 player.transform = capsuleCardStart
-                player.alpha = CGFloat(style.cardStartAlpha)
+                player.alpha = 0
             } else {
                 player.transform = collapsed
                 player.alpha = 0
@@ -1952,13 +2033,27 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         capsuleFlight?.spin(duration: transitionDuration(using: context))
         // Choreography (swiftui-animation + emil-design-eng): shared
         // elements lead, card follows 6% later, background retreats.
+        // One spring, one clock: shell, clone, content and home
+        // retreat all start together (the old 6% card delay put
+        // clone and card on visibly different timelines).
         spring.addAnimations {
             artwork?.land(at: liveTarget, in: window)
             if let capsuleEnd {
                 capsuleFlight?.pose(frame: capsuleEnd, inside: self.opening)
             }
+            if let morphShell, let capsuleMiniFrame {
+                morphShell.frame = self.opening ? container.bounds : capsuleMiniFrame
+                morphShell.layer.cornerRadius = self.opening
+                    ? 0 : capsuleMiniFrame.height / 2
+            }
+            if morphShell != nil {
+                dimView?.alpha = self.opening ? 0.25 : 0
+                if self.opening {
+                    homeView?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                }
+            }
         }
-        spring.addAnimations({
+        spring.addAnimations {
             if capsuleFlight != nil {
                 player.transform = self.opening ? .identity : capsuleCardEnd
             } else {
@@ -1966,12 +2061,14 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             }
             player.layer.cornerRadius = self.opening || reduceMotion
                 ? 0 : CGFloat(style.cardCornerRadius)
-        }, delayFactor: reduceMotion ? 0 : CGFloat(style.cardDelayFactor))
-        if capsuleFlight != nil && style.cardStartAlpha < 1 {
-            // 轻盈淡入 only: gentle cross-fade by design.
-            spring.addAnimations { player.alpha = self.opening ? 1 : CGFloat(style.cardStartAlpha) }
-        } else if capsuleFlight != nil {
-            // Opaque throughout: no fade, no homepage through card.
+        }
+        if capsuleFlight != nil {
+            // Content cross-fades over the shell: in late on open
+            // (shell already most of the way), out early on close
+            // (shell shrinking beneath is revealed).
+            spring.addAnimations(
+                { player.alpha = self.opening ? 1 : 0 },
+                delayFactor: self.opening ? 0.18 : 0)
         } else if opening {
             spring.addAnimations(
                 { player.alpha = 1 },
@@ -1985,6 +2082,9 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         }
         spring.addCompletion { _ in
             let completed = !context.transitionWasCancelled
+            morphShell?.removeFromSuperview()
+            dimView?.removeFromSuperview()
+            homeView?.transform = .identity
             player.transform = .identity
             player.alpha = 1
             player.layer.cornerRadius = 0

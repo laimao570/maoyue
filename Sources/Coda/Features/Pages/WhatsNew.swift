@@ -51,6 +51,19 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.0", date: "2026-12-31", sections: [
+            Section(kind: .fixed, items: [
+                "排行榜封面统一用榜首真封面，不再抽象图混排。",
+                "胶囊过渡换新：胶囊长满屏成播放页，收回缩回原位。",
+                "设置提示下移；酷我非会员能识别了。",
+                "主页封面尺寸收小，精选方形不裁切。",
+                "封面不再串图，同名不同版本各用各的。",
+                "太卡卡退治理：不降画质，内存和重算都收紧。",
+            ]),
+            Section(kind: .improved, items: [
+                "主页滚动和切页更轻，封面预取不再一涌而上。",
+            ]),
+        ]),
         Entry(version: "1.4.9", date: "2026-12-31", sections: [
             Section(kind: .fixed, items: [
                 "胶囊下拉不再黑一下，进入播放页也有动画了。",

@@ -102,7 +102,7 @@ final class ExploreViewModel: ObservableObject {
     /// when the shelf scrolls into view — and still show them after the
     /// shelf is recreated on a tab re-entry.
     private func prefetchCovers(_ items: [PlaylistSummary]) {
-        let urls = items.prefix(24).compactMap { $0.coverURL?.resizedImageURL(1024) }
+        let urls = items.prefix(24).compactMap { $0.coverURL?.resizedImageURL(640) }
         guard !urls.isEmpty else { return }
         Task { await ImageCache.shared.prefetch(urls: urls) }
     }
@@ -268,7 +268,7 @@ struct ToplistsView: View {
             CardGrid {
                 ForEach(items) { toplist in
                     NavigationLink(value: Destination.playlist(toplist.id)) {
-                        CoverCardBody(coverURL: toplist.coverImgUrl?.resizedImageURL(1024),
+                        CoverCardBody(coverURL: toplist.coverImgUrl?.resizedImageURL(640),
                                       title: toplist.name, subtitle: toplist.updateFrequency)
                     }
                     .buttonStyle(.plain)

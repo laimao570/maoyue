@@ -20,7 +20,7 @@ struct ExploreCategoryView: View {
                 CardGrid {
                     ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
                         NavigationLink(value: Destination.playlist(playlist.id)) {
-                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(1024),
+                            CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
                                           title: playlist.name,
                                           subtitle: playlist.creator?.nickname)
                         }

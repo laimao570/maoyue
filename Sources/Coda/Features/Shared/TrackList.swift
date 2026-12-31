@@ -1021,18 +1021,22 @@ struct TrackArtworkImage: View {
     let track: Track
     var size: Int = 160
     @State private var completed: String?
+    @State private var completedKey: String?
 
     var body: some View {
         CachedAsyncImage(
-            url: (CoverFallbackResolver.ownCoverURLString(track) ?? completed)?
+            url: (CoverFallbackResolver.ownCoverURLString(track)
+                  ?? (completedKey == CoverFallbackResolver.coverIdentityKey(track) ? completed : nil))?
                 .resizedImageURL(size),
             animated: false)
-        .task(id: track.playbackIdentityKey) {
+        .task(id: CoverFallbackResolver.coverIdentityKey(track)) {
             completed = nil
+            completedKey = nil
             guard CoverFallbackResolver.ownCoverURLString(track) == nil else { return }
             let resolved = await CoverFallbackResolver.resolvedCoverURLString(for: track)
             guard !Task.isCancelled else { return }
             completed = resolved
+            completedKey = CoverFallbackResolver.coverIdentityKey(track)
         }
     }
 }

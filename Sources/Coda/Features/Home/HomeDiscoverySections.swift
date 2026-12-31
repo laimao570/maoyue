@@ -5,6 +5,14 @@ struct HomeDiscoverySections: View {
     /// Song-row slots sit above the toplists; playlist and radio shelves stay below.
     let songRows: Bool
     @EnvironmentObject private var account: AccountStore
+    /// Compact covers on phone, shared 178pt on wider windows.
+    private var coverSize: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone ? 140 : HomeLayout.coverSize
+        #else
+        HomeLayout.coverSize
+        #endif
+    }
     @Environment(\.openDestination) private var openDestination
 
     var body: some View {
@@ -79,9 +87,9 @@ struct HomeDiscoverySections: View {
                             horizontalRowLimit: 3, horizontalInset: Theme.Layout.trackListInset, fixedColumnWidth: Theme.Layout.homeSongColumnWidth,
                             showsHorizontalPanel: false, showsRowSeparators: false)
         case .playlists(let playlists):
-            HomeCoverShelf(items: playlists, cardWidth: HomeLayout.coverSize) { playlist in
+            HomeCoverShelf(items: playlists, cardWidth: coverSize) { playlist in
                 playlistCard(playlist, subtitle: slot == .radios ? playlist.copywriter ?? playlist.creator?.nickname : nil,
-                             size: HomeLayout.coverSize)
+                             size: coverSize)
             }
         }
     }

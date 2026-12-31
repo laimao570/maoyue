@@ -109,6 +109,10 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        // Phone title row sits in a top safe-area inset;
+                        // keep the hint clear of it instead of tucked
+                        // up under 「设置」/search (洋洋 2026-12-31).
+                        .padding(.top, showsPhoneTitleWithSearch ? 14 : 0)
                 }
                 if !settingsSearchText.trimmingCharacters(in: .whitespaces).isEmpty {
                     Section {

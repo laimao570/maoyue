@@ -114,8 +114,9 @@ enum MusicMembership: String, Codable {
 
     /// Kuwo account payloads nest the VIP flags differently per
     /// endpoint (vip endpoint vs playlist sync), so scan recursively
-    /// for explicit flags only — absent flags stay unknown, never
-    /// guessed as 非会员.
+    /// for explicit flags only. Absent flags stay unknown here;
+    /// the caller turns a successful vip answer with no member
+    /// evidence into 非会员.
     static func kuwo(_ response: Any, now: Date = Date()) -> Self {
         var sawFlag = false
         var deluxe = false

@@ -280,7 +280,7 @@ struct LibraryView: View {
                         Button {
                             openDestination(.allPlaylistsTotal(stableTotalEntries))
                         } label: {
-                            CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(1024),
+                            CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(640),
                                           title: "全部歌单总和",
                                           subtitle: "\(stableTotalEntries.count) 个歌单合并去重",
                                           reservesTitleSpace: true)
@@ -330,7 +330,7 @@ struct LibraryView: View {
                     ProfileDetailCoverShelf(itemCount: account.likedAlbums.count, resetKey: account.likedAlbums.first?.id) { visibleCount in
                         ForEach(account.likedAlbums.prefix(visibleCount)) { album in
                             NavigationLink(value: Destination.album(album.id)) {
-                                CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
+                                CoverCardBody(coverURL: album.picUrl?.resizedImageURL(640),
                                               title: album.name, subtitle: album.artistName)
                             }
                             .buttonStyle(.interactiveCard)
@@ -1414,7 +1414,7 @@ struct LibraryView: View {
                             collectionShelf(count: account.likedAlbums.count) { visibleCount in
                                 ForEach(account.likedAlbums.prefix(visibleCount)) { album in
                                     NavigationLink(value: Destination.album(album.id)) {
-                                        CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
+                                        CoverCardBody(coverURL: album.picUrl?.resizedImageURL(640),
                                                       title: album.name, subtitle: album.artistName)
                                     }
                                     .buttonStyle(.interactiveCard)

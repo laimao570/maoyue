@@ -888,7 +888,7 @@ struct AccountDetailsView: View {
                     openDestination(.album(album.id))
                 } label: {
                     CoverCardBody(
-                        coverURL: album.picUrl?.resizedImageURL(1024),
+                        coverURL: album.picUrl?.resizedImageURL(640),
                         title: album.name,
                         subtitle: album.artistName
                     )

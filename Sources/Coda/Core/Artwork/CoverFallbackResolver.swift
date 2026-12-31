@@ -11,6 +11,14 @@ import Foundation
 /// version-variant markers must agree, same album preferred). A wrong
 /// cover is worse than the placeholder, so anything uncertain is refused.
 enum CoverFallbackResolver {
+    /// Cover identity must separate same-title/same-artist releases:
+    /// playback identity alone collides across albums/versions (and
+    /// some providers report id 0), letting one release's completed
+    /// cover paint onto another on every surface sharing the cache.
+    static func coverIdentityKey(_ track: Track) -> String {
+        let albumID = track.platformSong?.qqAlbumMID ?? track.platformSong?.kugouAlbumId ?? ""
+        return "\(track.playbackIdentityKey)|album:\(track.album.id):\(albumID):\(MotionCoverMatcher.normalized(track.album.name))|duration:\(Int(track.duration.rounded()))"
+    }
     /// The track's own cover address, whichever field carries it.
     /// Empty/whitespace strings count as missing.
     static func ownCoverURLString(_ track: Track) -> String? {
@@ -55,7 +63,7 @@ enum CoverFallbackResolver {
                               track: track) else { return nil }
                 return (score(album: song.album.name, track: track), cover)
             }
-            if let best = candidates.max(by: { $0.score < $1.score }) { return best.cover }
+            if let best = bestCandidate(candidates) { return best }
         }
         if Task.isCancelled { return nil }
 
@@ -99,7 +107,16 @@ enum CoverFallbackResolver {
                           track: track) else { return nil }
             return (score(album: song.album, track: track), cover)
         }
-        return candidates.max(by: { $0.score < $1.score })?.cover
+        return bestCandidate(candidates)
+    }
+
+    /// Highest score, earliest search hit on ties. `max(by:)` returns
+    /// the LAST tied candidate, which silently preferred later,
+    /// less-relevant editions over the top strict match.
+    private static func bestCandidate(_ candidates: [(score: Int, cover: String)]) -> String? {
+        candidates.enumerated().max {
+            $0.element.score == $1.element.score ? $0.offset > $1.offset : $0.element.score < $1.element.score
+        }?.element.cover
     }
 
     /// Same album outranks a compilation/single cover of the same song.
@@ -122,7 +139,7 @@ enum CoverFallbackResolver {
                         ownDuration: TimeInterval) -> Bool {
         guard !ownArtist.isEmpty,
               MotionCoverMatcher.titleMatches(title, ownTitle),
-              artists.split(separator: "/").contains(where: {
+              artists.components(separatedBy: CharacterSet(charactersIn: "/、&")).contains(where: {
                   MotionCoverMatcher.artistMatches(
                       String($0).trimmingCharacters(in: .whitespaces), ownArtist)
               }),
@@ -130,10 +147,16 @@ enum CoverFallbackResolver {
                   candidateTitle: title, candidateAlbum: album,
                   ownTitle: ownTitle, ownAlbum: ownAlbum)
         else { return false }
-        if ownDuration > 0, duration > 0 {
-            return abs(duration - ownDuration) <= 5
+        // A known album only accepts that album's cover. Accepting a
+        // same-title compilation/single cover (the old score-1 path)
+        // is exactly how a song ends up wearing another release's art.
+        if !ownAlbum.isEmpty {
+            return MotionCoverMatcher.sameRelease(album, ownAlbum)
+                && (ownDuration <= 0 || duration <= 0 || abs(duration - ownDuration) <= 5)
         }
-        return true
+        // No album to verify against: duration is the only evidence
+        // this is the same recording, so unknown duration refuses.
+        return ownDuration > 0 && duration > 0 && abs(duration - ownDuration) <= 5
     }
 }
 
@@ -148,7 +171,7 @@ actor CoverCompletionCache {
     private var inflight: [String: Task<String?, Never>] = [:]
 
     func cover(for track: Track) async -> String? {
-        let key = track.playbackIdentityKey
+        let key = CoverFallbackResolver.coverIdentityKey(track)
         if let hit = results[key],
            hit.value != nil || Date().timeIntervalSince(hit.at) < 60 {
             return hit.value

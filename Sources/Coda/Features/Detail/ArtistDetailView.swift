@@ -221,7 +221,7 @@ struct ArtistDetailView: View {
     private func albumCard(_ album: AlbumSummary) -> some View {
         NavigationLink(value: Destination.album(album.id)) {
             CoverCardBody(
-                coverURL: album.picUrl?.resizedImageURL(1024),
+                coverURL: album.picUrl?.resizedImageURL(640),
                 title: album.name,
                 subtitle: album.publishYear
             )
@@ -299,7 +299,7 @@ struct ArtistSectionView: View {
                         } else {
                             ForEach(albums) { album in
                                 NavigationLink(value: Destination.album(album.id)) {
-                                    CoverCardBody(coverURL: album.picUrl?.resizedImageURL(1024),
+                                    CoverCardBody(coverURL: album.picUrl?.resizedImageURL(640),
                                                   title: album.name, subtitle: album.publishYear)
                                 }.buttonStyle(.interactiveCard)
                             }

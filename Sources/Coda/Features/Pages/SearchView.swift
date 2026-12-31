@@ -716,7 +716,7 @@ struct SearchView: View {
         ForEach(Array(items)) { album in
             NavigationLink(value: Destination.album(album.id)) {
                 CoverCardBody(
-                    coverURL: album.picUrl?.resizedImageURL(1024),
+                    coverURL: album.picUrl?.resizedImageURL(640),
                     title: album.name,
                     subtitle: album.artistName
                 )

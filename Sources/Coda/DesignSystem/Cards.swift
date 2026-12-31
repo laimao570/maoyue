@@ -70,7 +70,7 @@ struct PlaylistCoverCard: View {
     var onPlay: (() -> Void)?
 
     var body: some View {
-        CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(1024),
+        CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
                       playlistID: playlist.id, title: playlist.name, subtitle: subtitle,
                       playCount: playlist.playCount, size: size, cornerRadius: cornerRadius,
                       reservesTitleSpace: true, onPlay: onPlay)

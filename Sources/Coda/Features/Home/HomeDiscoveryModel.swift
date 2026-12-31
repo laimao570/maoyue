@@ -130,7 +130,7 @@ final class HomeDiscoveryModel: ObservableObject {
         var urls: [URL] = []
         for content in contents.values {
             guard case .playlists(let playlists) = content else { continue }
-            urls += playlists.prefix(24).compactMap { $0.coverURL?.resizedImageURL(1024) }
+            urls += playlists.prefix(24).compactMap { $0.coverURL?.resizedImageURL(640) }
         }
         guard !urls.isEmpty else { return }
         Task { await ImageCache.shared.prefetch(urls: urls) }
