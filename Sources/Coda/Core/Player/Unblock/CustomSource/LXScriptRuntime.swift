@@ -28,7 +28,7 @@ import Security
 /// The loop itself cannot be killed in-process; it is abandoned
 /// on its own queue, which nothing else shares.
 final class LXScriptRuntime: @unchecked Sendable {
-    /// Platform code (`wy`, `tx`, `kg`, `kw`, `mg`, `qs`) → the quality
+    /// Platform code (`wy`, `tx`, `kg`, `kw`, `qs`) → the quality
     /// tokens the script declares for `musicUrl`. The `qsvip` alias some
     /// scripts declare for Qishui is normalised to `qs`.
     typealias Capabilities = [String: [String]]

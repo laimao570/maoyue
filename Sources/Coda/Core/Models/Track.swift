@@ -248,7 +248,6 @@ extension Track {
         // Bodian serves Kuwo's catalog under the same music ids.
         if song.source == .bodian, let id = song.bodian?.musicID { return URL(string: "https://www.kuwo.cn/play_detail/\(id)") }
         if song.source == .kuwo, let rid = song.kuwo?.rid { return URL(string: "https://www.kuwo.cn/play_detail/\(rid)") }
-        if song.source == .migu { return URL(string: "https://music.migu.cn/") }
         if song.source == .bilibili, let bvid = song.bilibili?.bvid { return URL(string: "https://www.bilibili.com/video/\(bvid)") }
         if song.source == .apple, let trackID = song.apple?.trackID { return URL(string: "https://music.apple.com/\((song.apple?.storefront ?? "cn").lowercased())/song/\(trackID)") }
         return nil

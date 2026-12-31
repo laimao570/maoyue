@@ -52,8 +52,9 @@ struct MusicAccountsSection: View {
     private var accountStack: some View {
         // Only the front card is in the hierarchy. Keeping every card
         // stacked at opacity 0 let a hidden card's context menu win
-        // the long press (洋洋 2026-12-30: long-pressing the 咪咕
-        // card offered 登录酷我音乐）, and the edge-to-edge frame
+        // the long press (洋洋 2026-12-30: long-pressing one
+        // platform's card offered another platform's login), and the
+        // edge-to-edge frame
         // clipped the card shadow so cards looked shifted. One card,
         // inset like the rows below, identity pinned to the item.
         Group {
@@ -620,7 +621,6 @@ extension MusicProvider {
         case .qishui: return Color(red: 0.10, green: 0.78, blue: 0.82)
         case .bodian: return Color(red: 0.55, green: 0.36, blue: 0.96)
         case .kuwo: return Color(red: 1.00, green: 0.48, blue: 0.09)
-        case .migu: return Color(red: 0.04, green: 0.42, blue: 1.00)
         case .bilibili: return Color(red: 0.98, green: 0.45, blue: 0.60)
         case .apple: return Color(red: 0.98, green: 0.18, blue: 0.28) // Apple Music pink-red
         }
@@ -748,7 +748,6 @@ struct AccountCardArt: View {
         case .qishui: return "汽"
         case .bodian: return "波"
         case .kuwo: return "我"
-        case .migu: return "咪"
         case .bilibili: return "B"
         case .apple: return "A"
         }

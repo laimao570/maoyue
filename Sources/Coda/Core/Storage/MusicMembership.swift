@@ -22,9 +22,21 @@ enum MusicMembership: String, Codable {
     case appleMusic = "Apple Music 订阅"
     case kuwoVIP = "酷我VIP"
     case kuwoDeluxe = "酷我豪华VIP"
-    case miguVIP = "咪咕会员"
 
     var isMember: Bool { self != .unknown && self != .none }
+
+    /// Old snapshots may carry a tier from a platform that has since
+    /// been removed; read those as unknown instead of failing the
+    /// whole saved-account decode.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MusicMembership(rawValue: raw) ?? .unknown
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 
     /// Badge wording. The raw values are persisted in saved accounts and
     /// login transfers, so they must not change; Apple Music's stored

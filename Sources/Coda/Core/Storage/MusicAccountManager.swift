@@ -62,8 +62,6 @@ final class MusicAccountManager: ObservableObject {
                 status = try await KugouMusicAPI.shared.loginValidity(credentials: item.credentials)
             case .kuwo:
                 status = await KuwoMusicAPI.shared.accountStatus(credentials: item.credentials).validity
-            case .migu:
-                status = MiguMusicAPI.validity(credentials: item.credentials)
             case .bilibili:
                 let profile = try await BilibiliMusicAPI.shared.profile(credentials: item.credentials)
                 status = profile.userID == item.userID ? .valid : .invalid
@@ -90,7 +88,10 @@ final class MusicAccountManager: ObservableObject {
 
     private let key = "music.savedAccounts.v1"
     private init() {
-        if let data = ProviderCredentialDefaults.shared.data(forKey: key), let saved = try? JSONDecoder().decode([MusicAccount].self, from: data) { accounts = saved }
+        if let data = ProviderCredentialDefaults.shared.data(forKey: key),
+           let saved = try? JSONDecoder().decode([LossyMusicAccount].self, from: data) {
+            accounts = saved.compactMap(\.account)
+        }
     }
     var currentID: String? {
         let account = AccountStore.shared
@@ -102,7 +103,6 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: uid = QishuiMusicAPI.shared.userID
         case .bodian: uid = BodianMusicAPI.shared.userID
         case .kuwo: uid = KuwoMusicAPI.shared.userID
-        case .migu: uid = MiguMusicAPI.shared.userID
         case .bilibili: uid = BilibiliMusicAPI.shared.userID
         case .apple: uid = AppleMusicAPI.shared.userID
         case .kugou: uid = KugouMusicAuth.shared.userId
@@ -119,7 +119,6 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: credentials = QishuiMusicAPI.shared.credentials
         case .bodian: credentials = BodianMusicAPI.shared.credentials
         case .kuwo: credentials = KuwoMusicAPI.shared.credentials
-        case .migu: credentials = MiguMusicAPI.shared.credentials
         case .bilibili: credentials = BilibiliMusicAPI.shared.credentials
         case .apple: credentials = AppleMusicAPI.shared.credentials
         case .kugou: credentials = KugouMusicAuth.shared.exportedCredentials
@@ -135,6 +134,31 @@ final class MusicAccountManager: ObservableObject {
         let format: String
         let version: Int
         let accounts: [MusicAccount]
+
+        private enum CodingKeys: String, CodingKey { case format, version, accounts }
+
+        init(format: String, version: Int, accounts: [MusicAccount]) {
+            self.format = format
+            self.version = version
+            self.accounts = accounts
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            format = try container.decode(String.self, forKey: .format)
+            version = try container.decode(Int.self, forKey: .version)
+            // Accounts from a platform the app no longer carries are
+            // skipped, not fatal to the whole import.
+            accounts = try container.decode([LossyMusicAccount].self, forKey: .accounts)
+                .compactMap(\.account)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(format, forKey: .format)
+            try container.encode(version, forKey: .version)
+            try container.encode(accounts, forKey: .accounts)
+        }
     }
 
     private enum TransferError: LocalizedError {
@@ -187,9 +211,6 @@ final class MusicAccountManager: ObservableObject {
             case .kuwo:
                 guard item.credentials["userid"] == item.userID,
                       KuwoMusicAPI.validSession(item.credentials) else { throw TransferError.invalid }
-            case .migu:
-                guard item.credentials["userid"] == item.userID,
-                      MiguMusicAPI.validSession(item.credentials) else { throw TransferError.invalid }
             case .bilibili:
                 guard item.credentials["DedeUserID"] == item.userID,
                       BilibiliMusicAPI.validSession(item.credentials) else { throw TransferError.invalid }
@@ -268,9 +289,6 @@ final class MusicAccountManager: ObservableObject {
                     }
                     try? persist(next)
                 }
-            case .migu:
-                // No verified membership endpoint yet （待真机抓包）.
-                membership = .unknown
             case .bilibili:
                 let profile = try await BilibiliMusicAPI.shared.profile(credentials: item.credentials)
                 membership = profile.vipType >= 2 ? .bilibiliAnnualVIP
@@ -346,7 +364,6 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: try QishuiMusicAPI.shared.logout()
         case .bodian: try BodianMusicAPI.shared.logout()
         case .kuwo: try KuwoMusicAPI.shared.logout()
-        case .migu: try MiguMusicAPI.shared.logout()
         case .bilibili: try BilibiliMusicAPI.shared.logout()
         case .apple: try AppleMusicAPI.shared.logout()
         case .kugou: KugouMusicAuth.shared.logout()
@@ -372,9 +389,6 @@ final class MusicAccountManager: ObservableObject {
             session = auth.isLoggedIn ? (auth.userId, auth.nickname, auth.exportedCredentials) : nil
         case .kuwo:
             let api = KuwoMusicAPI.shared
-            session = api.isLoggedIn ? (api.userID, api.nickname, api.credentials) : nil
-        case .migu:
-            let api = MiguMusicAPI.shared
             session = api.isLoggedIn ? (api.userID, api.nickname, api.credentials) : nil
         case .bilibili:
             let api = BilibiliMusicAPI.shared
@@ -421,7 +435,6 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: try QishuiMusicAPI.shared.restore(item.credentials)
         case .bodian: try BodianMusicAPI.shared.restore(item.credentials)
         case .kuwo: try KuwoMusicAPI.shared.restore(item.credentials)
-        case .migu: try MiguMusicAPI.shared.restore(item.credentials)
         case .bilibili: try BilibiliMusicAPI.shared.restore(item.credentials)
         case .apple: try AppleMusicAPI.shared.restore(item.credentials)
         case .kugou: KugouMusicAuth.shared.restore(item.credentials)
@@ -442,11 +455,7 @@ final class MusicAccountManager: ObservableObject {
             guard verified.userID == credentials["DedeUserID"] else { throw BilibiliAppleError.authRequired }
         } else if provider == .kuwo {
             guard KuwoMusicAPI.validSession(credentials) else {
-                throw KuwoMiguError.authRequired("酷我登录 Cookie 无效，请重新导入")
-            }
-        } else if provider == .migu {
-            guard MiguMusicAPI.validSession(credentials) else {
-                throw KuwoMiguError.authRequired("咪咕 pacmtoken 无效，请重新导入")
+                throw KuwoError.authRequired("酷我登录 Cookie 无效，请重新导入")
             }
         } else if provider == .apple {
             guard AppleMusicAPI.validSession(credentials), AppleMusicAPI.shared.isAuthorized else {
@@ -473,7 +482,6 @@ final class MusicAccountManager: ObservableObject {
         else if provider == .qishui { try QishuiMusicAPI.shared.restore(credentials) }
         else if provider == .bodian { try BodianMusicAPI.shared.restore(credentials) }
         else if provider == .kuwo { try KuwoMusicAPI.shared.restore(credentials) }
-        else if provider == .migu { try MiguMusicAPI.shared.restore(credentials) }
         else if provider == .bilibili { try BilibiliMusicAPI.shared.restore(credentials) }
         else if provider == .apple { try AppleMusicAPI.shared.restore(credentials) }
         else { KugouMusicAuth.shared.restore(credentials) }
@@ -509,13 +517,7 @@ final class MusicAccountManager: ObservableObject {
             userID = credentials["userid"] ?? ""
         case .kuwo:
             guard KuwoMusicAPI.validSession(credentials) else {
-                throw KuwoMiguError.authRequired("酷我登录 Cookie 无效，请重新导入")
-            }
-            userID = credentials["userid"] ?? ""
-            avatar = credentials["avatar"]
-        case .migu:
-            guard MiguMusicAPI.validSession(credentials) else {
-                throw KuwoMiguError.authRequired("咪咕 pacmtoken 无效，请重新导入")
+                throw KuwoError.authRequired("酷我登录 Cookie 无效，请重新导入")
             }
             userID = credentials["userid"] ?? ""
             avatar = credentials["avatar"]
@@ -624,5 +626,35 @@ final class MusicAccountManager: ObservableObject {
             validityResults[item.id] = nil
             failedMembershipIDs.remove(item.id)
         }
+    }
+}
+
+/// One saved account, decoded lossily: an entry whose provider the
+/// app no longer knows (a removed platform) yields nil instead of
+/// failing the whole account list / login transfer.
+private struct LossyMusicAccount: Decodable {
+    let account: MusicAccount?
+
+    init(from decoder: Decoder) throws {
+        account = try? MusicAccount(from: decoder)
+        if account == nil {
+            // Consume the entry so the surrounding array can continue.
+            _ = try? DiscardedJSONValue(from: decoder)
+        }
+    }
+}
+
+private enum DiscardedJSONValue: Decodable {
+    case value
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .value; return }
+        if (try? container.decode(Bool.self)) != nil { self = .value; return }
+        if (try? container.decode(Double.self)) != nil { self = .value; return }
+        if (try? container.decode(String.self)) != nil { self = .value; return }
+        if (try? container.decode([DiscardedJSONValue].self)) != nil { self = .value; return }
+        _ = try container.decode([String: DiscardedJSONValue].self)
+        self = .value
     }
 }

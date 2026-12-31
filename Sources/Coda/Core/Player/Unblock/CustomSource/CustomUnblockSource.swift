@@ -17,7 +17,7 @@ import Foundation
 /// so the sweep moves on to the next script.
 ///
 /// Platforms Coda can supply a song ID for: NetEase (wy), QQ (tx),
-/// KuGou (kg), Kuwo (kw), Migu (mg) and Qishui (qs; scripts may
+/// KuGou (kg), Kuwo (kw) and Qishui (qs; scripts may
 /// declare it as qsvip, normalised to qs), each searched once per
 /// track and shared by every script. Qishui goes last: its search
 /// needs a signed-in account unless the track itself is Qishui's,
@@ -26,7 +26,7 @@ struct CustomUnblockSource: UnblockSource {
     let id = AudioSourceID.custom
 
     /// Platforms Coda can supply a song ID for, in fallback order.
-    static let searchablePlatforms = ["wy", "tx", "kg", "kw", "mg", "qs"]
+    static let searchablePlatforms = ["wy", "tx", "kg", "kw", "qs"]
     /// LX quality tokens from lowest to highest.
     static let tokenOrder = ["128k", "320k", "flac", "flac24bit"]
     /// Streams below this are previews or placeholders, not the track.
@@ -194,7 +194,6 @@ struct CustomUnblockSource: UnblockSource {
         case .kugou: "kg"
         case .qishui: "qs"
         case .kuwo: "kw"
-        case .migu: "mg"
         case .bilibili, .apple, .bodian: nil
         }
         // Stored capabilities from before the alias was normalised
@@ -625,7 +624,6 @@ actor PlatformSongLookup {
         case "tx": return try await qqSong(query)
         case "kg": return try await kugouSong(query)
         case "kw": return try await kuwoSong(query)
-        case "mg": return try await miguSong(query)
         case "qs": return try await qishuiSong(query)
         default: return nil
         }
@@ -847,118 +845,6 @@ actor PlatformSongLookup {
             case ..<4000: token = "flac"
             default: token = "flac24bit"
             }
-            if sizes[token] == nil { sizes[token] = size }
-        }
-        return sizes
-    }
-
-    // MARK: Migu (mg)
-
-    private static func miguSong(_ query: UnblockQuery) async throws -> Song? {
-        var components = URLComponents(string: "https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do")
-        components?.queryItems = [
-            URLQueryItem(name: "isCopyright", value: "1"),
-            URLQueryItem(name: "isCorrect", value: "1"),
-            URLQueryItem(name: "ua", value: "Android_migu"),
-            URLQueryItem(name: "version", value: "5.0.1"),
-            URLQueryItem(name: "text", value: query.keyword),
-            URLQueryItem(name: "pageNo", value: "1"),
-            URLQueryItem(name: "pageSize", value: "10"),
-            URLQueryItem(name: "searchSwitch",
-                         value: #"{"song":1,"album":0,"singer":0,"tagSong":0,"mvSong":0,"songlist":0,"bestShow":1}"#),
-        ]
-        guard let url = components?.url else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 6)
-        request.setValue("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
-        request.setValue("https://music.migu.cn/", forHTTPHeaderField: "Referer")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw AudioSourceProviderError.invalidResponse
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let resultData = root["songResultData"] as? [String: Any],
-              let list = resultData["result"] as? [[String: Any]] else {
-            throw AudioSourceProviderError.invalidResponse
-        }
-        struct Hit {
-            var songmid: String
-            var copyrightID: String
-            var contentID: String
-            var name: String
-            var singer: String
-            var album: String
-            var albumID: String
-            var durationMS: Int
-            var img: String
-            var typeSizes: [String: String]
-            var lrcURL: String
-        }
-        let hits: [Hit] = list.compactMap { item in
-            guard let copyrightID = stringValue(item["copyrightId"]), !copyrightID.isEmpty else { return nil }
-            let songID = stringValue(item["songId"]) ?? stringValue(item["id"]) ?? ""
-            let singers = (item["singers"] as? [[String: Any]] ?? [])
-                .compactMap { stringValue($0["name"]) }
-            let albums = item["albums"] as? [[String: Any]] ?? []
-            let images = item["imgItems"] as? [[String: Any]] ?? []
-            var img = images.compactMap { stringValue($0["img"]) }.first ?? ""
-            if img.hasPrefix("//") { img = "https:" + img }
-            return Hit(songmid: songID.isEmpty ? copyrightID : songID,
-                       copyrightID: copyrightID,
-                       contentID: stringValue(item["contentId"]) ?? "",
-                       name: stringValue(item["name"]) ?? stringValue(item["songName"]) ?? "",
-                       singer: singers.joined(separator: "、"),
-                       album: albums.compactMap { stringValue($0["name"]) }.first ?? "",
-                       albumID: albums.compactMap { stringValue($0["id"]) }.first ?? "",
-                       durationMS: miguDurationMS(item),
-                       img: img,
-                       typeSizes: miguTypeSizes(item),
-                       lrcURL: stringValue(item["lrcUrl"]) ?? "")
-        }
-        // Migu search usually carries no duration; the matcher then
-        // demands exact title/artist and no album conflict instead.
-        guard let hit = AudioSourceTrackMatcher.bestAllowingUnknownDuration(query, in: hits.map {
-            UnblockCandidate(title: $0.name, artist: $0.singer, album: $0.album,
-                             durationMS: $0.durationMS, payload: $0)
-        }) else { return nil }
-        var info = baseInfo(platform: "mg", query: query, name: hit.name, singer: hit.singer,
-                            albumName: hit.album, albumID: hit.albumID,
-                            durationMS: hit.durationMS > 0 ? hit.durationMS : nil, img: hit.img)
-        info["songmid"] = hit.songmid
-        info["copyrightId"] = hit.copyrightID
-        info["contentId"] = hit.contentID
-        info["id"] = "mg_\(hit.songmid)"
-        if !hit.lrcURL.isEmpty { info["lrcUrl"] = hit.lrcURL }
-        return makeSong(info: info, typeSizes: hit.typeSizes)
-    }
-
-    private static func miguDurationMS(_ item: [String: Any]) -> Int {
-        if let seconds = intValue(item["duration"]), seconds > 0 {
-            return seconds > 10_000 ? seconds : seconds * 1000
-        }
-        if let text = stringValue(item["length"]) {
-            let parts = text.split(separator: ":").compactMap { Int($0) }
-            if parts.count == 2 { return (parts[0] * 60 + parts[1]) * 1000 }
-            if parts.count == 3 { return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000 }
-        }
-        return 0
-    }
-
-    /// Migu rate formats: PQ 128k, HQ 320k, SQ FLAC, ZQ hi-res FLAC.
-    private static func miguTypeSizes(_ item: [String: Any]) -> [String: String] {
-        let formats = (item["newRateFormats"] as? [[String: Any]])
-            ?? (item["rateFormats"] as? [[String: Any]]) ?? []
-        var sizes: [String: String] = [:]
-        for format in formats {
-            guard let type = stringValue(format["formatType"])?.uppercased() else { continue }
-            let token: String
-            switch type {
-            case "LQ", "PQ": token = "128k"
-            case "HQ": token = "320k"
-            case "SQ": token = "flac"
-            case "ZQ": token = "flac24bit"
-            default: continue
-            }
-            let size = stringValue(format["size"]) ?? stringValue(format["androidSize"]) ?? ""
             if sizes[token] == nil { sizes[token] = size }
         }
         return sizes

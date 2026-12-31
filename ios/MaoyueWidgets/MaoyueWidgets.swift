@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Meowlody小组件：主屏（封面 + 歌名 + 当前歌词）与锁屏小组件（歌词 / 封面）。
 // 小组件不放 MV、不播官方动态海报视频（WidgetKit 不能播视频，也不做
-// 定时换帧假动态）：大号是最高画质静态海报填满 + 切歌封面过渡 + 进度条
-// 真实电平律动（App Group 共享电平，静音/暂停/减弱动态为零）。
+// 定时换帧假动态）。小号与大号（中号）同为 1.1.6 效果（2026-12-31
+// 洋洋哥哥下令大号也恢复该版）：普通样式点封面切大海报（封面铺满、
+// 歌名歌词浮层），再点切回，封面以外点按进软件，样式记住；大号后加的
+// 点按进度跳转（1.3.8）与全幅海报+电平律动（1.4.7）已撤。
 // 跟不上溯源与对策：切歌/暂停/恢复/歌词到达即时 reload（每首歌词一次），
 // 进度与歌词靠预排 timeline（2 秒一档）推进不烧额度，封面按歌存文件
 // （下一首预取、渲染时读文件）不再塞进每个 timeline 条目。
@@ -222,16 +224,11 @@ struct MaoyueWidgetView: View {
     /// replaces decoded the JPEG again for every surface that
     /// touched it — background + cover + poster).
     private let artwork: UIImage?
-    /// Real audio levels read at render time; entry flips
-    /// (~2 s while playing) are the re-render cadence.
-    private let audioLevel: WidgetAudioLevel
-
     init(entry: MaoyueWidgetEntry) {
         self.entry = entry
         self.artwork = WidgetSharedStore
             .artworkData(forTrackKey: entry.snapshot.trackKey)
             .flatMap(UIImage.init(data:))
-        self.audioLevel = WidgetSharedStore.readAudioLevel(at: entry.date)
     }
 
     private var snapshot: WidgetNowPlayingSnapshot { entry.snapshot }
@@ -246,14 +243,13 @@ struct MaoyueWidgetView: View {
         reduceMotion ? nil : .easeInOut(duration: 0.45)
     }
 
-    /// Big-poster style is small-widget only. The medium （大号）
-    /// widget never switches to the poster on tap — its cover tap
-    /// opens the app like the rest of the widget, and its progress
-    /// bar is for seeking. A poster flag left on by the small
-    /// widget is simply ignored here.
+    /// Big-poster style (1.1.6 effect, restored for the medium
+    /// 大号 widget too on 2026-12-31): both home-screen sizes
+    /// toggle normal/poster by tapping the cover; the shared
+    /// flag is remembered across sizes, as in 1.1.6.
     private var isPoster: Bool {
         entry.posterStyle
-            && family == .systemSmall
+            && (family == .systemSmall || family == .systemMedium)
             && artwork != nil
     }
 
@@ -267,7 +263,7 @@ struct MaoyueWidgetView: View {
             case .accessoryInline:
                 Text(inlineText)
             case .systemMedium:
-                homeMedium
+                if isPoster { poster } else { homeMedium }
             default:
                 if isPoster { poster } else { homeSmall }
             }
@@ -325,17 +321,17 @@ struct MaoyueWidgetView: View {
         .clipped()
     }
 
-    /// Tapping the SMALL widget's cover area toggles normal/poster
-    /// style in the background (iOS 17+ interactive widgets); taps
-    /// elsewhere keep opening the app. Normal style: the cover
-    /// thumbnail's corner. Poster style: the artwork area above
-    /// the text scrim. The medium （大号） widget has no poster tap
-    /// zone at all — tapping it opens the app, and only its
-    /// progress-bar taps seek. Lock-screen accessory families
-    /// stay tap-to-open only.
+    /// Tapping the cover area toggles normal/poster style in the
+    /// background (iOS 17+ interactive widgets) on BOTH the small
+    /// and medium （大号） widgets — the 1.1.6 effect, restored for
+    /// the medium on 2026-12-31; taps elsewhere keep opening the
+    /// app. Normal style: the cover thumbnail (small: top-left
+    /// corner; medium: the left cover column). Poster style: the
+    /// artwork area above the text scrim. Lock-screen accessory
+    /// families stay tap-to-open only.
     @ViewBuilder
     private var coverTapZone: some View {
-        if family == .systemSmall,
+        if family == .systemSmall || family == .systemMedium,
            #available(iOSApplicationExtension 17.0, *) {
             GeometryReader { geo in
                 VStack(spacing: 0) {
@@ -345,8 +341,11 @@ struct MaoyueWidgetView: View {
                         }
                         .buttonStyle(.plain)
                         .frame(
-                            width: isPoster ? geo.size.width : 96,
-                            height: isPoster ? geo.size.height * 0.68 : 96)
+                            width: isPoster ? geo.size.width
+                                : (family == .systemMedium ? 144 : 96),
+                            height: isPoster ? geo.size.height * 0.68
+                                : (family == .systemMedium
+                                   ? geo.size.height : 96))
                         Spacer(minLength: 0)
                     }
                     Spacer(minLength: 0)
@@ -443,46 +442,23 @@ struct MaoyueWidgetView: View {
         .padding(16)
     }
 
-    /// Medium （大号） widget: the highest-quality static poster
-    /// fills the whole widget (aspect-fill, center-cropped,
-    /// never stretched — WidgetKit cannot play the official
-    /// motion poster video, and no timed frame sequence fakes
-    /// it), title/artist/lyrics over a scrim, real-level律动
-    /// bars + tap-to-seek progress along the bottom. Tapping
-    /// outside the progress bar opens the app; there is no
-    /// poster-toggle or playback tap zone here.
+    /// Medium （大号） widget, normal style — the 1.1.6 layout
+    /// restored 2026-12-31: cover thumbnail on the left, title /
+    /// artist / current lyric / next line on the right over the
+    /// blurred-cover background. Tapping the cover switches to
+    /// the big-poster style (`poster`); tapping elsewhere opens
+    /// the app. No seek bar, no level bars, no playback tap
+    /// zones — those were later additions (1.3.8 / 1.4.7) and
+    /// are removed with this restore.
     private var homeMedium: some View {
-        ZStack(alignment: .bottomLeading) {
-            if let artwork {
-                Image(uiImage: artwork)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .id(snapshot.trackKey)
-                    .transition(.opacity)
-                    .animation(coverAnimation, value: snapshot.trackKey)
-            } else {
-                Color(red: 0.102, green: 0.431, blue: 0.878)
-                Image(systemName: "music.note")
-                    .font(.largeTitle)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            // Left + bottom scrim keeps text readable over any
-            // cover without dimming the whole poster.
-            LinearGradient(
-                colors: [.black.opacity(0.55), .clear],
-                startPoint: .leading, endPoint: .trailing)
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.72)],
-                startPoint: .center, endPoint: .bottom)
+        HStack(alignment: .center, spacing: 14) {
+            coverImage(size: 112)
             VStack(alignment: .leading, spacing: 3) {
                 Text(snapshot.hasTrack ? (snapshot.title ?? "") : "Meowlody")
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(snapshot.artist ?? "")
+                Text(snapshot.hasTrack ? (snapshot.artist ?? "") : "")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
@@ -493,109 +469,22 @@ struct MaoyueWidgetView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                // Next line stays under the current lyric, small
-                // text, no time prefix, left edge aligned with
-                // the line above it （老规矩）.
+                // Next line under the current lyric, small text,
+                // no time prefix, left-aligned （老规矩）.
                 if snapshot.hasTrack, snapshot.lyricLine != nil,
                    let next = snapshot.nextLyricLine {
                     Text(next)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if snapshot.hasTrack {
-                    levelBars
-                    seekBar
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity,
-                   alignment: .bottomLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-    }
-
-    /// Progress律动： 12 bars whose heights are the real band
-    /// levels the app wrote to the App Group (PCM->FFT, gated
-    /// to zero on pause/buffering/mute/no-tap, stale file also
-    /// zero). Reduce Motion hides the motion entirely. Bars
-    /// step when timeline entries flip (~2 s) — WidgetKit has
-    /// no continuous rendering, so this is a stepped律动， not
-    /// a smooth spectrum, and nothing here is timer-faked.
-    @ViewBuilder
-    private var levelBars: some View {
-        let levels = (snapshot.isPlaying && !reduceMotion)
-            ? audioLevel.levels : []
-        HStack(alignment: .bottom, spacing: 3) {
-            ForEach(0..<12, id: \.self) { index in
-                let level = index < levels.count
-                    ? min(max(levels[index], 0), 1) : 0
-                Capsule()
-                    .fill(Color.white.opacity(level > 0 ? 0.9 : 0.35))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 2 + level * 9)
-            }
-        }
-        .frame(height: 11, alignment: .bottom)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.35),
-                   value: levels)
-        .accessibilityHidden(true)
-    }
-
-    /// One continuous, unbroken bar (track + filled portion +
-    /// playhead knob) — no visible segments or gaps. WidgetKit
-    /// buttons cannot report the exact tap coordinate, so 100
-    /// invisible, gapless tap zones sit on top of the bar and
-    /// each seeks to its own center (1% steps, ~3 seconds on a
-    /// five-minute song): tap where you want to jump to and it
-    /// lands there. iOS 16 has no interactive widgets, so it
-    /// keeps the display-only bar and a tap opens the app.
-    @ViewBuilder
-    private var seekBar: some View {
-        VStack(spacing: 2) {
-            if #available(iOSApplicationExtension 17.0, *) {
-                GeometryReader { geo in
-                    let fraction = min(max(progressFraction, 0), 1)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.32))
-                            .frame(height: 5)
-                        Capsule()
-                            .fill(Color.white)
-                            .frame(width: max(5, geo.size.width * fraction),
-                                   height: 5)
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 11, height: 11)
-                            .offset(x: min(max(geo.size.width * fraction - 5.5, 0),
-                                           max(geo.size.width - 11, 0)))
-                        HStack(spacing: 0) {
-                            ForEach(0..<100, id: \.self) { index in
-                                let center = (Double(index) + 0.5) / 100
-                                Button(intent: MaoyueWidgetSeekIntent(
-                                    fraction: center,
-                                    trackID: snapshot.trackID)) {
-                                    Color.clear
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 26)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .frame(height: 26)
-                }
-                .frame(height: 26)
-            } else {
-                ProgressView(value: min(max(progressFraction, 0), 1))
-                    .tint(.white)
-                    .frame(height: 26)
-            }
-        }
+        // Same inset the system content margins used to provide,
+        // now that they are disabled for the full-bleed poster.
+        .padding(16)
     }
 
     @ViewBuilder
@@ -674,12 +563,10 @@ private struct WidgetBackground: ViewModifier {
 
     @ViewBuilder
     private var background: some View {
-        if family == .systemMedium {
-            // Sharp full-bleed poster is the content itself;
-            // the container background only shows if the cover
-            // file is missing.
-            Color(red: 0.102, green: 0.431, blue: 0.878)
-        } else if family == .systemSmall {
+        if family == .systemMedium || family == .systemSmall {
+            // Normal style sits on the blurred cover; in poster
+            // style the sharp full-bleed cover is the content
+            // itself and this only shows if the file is missing.
             ZStack {
                 Color(red: 0.102, green: 0.431, blue: 0.878)
                 if let artwork {

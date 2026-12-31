@@ -46,7 +46,7 @@ enum UnblockResolver {
 
     private static let log = Logger(subsystem: "com.5suodiaowei.heartbeat", category: "audio-source")
     private static let parallelSources: [any UnblockSource] = [
-        CustomUnblockSource(), NeteaseUnblockSource(), QQUnblockSource(), KugouUnblockSource(), KuwoUnblockSource(), MiguUnblockSource(), BilibiliUnblockSource(), AppleUnblockSource(),
+        CustomUnblockSource(), NeteaseUnblockSource(), QQUnblockSource(), KugouUnblockSource(), KuwoUnblockSource(), BilibiliUnblockSource(), AppleUnblockSource(),
     ]
     private static let qishuiSource: any UnblockSource = QishuiUnblockSource()
 

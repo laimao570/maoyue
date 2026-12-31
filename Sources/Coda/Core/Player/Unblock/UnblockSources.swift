@@ -286,7 +286,7 @@ struct QishuiUnblockSource: UnblockSource {
     }
 }
 
-// MARK: - Kuwo / Migu (guest)
+// MARK: - Kuwo (guest)
 
 struct KuwoUnblockSource: UnblockSource {
     let id = AudioSourceID.kuwo
@@ -305,26 +305,6 @@ struct KuwoUnblockSource: UnblockSource {
     }
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
         await probeTiers(self, query, [.standard, .higher, .exhigh, .lossless, .hires])
-    }
-}
-
-struct MiguUnblockSource: UnblockSource {
-    let id = AudioSourceID.migu
-    func isAvailable() async -> Bool { true }
-    func isSignedIn() async -> Bool { false }
-    func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
-        let song = try await UnblockMatchCache.shared.song(.migu, query) {
-            try await MiguMusicAPI.shared.searchSongs(keyword: query.keyword, limit: 10)
-        }
-        guard let song, let reference = song.migu else { return nil }
-        guard let served = try? await MiguMusicAPI.shared.playback(reference: reference, duration: song.duration, quality: providerQuality(quality)),
-              let url = URL(string: served.url) else { throw AudioSourceProviderError.missingStreamURL }
-        let tier = AudioQuality(rawValue: served.quality.rawValue)
-        return UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
-                             title: tier.map { AudioQualityOption.unifiedTitle(quality: $0) })
-    }
-    func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
-        await probeTiers(self, query, [.standard, .exhigh, .lossless, .hires])
     }
 }
 

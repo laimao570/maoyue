@@ -735,12 +735,12 @@ struct CustomSourcesSection: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static let platformNames = ["wy": "网易云", "tx": "QQ 音乐", "kg": "酷狗", "kw": "酷我", "mg": "咪咕", "qs": "汽水"]
+    private static let platformNames = ["wy": "网易云", "tx": "QQ 音乐", "kg": "酷狗", "kw": "酷我", "qs": "汽水"]
 
     /// "网易云、QQ 音乐 · 最高 flac".
     static func capabilitySummary(_ capabilities: [String: [String]]?) -> String? {
         guard let capabilities, !capabilities.isEmpty else { return nil }
-        let order = ["wy", "tx", "kg", "kw", "mg", "qs"]
+        let order = ["wy", "tx", "kg", "kw", "qs"]
         let names = order.filter { capabilities[$0] != nil }.compactMap { platformNames[$0] }
         let best = CustomUnblockSource.tokenOrder.last { token in capabilities.values.contains { $0.contains(token) } }
         return names.joined(separator: "、") + (best.map { " · 最高 \($0)" } ?? "")

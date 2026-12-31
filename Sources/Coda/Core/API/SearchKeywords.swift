@@ -19,9 +19,6 @@ enum SearchKeywords {
             let api = BodianMusicAPI.shared
             let words = try await keyword.isEmpty ? api.hotSearchWords() : api.searchSuggestions(keyword: keyword)
             return unique(words, excluding: keyword, limit: limit)
-        case .migu:
-            if keyword.isEmpty { return [] }
-            return unique(try await MiguMusicAPI.shared.suggestions(keyword: keyword), excluding: keyword, limit: limit)
         case .bilibili:
             if keyword.isEmpty { return [] }
             return unique(try await BilibiliMusicAPI.shared.suggestions(keyword: keyword), excluding: keyword, limit: limit)

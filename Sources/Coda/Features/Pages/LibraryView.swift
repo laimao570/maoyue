@@ -405,15 +405,15 @@ struct LibraryView: View {
         return left.reversed() + [main] + right
     }
 
-    /// Carousel entries: every logged-in account plus the four newer
-    /// platforms （酷我 / 咪咕 / 哔哩哔哩 / Apple Music） as guest entries
+    /// Carousel entries: every logged-in account plus the three newer
+    /// platforms （酷我 / 哔哩哔哩 / Apple Music） as guest entries
     /// when they have no saved account, so guest browsing stays on the
     /// home orbit exactly as before they gained logins (洋洋 2026-12-30).
     /// Guest entries are never persisted.
     private var carouselItems: [MusicAccount] {
         var items = accountManager.accounts
         for provider in MusicProvider.allCases
-        where [.kuwo, .migu, .bilibili, .apple].contains(provider) {
+        where [.kuwo, .bilibili, .apple].contains(provider) {
             if !items.contains(where: { $0.provider == provider }) {
                 items.append(MusicAccount(id: "guest:\(provider.rawValue)",
                                           provider: provider, userID: "",
@@ -530,7 +530,6 @@ struct LibraryView: View {
         case .qishui: "汽"
         case .bodian: "波"
         case .kuwo: "我"
-        case .migu: "咪"
         case .bilibili: "B"
         case .apple: "A"
         }
@@ -642,7 +641,6 @@ struct LibraryView: View {
         case .kugou: Color(red: 0.055, green: 0.647, blue: 0.914)     // #0ea5e9
         case .bodian: Color(red: 0.545, green: 0.361, blue: 0.965)    // #8b5cf6
         case .kuwo: Color(red: 1.000, green: 0.478, blue: 0.094)      // #FF7A18
-        case .migu: Color(red: 0.039, green: 0.424, blue: 1.000)      // #0A6CFF
         case .bilibili: Color(red: 0.984, green: 0.447, blue: 0.600)  // #FB7299
         case .apple: Color(red: 0.98, green: 0.18, blue: 0.28)       // Apple Music pink-red
         }
@@ -656,7 +654,6 @@ struct LibraryView: View {
         case .qishui: "汽水"
         case .bodian: "波点"
         case .kuwo: "酷我"
-        case .migu: "咪咕"
         case .bilibili: "哔哩"
         case .apple: "Apple"
         }
@@ -726,7 +723,6 @@ struct LibraryView: View {
             else if key.hasPrefix("qishui-") { matched = .qishui }
             else if key.hasPrefix("bodian-") { matched = .bodian }
             else if key.hasPrefix("kuwo-") { matched = .kuwo }
-            else if key.hasPrefix("migu-") { matched = .migu }
             else if key.hasPrefix("bilibili-") { matched = .bilibili }
             else if key.hasPrefix("apple-") { matched = .apple }
             else { matched = nil }

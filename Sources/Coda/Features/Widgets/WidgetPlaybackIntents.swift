@@ -26,6 +26,7 @@
 #if os(iOS)
 import AppIntents
 import Foundation
+import WidgetKit
 
 @available(iOS 17.0, *)
 public struct MaoyueToggleWidgetStyleIntent: AppIntent {
@@ -36,6 +37,12 @@ public struct MaoyueToggleWidgetStyleIntent: AppIntent {
 
     public func perform() async throws -> some IntentResult {
         WidgetSharedStore.togglePosterStyle()
+        // Explicit reload: do not rely on the system's
+        // post-intent refresh alone — with a pre-scheduled
+        // 2s-step timeline the toggle otherwise waited for
+        // the next entry flip and looked unresponsive.
+        WidgetCenter.shared.reloadTimelines(
+            ofKind: WidgetSharedStore.widgetKind)
         return .result()
     }
 }

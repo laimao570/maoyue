@@ -168,7 +168,7 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
   // qs is Qishui; some scripts declare it under the qsvip alias,
   // which is normalised to qs for the host (the handler still sees
   // the name the script itself declared, see declaredSourceNames).
-  const PLATFORMS = ['kw', 'kg', 'tx', 'wy', 'mg', 'qs']
+  const PLATFORMS = ['kw', 'kg', 'tx', 'wy', 'qs']
   const PLATFORM_ALIASES = { qsvip: 'qs' }
   const declaredSourceNames = {}
   let requestHandler = null

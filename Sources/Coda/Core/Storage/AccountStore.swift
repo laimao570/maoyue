@@ -28,7 +28,6 @@ final class AccountStore: ObservableObject {
         case .qishui: return QishuiMusicAPI.shared.isLoggedIn
         case .bodian: return BodianMusicAPI.shared.isLoggedIn
         case .kuwo: return KuwoMusicAPI.shared.isLoggedIn
-        case .migu: return MiguMusicAPI.shared.isLoggedIn
         case .bilibili: return BilibiliMusicAPI.shared.isLoggedIn
         case .apple: return AppleMusicAPI.shared.isLoggedIn
         case .kugou: return KugouMusicAuth.shared.isLoggedIn
@@ -46,7 +45,6 @@ final class AccountStore: ObservableObject {
         case .qishui: return QishuiMusicAPI.shared.userID
         case .bodian: return BodianMusicAPI.shared.userID
         case .kuwo: return KuwoMusicAPI.shared.userID
-        case .migu: return MiguMusicAPI.shared.userID
         case .bilibili: return BilibiliMusicAPI.shared.userID
         case .apple: return AppleMusicAPI.shared.userID
         case .kugou: return KugouMusicAuth.shared.userId
@@ -352,7 +350,6 @@ final class AccountStore: ObservableObject {
             else if provider == .qq { QQMusicAuth.shared.logout() }
             else if provider == .kugou { KugouMusicAuth.shared.logout() }
             else if provider == .kuwo { try KuwoMusicAPI.shared.logout() }
-            else if provider == .migu { try MiguMusicAPI.shared.logout() }
             else if provider == .bilibili { try BilibiliMusicAPI.shared.logout() }
             else if provider == .apple { try AppleMusicAPI.shared.logout() }
             MusicProviderContext.shared.activate(provider)
@@ -441,11 +438,10 @@ final class AccountStore: ObservableObject {
         case .qishui: (userID, nickname, avatar) = (QishuiMusicAPI.shared.userID, QishuiMusicAPI.shared.nickname, QishuiMusicAPI.shared.credentials["avatar"])
         case .bodian: (userID, nickname, avatar) = (BodianMusicAPI.shared.userID, BodianMusicAPI.shared.nickname, BodianMusicAPI.shared.avatarURL)
         case .qq: (userID, nickname, avatar) = (QQMusicAuth.shared.uin, QQMusicAuth.shared.nickname, QQMusicAuth.shared.exportedCredentials["logo"])
-        // Kuwo/Migu have no verified profile endpoint yet （待真机抓包）:
+        // Kuwo has no verified profile endpoint yet （待真机抓包）:
         // the nickname is the imported one or a plain platform label with
         // the account id, never an invented name.
         case .kuwo: (userID, nickname, avatar) = (KuwoMusicAPI.shared.userID, KuwoMusicAPI.shared.nickname, KuwoMusicAPI.shared.avatarURL)
-        case .migu: (userID, nickname, avatar) = (MiguMusicAPI.shared.userID, MiguMusicAPI.shared.nickname, MiguMusicAPI.shared.avatarURL)
         case .bilibili: (userID, nickname, avatar) = (BilibiliMusicAPI.shared.userID, BilibiliMusicAPI.shared.nickname, BilibiliMusicAPI.shared.avatarURL)
         case .apple: (userID, nickname, avatar) = (AppleMusicAPI.shared.userID, AppleMusicAPI.shared.nickname, AppleMusicAPI.shared.avatarURL)
         case .kugou, .netease: (userID, nickname, avatar) = (KugouMusicAuth.shared.userId, KugouMusicAuth.shared.nickname, KugouMusicAuth.shared.avatarURL?.absoluteString)
@@ -481,7 +477,7 @@ final class AccountStore: ObservableObject {
                 guard libraryRefresh.accepts(refresh), mutation == mutationRevision,
                       (provider != .qishui && provider != .bodian && provider != .bilibili) || pendingPlatformLikes.isEmpty else { return }
                 likedTrackIDs = Set(favorites.map(\.id))
-            } else if provider == .qishui || provider == .kuwo || provider == .migu || provider == .apple {
+            } else if provider == .qishui || provider == .kuwo || provider == .apple {
                 // No liked-songs list on these platforms (yet): clear rather
                 // than keep another account's stars.
                 guard mutation == mutationRevision, pendingPlatformLikes.isEmpty else { return }

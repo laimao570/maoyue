@@ -39,7 +39,6 @@ enum ProviderSongSource: String, Codable, Sendable {
     case qishui
     case bodian
     case kuwo
-    case migu
     case bilibili
     case apple
 
@@ -84,7 +83,6 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
     let qishui: QishuiTrackReference?
     var bodian: BodianTrackReference? = nil
     var kuwo: KuwoTrackReference? = nil
-    var migu: MiguTrackReference? = nil
     var bilibili: BilibiliTrackReference? = nil
     var apple: AppleTrackReference? = nil
     let kugouCloud: KugouCloudReference?
@@ -98,7 +96,6 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         case .qishui: return "qishui-\(qishui?.trackID ?? String(id))"
         case .bodian: return "bodian-\(bodian?.musicID ?? String(id))"
         case .kuwo: return "kuwo-\(kuwo?.rid ?? String(id))"
-        case .migu: return "migu-\(migu?.contentID ?? String(id))"
         case .bilibili: return "bilibili-\(bilibili?.bvid ?? String(id))\(bilibili?.cid.map { "-\($0)" } ?? "")"
         case .apple: return "apple-\(apple?.trackID ?? String(id))"
         case .kugou: return "kugou-\(id)"
@@ -106,7 +103,7 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
-    init(id: Int, name: String, artists: String, album: String, coverURL: URL?, duration: TimeInterval, source: ProviderSongSource = .netease, qqMid: String? = nil, qqMediaMid: String? = nil, qqAlbumMID: String? = nil, qqArtistReferences: [ProviderArtist]? = nil, kugouHash: String? = nil, kugouAlbumAudioId: String? = nil, kugouMixSongID: String? = nil, kugouAlbumId: String? = nil, kugouQualityHashes: [String: String]? = nil, kugouCloud: KugouCloudReference? = nil, qishui: QishuiTrackReference? = nil, bodian: BodianTrackReference? = nil, kuwo: KuwoTrackReference? = nil, migu: MiguTrackReference? = nil, bilibili: BilibiliTrackReference? = nil, apple: AppleTrackReference? = nil, fee: Int = 0) {
+    init(id: Int, name: String, artists: String, album: String, coverURL: URL?, duration: TimeInterval, source: ProviderSongSource = .netease, qqMid: String? = nil, qqMediaMid: String? = nil, qqAlbumMID: String? = nil, qqArtistReferences: [ProviderArtist]? = nil, kugouHash: String? = nil, kugouAlbumAudioId: String? = nil, kugouMixSongID: String? = nil, kugouAlbumId: String? = nil, kugouQualityHashes: [String: String]? = nil, kugouCloud: KugouCloudReference? = nil, qishui: QishuiTrackReference? = nil, bodian: BodianTrackReference? = nil, kuwo: KuwoTrackReference? = nil, bilibili: BilibiliTrackReference? = nil, apple: AppleTrackReference? = nil, fee: Int = 0) {
         self.id = id
         self.name = name
         self.artists = artists
@@ -126,7 +123,6 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         self.qishui = qishui
         self.bodian = bodian
         self.kuwo = kuwo
-        self.migu = migu
         self.bilibili = bilibili
         self.apple = apple
         self.kugouCloud = kugouCloud
@@ -168,7 +164,7 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         fee = json["fee"] as? Int ?? 0
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, artists, album, coverURL, duration, source, qqMid, qqMediaMid, qqAlbumMID, qqArtistReferences, kugouHash, kugouAlbumAudioId, kugouMixSongID, kugouAlbumId, kugouQualityHashes, kugouCloud, qishui, bodian, kuwo, migu, bilibili, apple, fee }
+    private enum CodingKeys: String, CodingKey { case id, name, artists, album, coverURL, duration, source, qqMid, qqMediaMid, qqAlbumMID, qqArtistReferences, kugouHash, kugouAlbumAudioId, kugouMixSongID, kugouAlbumId, kugouQualityHashes, kugouCloud, qishui, bodian, kuwo, bilibili, apple, fee }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -191,7 +187,6 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         qishui = try c.decodeIfPresent(QishuiTrackReference.self, forKey: .qishui)
         bodian = try c.decodeIfPresent(BodianTrackReference.self, forKey: .bodian)
         kuwo = try c.decodeIfPresent(KuwoTrackReference.self, forKey: .kuwo)
-        migu = try c.decodeIfPresent(MiguTrackReference.self, forKey: .migu)
         bilibili = try c.decodeIfPresent(BilibiliTrackReference.self, forKey: .bilibili)
         apple = try c.decodeIfPresent(AppleTrackReference.self, forKey: .apple)
         kugouCloud = try c.decodeIfPresent(KugouCloudReference.self, forKey: .kugouCloud)
@@ -219,7 +214,6 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         try c.encodeIfPresent(qishui, forKey: .qishui)
         try c.encodeIfPresent(bodian, forKey: .bodian)
         try c.encodeIfPresent(kuwo, forKey: .kuwo)
-        try c.encodeIfPresent(migu, forKey: .migu)
         try c.encodeIfPresent(bilibili, forKey: .bilibili)
         try c.encodeIfPresent(apple, forKey: .apple)
         try c.encodeIfPresent(kugouCloud, forKey: .kugouCloud)
@@ -352,7 +346,7 @@ extension ProviderSong {
                      kugouHash: kugouHash, kugouAlbumAudioId: kugouAlbumAudioId,
                      kugouMixSongID: kugouMixSongID, kugouAlbumId: kugouAlbumId,
                      kugouQualityHashes: kugouQualityHashes, qishui: qishui,
-                     bodian: bodian, kuwo: kuwo, migu: migu, bilibili: bilibili,
+                     bodian: bodian, kuwo: kuwo, bilibili: bilibili,
                      apple: apple, fee: fee)
     }
 }

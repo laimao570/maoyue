@@ -9,7 +9,6 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
     case kugou
     case qishui
     case kuwo
-    case migu
     case bilibili
     case apple
 
@@ -21,7 +20,6 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
         case .kugou: self = .kugou
         case .qishui: self = .qishui
         case .kuwo: self = .kuwo
-        case .migu: self = .migu
         case .bilibili: self = .bilibili
         case .apple: self = .apple
         case .bodian: return nil
@@ -36,7 +34,6 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
         case .kugou: return .kugou
         case .qishui: return .qishui
         case .kuwo: return .kuwo
-        case .migu: return .migu
         case .bilibili: return .bilibili
         case .apple: return .apple
         }

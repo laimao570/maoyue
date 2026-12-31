@@ -14,7 +14,7 @@
 
 ## 所有曲库，一个入口
 
-网易云音乐、QQ 音乐、酷狗音乐、汽水音乐、波点音乐可登录使用；酷我音乐、咪咕音乐、哔哩哔哩、Apple Music 已接入搜索、播放与账号登录。九个来源在同一个界面里使用，不必在多个 App 之间来回跳转。
+网易云音乐、QQ 音乐、酷狗音乐、汽水音乐、波点音乐可登录使用；酷我音乐、哔哩哔哩、Apple Music 已接入搜索、播放与账号登录。八个来源在同一个界面里使用，不必在多个 App 之间来回跳转。
 
 可登录平台支持扫码或导入凭证。首页账号区是 3D 环绕椭圆转盘：已登录账号与游客平台条目按景深绕行，拖动跟手、松手弹簧吸附、点侧边头像走最短弧转到正中，角标全部保留并随景深缩放变淡；切换账号不停歌，歌单与账号变动无关。登录数据可导出、导入，换设备不用重新扫码。
 
@@ -66,7 +66,7 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本，历史版本保留在 Releases 中，更新内容见 [CHANGELOG](CHANGELOG.md)。当前已发布版本 1.4.8（build 409），九个平台单版发布，冷启动直接进入首页，不显示开屏动画。（1.4.9 build 410 编译中，发布后再更新此处。）
+前往 [Releases](https://github.com/laimao570/meowlody/releases) 获取最新版本，历史版本保留在 Releases 中，更新内容见 [CHANGELOG](CHANGELOG.md)。当前已发布版本 1.4.8（build 409），八个平台单版发布，冷启动直接进入首页，不显示开屏动画。（1.4.9 build 410 编译中，发布后再更新此处。）
 
 - **iPhone / iPad**（iOS / iPadOS 16+）：下载未签名 IPA `Meowlody-<版本>-unsigned.ipa`，用 AltStore、SideStore 或其他适用的侧载签名工具以自己的 Apple ID 签名安装。锁屏动态封面需要 iOS 26 或更高版本，低版本自动回退静态封面。
 
@@ -91,7 +91,7 @@ Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开�
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
 
 
-酷我音乐与咪咕音乐游客接入，接口形状借鉴 Coda 插件源（GJY1026/coda-plugins）酷我/咪咕插件公开说明，独立实现；账号扫码登录见下。
+酷我音乐游客接入，接口形状借鉴 Coda 插件源（GJY1026/coda-plugins）酷我插件公开说明，独立实现；账号扫码登录见下。
 
 哔哩哔哩与 Apple Music 接入，接口形状借鉴 Coda 插件源 Bilibili 插件（FeoEarth，1.2.6）与 Apple Music 插件（锅小洋，5.9.0）公开说明，独立实现。Apple Music 试听不冒充完整播放，播放按歌名+歌手+时长匹配其他平台同一条录音，音质徽章显示匹配来源的实际档位，不造假无损/母带。
-酷我扫码登录接口形状借鉴 rhine-kuwo-plugin（FaustDream）公开说明、咪咕扫码登录借鉴 MiguWave（horizon0514）公开说明，均为独立实现。
+酷我扫码登录接口形状借鉴 rhine-kuwo-plugin（FaustDream）公开说明，独立实现。

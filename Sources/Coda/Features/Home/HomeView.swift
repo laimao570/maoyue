@@ -95,7 +95,7 @@ final class HomeViewModel: ObservableObject {
         @MainActor @Sendable func loadCharts() async -> Bool {
             defer { if refreshGate.isCurrent(ticket) { loadingModules.remove(.toplists) } }
             if let only, !only.contains(.toplists) { return !failedModules.contains(.toplists) }
-            // Platforms without a chart endpoint (e.g. Migu) skip the module
+            // Platforms without a chart endpoint skip the module
             // like albums/artists do; firing it anyway failed every refresh
             // and left a permanent failure banner over a blank page.
             guard provider.supports(.toplists) else {

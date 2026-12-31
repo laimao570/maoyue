@@ -40,7 +40,7 @@ struct PlatformLoginSheet: View {
             Text(loginHint)
                 .font(Theme.Typography.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .padding(.horizontal)
-            if (provider == .kuwo || provider == .migu) && usesCookieImport {
+            if provider == .kuwo && usesCookieImport {
                 TextEditor(text: $importText)
                     .font(Theme.Typography.caption)
                     .frame(height: 120)
@@ -48,7 +48,7 @@ struct PlatformLoginSheet: View {
                     .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.5)))
                     .padding(.horizontal)
                     .disabled(isSaving)
-                Button(provider == .kuwo ? "保存 Cookie 并登录" : "保存 pacmtoken 并登录") {
+                Button("保存 Cookie 并登录") {
                     Task { await importLogin() }
                 }
                 .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
@@ -79,8 +79,8 @@ struct PlatformLoginSheet: View {
                     .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
                     .disabled(isSaving)
             }
-            if (provider == .kuwo || provider == .migu) && !usesCookieImport {
-                Button(provider == .kuwo ? "扫码不行？改用 Cookie 登录" : "扫码不行？改用 pacmtoken 导入") {
+            if provider == .kuwo && !usesCookieImport {
+                Button("扫码不行？改用 Cookie 登录") {
                     usesCookieImport = true
                     status = "等待粘贴并保存"
                 }
@@ -121,7 +121,6 @@ struct PlatformLoginSheet: View {
         case bodian(String)
         case bilibili(String)
         case kuwo(String)
-        case migu(String)
         case qqMusic(QQMusicAdditionalLogin.MusicAppQR)
     }
 
@@ -207,13 +206,6 @@ struct PlatformLoginSheet: View {
             status = "等待使用酷我音乐扫码"
             return .kuwo(qr.token)
         }
-        if provider == .migu {
-            let qr = try await MiguMusicAPI.shared.qrCode()
-            try Task.checkCancellation()
-            image = PlatformImage(data: qr.image)
-            status = "等待使用咪咕音乐扫码"
-            return .migu(qr.sessionID)
-        }
         let qr = try await KugouMusicAPI.shared.qrKey()
         try Task.checkCancellation()
         image = Self.qrImage(qr.url)
@@ -290,13 +282,6 @@ struct PlatformLoginSheet: View {
             case .expired: return .expired
             case .confirmed(let credentials): return .success(credentials, credentials["nickname"] ?? "酷我用户")
             }
-        case .migu(let sessionID):
-            switch try await MiguMusicAPI.shared.pollQRCode(sessionID: sessionID) {
-            case .waiting: return .waiting
-            case .scanned: return .scanned
-            case .expired: return .expired
-            case .confirmed(let credentials): return .success(credentials, credentials["nickname"] ?? "咪咕用户")
-            }
         case .qqMusic:
             return .error("QQ 音乐 App 二维码不支持轮询")
         }
@@ -361,9 +346,6 @@ struct PlatformLoginSheet: View {
         case .kuwo: return usesCookieImport
             ? "在浏览器登录 kuwo.cn 后，粘贴完整 Cookie（需含 userid 与 websid/kw_token/sid）"
             : "请使用酷我音乐 App 扫描二维码并确认登录，登录后同步我的歌单与我喜欢"
-        case .migu: return usesCookieImport
-            ? "在浏览器登录 music.migu.cn 后，粘贴含 pacmtoken 的 Cookie"
-            : "请使用咪咕音乐 App 扫描二维码并确认登录"
         case .apple: return "使用系统授权读取资料库歌单与最近播放，订阅会员状态自动核验；系统不开放头像与昵称，账号以 Apple Music 标识显示；播放仍按同名同歌手同时长匹配其他平台"
         default: return "请使用酷狗音乐扫描二维码并确认登录"
         }
@@ -371,14 +353,8 @@ struct PlatformLoginSheet: View {
 
     private func importLogin() async {
         do {
-            var credentials: [String: String]
-            if provider == .kuwo {
-                credentials = try KuwoMusicAPI.parseImport(importText)
-                credentials["nickname"] = "酷我用户 \(credentials["userid"] ?? "")"
-            } else {
-                credentials = try MiguMusicAPI.parseImport(importText)
-                credentials["nickname"] = "咪咕用户"
-            }
+            var credentials = try KuwoMusicAPI.parseImport(importText)
+            credentials["nickname"] = "酷我用户 \(credentials["userid"] ?? "")"
             await finish(credentials: credentials, nickname: credentials["nickname"] ?? provider.name)
         } catch { status = error.localizedDescription }
     }
@@ -405,7 +381,6 @@ struct PlatformLoginSheet: View {
         case .bodian: app = "波点音乐 App"
         case .bilibili: app = "哔哩哔哩 App"
         case .kuwo: app = "酷我音乐 App"
-        case .migu: app = "咪咕音乐 App"
         default: return nil
         }
         return "只有一台设备？截图二维码，到\(app)的扫一扫里从相册识别，然后回到这里。尚未确认是否支持相册识别，可能同时需要另一个设备用以登录"
