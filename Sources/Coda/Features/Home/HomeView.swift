@@ -922,7 +922,7 @@ struct HomeAvatarButton: View {
 
     private var avatarURL: URL? {
         guard let avatarUrl = account.profile?.avatarUrl else { return nil }
-        return URL(string: avatarUrl)?.resizedImageURL(128)
+        return avatarUrl.resizedImageURL(128)
     }
 
     var body: some View {
