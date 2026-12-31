@@ -849,7 +849,7 @@ private struct StandardHomeView: View {
     // MARK: - Cards
 
     /// iMusic's toplist card: square cover with the update frequency overlaid at the bottom.
-    private func toplistCard(_ toplist: ToplistItem, size: CGFloat = size) -> some View {
+    private func toplistCard(_ toplist: ToplistItem, size: CGFloat = Theme.Layout.cardSize) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
                 CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(640), animated: false)
