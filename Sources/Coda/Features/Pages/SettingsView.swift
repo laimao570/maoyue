@@ -95,8 +95,12 @@ struct SettingsView: View {
             Group {
                 // 最上面说明（洋洋定版）：大标题没有箭头，点标题即可展开/收起，
                 // 说明放在最上面、外观、歌词与交互等大标题之前，先说清怎么点。
-                Section {
-                    if !showsPhoneTitleWithSearch {
+                // Phone: the hint lives under 「设置」 in the header
+                // inset (see SettingsPhoneTitleSearch), not in a Form
+                // section — the grouped white row background read as a
+                // white罩 over the title row (洋洋 2026-12-31).
+                if !showsPhoneTitleWithSearch {
+                    Section {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
                                 .foregroundStyle(.secondary)
@@ -104,15 +108,12 @@ struct SettingsView: View {
                                 .textFieldStyle(.plain)
                                 .autocorrectionDisabled()
                         }
+                        Text("注：点大标题展开，再点收起；点行标题看解释。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .listRowBackground(Color.clear)
                     }
-                    Text("点大标题展开，再点收起；点行标题看解释。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        // Phone title row sits in a top safe-area inset;
-                        // keep the hint clear of it instead of tucked
-                        // up under 「设置」/search (洋洋 2026-12-31).
-                        .padding(.top, showsPhoneTitleWithSearch ? 14 : 0)
                 }
                 if !settingsSearchText.trimmingCharacters(in: .whitespaces).isEmpty {
                     Section {
@@ -1428,13 +1429,22 @@ private struct SettingsPhoneTitleSearch: ViewModifier {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    HStack(alignment: .center, spacing: 12) {
-                        Text("设置")
-                            .font(.system(size: 34, weight: .bold))
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 0)
-                        searchCapsule
+                    // Hint directly under 「设置」, no background fill
+                    // (洋洋 2026-12-31: 小字放设置下面、前面加注：、
+                    // 去掉白色背景罩).
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .center, spacing: 12) {
+                            Text("设置")
+                                .font(.system(size: 34, weight: .bold))
+                                .lineLimit(1)
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer(minLength: 0)
+                            searchCapsule
+                        }
+                        Text("注：点大标题展开，再点收起；点行标题看解释。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 2)

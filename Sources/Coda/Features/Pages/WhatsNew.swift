@@ -51,6 +51,12 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.1", date: "2027-01-01", sections: [
+            Section(kind: .fixed, items: [
+                "设置小字加了「注：」放在设置下面，白色罩子去掉了。",
+                "胶囊进度条和「极高」往上移了，极高保持居中。",
+            ]),
+        ]),
         Entry(version: "1.5.0", date: "2026-12-31", sections: [
             Section(kind: .fixed, items: [
                 "排行榜封面统一用榜首真封面，不再抽象图混排。",

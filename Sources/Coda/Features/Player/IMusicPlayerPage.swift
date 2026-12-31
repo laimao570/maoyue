@@ -893,12 +893,18 @@ struct IMusicPlayerPage: View {
     private static let deckVerticalPadding: CGFloat = 8
     /// Volume row to bottom toolbar gap: 28 on spacious screens
     /// (2026-12-30 spec 28-32), tighter only on short screens.
-    private static func deckRowSpacing(spacious: Bool) -> CGFloat { spacious ? 28 : 12 }
+    // 洋洋哥哥 2026-12-31: 胶囊进度条和「极高」往上去一点，
+    // 还是保持居中。The scrubber block (capsule + time/quality
+    // row) moves up by taking space from this gap and giving it
+    // to the spacer under the scrubber (see below): volume row
+    // and accessory row stay exactly where they were, deck
+    // height and artwork size are untouched.
+    private static func deckRowSpacing(spacious: Bool) -> CGFloat { spacious ? 14 : 6 }
 
     private func appleMusicPlaybackControls(height: CGFloat) -> some View {
         // 208 = spacious deck, 184 = short-screen deck.
         let spacious = height > 190
-        let playbackControlsHeight: CGFloat = spacious ? 120 : 112
+        let playbackControlsHeight: CGFloat = spacious ? 134 : 118
 
         return ZStack(alignment: .bottom) {
             VStack(spacing: Self.deckRowSpacing(spacious: spacious)) {
@@ -921,7 +927,7 @@ struct IMusicPlayerPage: View {
                         showLyricsOnMobile ? "lyricsProgressControls" : "nowPlayingProgressControls"
                     )
 
-                    Spacer(minLength: spacious ? 16 : 8)
+                    Spacer(minLength: spacious ? 30 : 14)
 
                     if settings.volumeControlMode != .hidden {
                         IMusicVolumeControl()
@@ -3744,7 +3750,11 @@ struct IMusicScrubber: View {
             }
 
             HStack(alignment: .center, spacing: 8) {
+                // Equal-width time slots so the quality badge sits
+                // at the exact centre even when the two times have
+                // different digit counts (0:56 vs −2:00).
                 Text(Formatters.duration(isDragging ? dragProgress : position))
+                    .frame(width: 64, alignment: .leading)
                 Spacer()
                 Button {
                     // 快捷浮层: floats up in place over the player
@@ -3789,6 +3799,7 @@ struct IMusicScrubber: View {
                 Text(showsRemainingTime
                      ? "−\(Formatters.duration(max(player.duration - (isDragging ? dragProgress : position), 0)))"
                      : Formatters.duration(player.duration))
+                    .frame(width: 64, alignment: .trailing)
             }
             .overlay {
                 // MeloX swaps the pill and the quality menu in this
