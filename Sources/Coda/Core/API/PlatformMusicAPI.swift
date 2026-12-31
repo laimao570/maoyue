@@ -453,12 +453,15 @@ final class PlatformMusicAPI {
         }
     }
     func userPlaylists() async throws -> [PlaylistSummary] {
-        // Kuwo/Migu account playlists have no verified endpoint yet
-        // （待真机抓包）: an honest empty library, not invented lists.
-        if provider == .kuwo || provider == .migu { return [] }
+        // Migu account playlists have no verified endpoint yet: an honest
+        // empty library, not invented lists. Kuwo reads 我的歌单/我喜欢
+        // through the QR sid session.
+        if provider == .migu { return [] }
         let ticket = MusicProviderContext.shared.ticket
         var items: [ProviderPlaylist]
-        if provider == .bilibili {
+        if provider == .kuwo {
+            items = try await KuwoMusicAPI.shared.userPlaylists()
+        } else if provider == .bilibili {
             items = try await BilibiliMusicAPI.shared.favoriteFolders()
         } else if provider == .apple {
             items = try await AppleMusicAPI.shared.libraryPlaylists()
@@ -617,11 +620,18 @@ final class PlatformMusicAPI {
             }
         } else if effectiveProvider == .kuwo {
             guard let pid = item.kuwoPlaylistID else { throw MusicProviderError.missingTrack }
+            // Account lists （我喜欢/自建） read through the sid session;
+            // public lists fall back to the web detail.
+            if let accountSongs = try? await KuwoMusicAPI.shared.accountPlaylistSongs(id: pid),
+               !accountSongs.isEmpty {
+                songs = accountSongs
+            } else {
             let response = try await KuwoMusicAPI.shared.playlistSongs(id: pid)
             songs = response.songs
             if !response.playlist.name.isEmpty {
                 item.name = response.playlist.name
                 item.coverURL = response.playlist.coverURL ?? item.coverURL
+            }
             }
         } else if effectiveProvider == .bilibili {
             guard let favoriteID = item.bilibiliFavoriteID else { throw MusicProviderError.missingTrack }

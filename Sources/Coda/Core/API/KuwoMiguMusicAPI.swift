@@ -8,15 +8,14 @@ import Foundation
 // cannot play surfaces as no-stream so the source race can fall through
 // to other platforms. Nothing is faked.
 //
-// Account side (honest scope): both platforms log in by importing the web
-// cookie the user pastes （酷我 Cookie / 咪咕 pacmtoken), stored in the
-// keychain and sent on later requests. There is NO verified account
-// endpoint yet for 我的歌单 / 我喜欢 / 关注歌手 / 会员 on either platform,
-// so those are deliberately not registered in MusicServiceCatalog and no
-// data is invented for them — 待真机抓包确认接口后再接入. What is real
-// today: credential storage + structural validation + logout, Kuwo home
-// recommended playlists (api/www/rcm/index/playlist, guest-readable) and
-// Kuwo song comments (comment.kuwo.cn public endpoint).
+// Account side: Kuwo logs in by App QR scan (official i.kuwo.cn/qrlogin,
+// mechanism learned from rhine-kuwo-plugin, independent implementation)
+// yielding uid/sid, which also reads 我的歌单 / 我喜欢 via the cloud-sync
+// pl.svc endpoints; Migu logs in by App QR scan (passport.migu.cn qrcWeb,
+// mechanism learned from MiguWave, independent implementation) yielding a
+// pacmtoken. Web-cookie import stays as a fallback on both. Migu account
+// playlists / 关注 / 会员 still have no verified endpoint and are not
+// registered; nothing is invented for them.
 
 struct KuwoTrackReference: Codable, Hashable, Sendable {
     let rid: String
@@ -121,13 +120,14 @@ final class KuwoMusicAPI: @unchecked Sendable {
         guard !uid.isEmpty, uid.allSatisfy(\.isNumber) else { return false }
         return ProviderCookieImport.validValue(value["websid"])
             || ProviderCookieImport.validValue(value["kw_token"])
+            || ProviderCookieImport.validValue(value["sid"])
     }
 
     /// Parses a pasted kuwo.cn Cookie header into a credential record.
     static func parseImport(_ text: String) throws -> [String: String] {
         let cookies = ProviderCookieImport.parse(text)
         var record: [String: String] = [:]
-        for name in ["userid", "websid", "kw_token", "Hm_lvt_26863f11915b455db9c39f3f8c8d7c87"] {
+        for name in ["userid", "websid", "kw_token", "sid", "Hm_lvt_26863f11915b455db9c39f3f8c8d7c87"] {
             if let value = cookies[name] { record[name] = value }
         }
         if record["userid"] == nil, let uid = cookies["uid"] { record["userid"] = uid }
@@ -165,12 +165,174 @@ final class KuwoMusicAPI: @unchecked Sendable {
     private func authHeaders(_ request: inout URLRequest) {
         let account = credentials
         guard Self.validSession(account) else { return }
-        let cookie = ["userid", "websid", "kw_token"].compactMap { name in
-            account[name].map { "\(name)=\($0)" }
+        let cookie = ["userid", "websid", "kw_token", "sid", "loginSid"].compactMap { name in
+            let value = name == "loginSid" ? account["sid"] : account[name]
+            return value.map { "\(name)=\($0)" }
         }.joined(separator: "; ")
+
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         // The web client mirrors kw_token into a csrf header.
         if let token = account["kw_token"] { request.setValue(token, forHTTPHeaderField: "csrf") }
+    }
+
+    // MARK: QR login (i.kuwo.cn/qrlogin) + account playlists
+
+    enum QRState {
+        case waiting, scanned, expired
+        case confirmed([String: String])
+    }
+
+    private static let qrUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+    /// Step 1: poll token plus the QR image bytes to render.
+    func qrCode() async throws -> (image: Data, token: String) {
+        guard let url = kmURL("https://i.kuwo.cn/qrlogin/token", [
+            "devId": "0", "devName": "PC", "src": "mbox", "from": "pc",
+            "devType": "PC", "devResolution": "1024*768",
+        ]) else { throw KuwoMiguError.invalidResponse }
+        let request = kmRequest(url, userAgent: Self.qrUA, referer: "https://h5app.kuwo.cn/")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try kmJSON(data) as? [String: Any],
+              Int(kmString(json["ret"])) == 0 else {
+            throw KuwoMiguError.authRequired("酷我扫码初始化失败，请稍后重试或改用 Cookie 登录")
+        }
+        let token = kmString(json["token"])
+        guard !token.isEmpty,
+              let imageURL = URL(string: "https://i.kuwo.cn/qrlogin/qrcode/unionPC/"
+                                 + (token.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? token))
+        else { throw KuwoMiguError.invalidResponse }
+        let imageRequest = kmRequest(imageURL, userAgent: Self.qrUA, referer: "https://h5app.kuwo.cn/")
+        let (image, imageResponse) = try await session.data(for: imageRequest)
+        guard (imageResponse as? HTTPURLResponse)?.statusCode == 200, image.count > 100 else {
+            throw KuwoMiguError.authRequired("酷我二维码图片获取失败，请刷新重试")
+        }
+        return (image, token)
+    }
+
+    /// Step 2: ret 1001 waiting / 1002 scanned / 0 confirmed (uid+sid) /
+    /// 1003, 1004, -1 expired.
+    func pollQRCode(token: String) async throws -> QRState {
+        guard let url = URL(string: "https://i.kuwo.cn/qrlogin/check/"
+                            + (token.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? token))
+        else { throw KuwoMiguError.invalidResponse }
+        let request = kmRequest(url, userAgent: Self.qrUA, referer: "https://h5app.kuwo.cn/")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? kmJSON(data) as? [String: Any] else { return .waiting }
+        let ret = Int(kmString(json["ret"])) ?? 1001
+        switch ret {
+        case 1002: return .scanned
+        case 1003, 1004, -1: return .expired
+        case 0:
+            let payload = json["data"] as? [String: Any] ?? json
+            let uid = kmString(payload["uid"] ?? payload["userid"])
+            let sid = kmString(payload["sid"])
+            guard !uid.isEmpty, uid != "0", !sid.isEmpty else { return .waiting }
+            let info = json["userInfo"] as? [String: Any] ?? [:]
+            var credentials = ["userid": uid, "sid": sid]
+            let nickname = kmClean(info["nickName"] ?? info["name"] ?? payload["nickname"] ?? payload["uname"])
+            credentials["nickname"] = nickname.isEmpty ? "酷我用户" : nickname
+            let avatar = kmString(info["pic"] ?? info["avatar"] ?? payload["pic"])
+            if !avatar.isEmpty { credentials["avatar"] = avatar }
+            return .confirmed(credentials)
+        default: return .waiting
+        }
+    }
+
+    private func nativeQuery(op: String, extra: [String: String]) -> [String: String] {
+        var query = [
+            "op": op, "uid": userID, "sid": credentials["sid"] ?? "", "encode": "utf-8",
+            "plat": "ar", "devid": "0", "user": "0", "imei": "0",
+            "prod": "kwplayer_ar_12.2.2.0", "source": "kwplayer_ar_12.2.2.0_newpcguanwangmobile.apk",
+            "corp": "kuwo", "locationid": "1", "approval": "false", "city": "", "province": "",
+            "ttime": String(Int(Date().timeIntervalSince1970 * 1000)), "devicetype": "android",
+            "allpay": "0", "notrace": "1", "oaid": "", "vipMode": "0",
+        ]
+        for (key, value) in extra { query[key] = value }
+        return query
+    }
+
+    private func plJSON(_ query: [String: String]) async throws -> [String: Any] {
+        guard let url = kmURL("https://nplserver.kuwo.cn/pl.svc", query)
+        else { throw KuwoMiguError.invalidResponse }
+        var request = kmRequest(url, userAgent: Self.qrUA, referer: "https://www.kuwo.cn/")
+        let sid = credentials["sid"] ?? ""
+        request.setValue("uid=\(userID); sid=\(sid); appuid=0; apiversion=52", forHTTPHeaderField: "Cookie")
+        request.setValue("user=0,ct=11,cv=12220,chid=newpcguanwangmobile,tmeAppID=kwplayer,loginUid=\(userID),loginSid=\(sid),appUid=0,rom=android",
+                         forHTTPHeaderField: "Cookies")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try kmJSON(data) as? [String: Any] else { throw KuwoMiguError.invalidResponse }
+        if kmString(json["errcode"]) == "1000" || kmString(json["reason"]) == "USER_INVALID" {
+            throw KuwoMiguError.authRequired("酷我登录已失效，请重新扫码登录")
+        }
+        return json
+    }
+
+    /// Raw account playlist rows (GENERAL + MYFAVORITE), cloud-sync first,
+    /// web getlistbyuid as fallback. Requires a QR sid session.
+    private func accountPlaylistRows() async throws -> [[String: Any]] {
+        guard ProviderCookieImport.validValue(credentials["sid"]) else {
+            throw KuwoMiguError.authRequired("请先使用酷我 App 扫码登录")
+        }
+        if let json = try? await plJSON(nativeQuery(op: "pl3_getuserlists", extra: ["recommend": "1"])),
+           let plist = json["plist"] as? [[String: Any]] {
+            let rows = plist.filter {
+                let kind = kmString($0["type"])
+                return (kind == "GENERAL" || kind == "MYFAVORITE")
+                    && kmString($0["hidden"]) != "1"
+                    && !kmString($0["id"] ?? $0["pid"]).isEmpty
+                    && kmString($0["id"] ?? $0["pid"]) != "0"
+            }
+            if !rows.isEmpty { return rows }
+        }
+        let json = try await plJSON([
+            "op": "getlistbyuid", "bigid": "1", "uid": userID, "encode": "utf8",
+            "pn": "0", "rn": "1000", "loginUid": userID,
+            "loginSid": credentials["sid"] ?? "", "plat": "ar", "prod": "kwplayer_ar", "newver": "3",
+        ])
+        guard let plist = json["plist"] as? [[String: Any]] else {
+            throw KuwoMiguError.authRequired("酷我歌单列表获取失败，请稍后重试")
+        }
+        return plist
+    }
+
+    /// 我的歌单 plus 我喜欢 (MYFAVORITE, flagged isLikedList).
+    func userPlaylists() async throws -> [ProviderPlaylist] {
+        let rows = try await accountPlaylistRows()
+        return rows.compactMap { row in
+            let id = kmString(row["id"] ?? row["pid"])
+            guard let numericID = Int(id) else { return nil }
+            let isFavorite = kmString(row["type"]) == "MYFAVORITE"
+            var playlist = ProviderPlaylist(
+                id: numericID,
+                name: isFavorite ? "我喜欢" : kmClean(row["title"] ?? row["name"] ?? row["listname"]),
+                coverURL: kmHTTPS(kmString(row["pic"] ?? row["picurl"] ?? row["img"])),
+                trackCount: Int(kmString(row["songnum"] ?? row["total"] ?? row["musicnum"])) ?? 0,
+                source: .kuwo,
+                creatorName: kmClean(row["uname"] ?? row["username"]))
+            if playlist.name.isEmpty { playlist.name = "酷我歌单" }
+            playlist.kuwoPlaylistID = id
+            playlist.ownerID = userID
+            playlist.isOwned = true
+            playlist.isLikedList = isFavorite
+            return playlist
+        }
+    }
+
+    /// Songs of an account playlist via pl3_getlist; nil when the native
+    /// endpoint declines so callers can fall back to the web detail.
+    func accountPlaylistSongs(id: String) async throws -> [ProviderSong]? {
+        guard ProviderCookieImport.validValue(credentials["sid"]) else { return nil }
+        let json = try await plJSON(nativeQuery(op: "pl3_getlist", extra: ["pid": id, "sig": "0"]))
+        if let errcode = json["errcode"], Int(kmString(errcode)) != 0 { return nil }
+        let data = json["data"] as? [String: Any] ?? json
+        let info = data["info"] as? [String: Any] ?? data
+        let rows = info["musiclist"] as? [[String: Any]]
+            ?? data["musiclist"] as? [[String: Any]]
+            ?? json["musiclist"] as? [[String: Any]] ?? []
+        return rows.compactMap(Self.song)
     }
 
     private func webJSON(_ path: String, _ query: [String: String], referer: String) async throws -> [String: Any] {
@@ -541,6 +703,121 @@ final class MiguMusicAPI: @unchecked Sendable {
     /// validation only, well-formed reads unknown rather than 有效.
     static func validity(credentials: [String: String]) -> MusicAccountValidity {
         validSession(credentials) ? .unknown : .invalid
+    }
+
+    // MARK: QR login (passport.migu.cn qrcWeb -> pacmtoken)
+
+    enum QRState {
+        case waiting, scanned, expired
+        case confirmed([String: String])
+    }
+
+    /// One QR attempt keeps its own cookie jar: passport sets session
+    /// cookies on create that poll/exchange must present back.
+    private var qrSession: URLSession?
+    private static let loginPage = "https://passport.migu.cn/login?sourceid=204040&apptype=2&forceAuthn=true&isPassive=false&display=wap&relayState=&logintype=3"
+
+    private func passportRequest(_ url: URL, accept: String) -> URLRequest {
+        var request = kmRequest(url, userAgent: Self.webUA, referer: Self.loginPage)
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        return request
+    }
+
+    /// Step 1: warm the login page (session cookies), then create the QR.
+    /// Returns the QR image bytes plus the poll session id.
+    func qrCode() async throws -> (image: Data, sessionID: String) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = HTTPCookieStorage()
+        configuration.httpShouldSetCookies = true
+        configuration.urlCache = nil
+        let qr = URLSession(configuration: configuration)
+        qrSession = qr
+        if let page = URL(string: Self.loginPage) {
+            _ = try? await qr.data(for: passportRequest(page, accept: "text/html,application/xhtml+xml"))
+        }
+        guard let url = URL(string: "https://passport.migu.cn/api/qrcWeb/qrcLogin?sourceid=204040")
+        else { throw KuwoMiguError.invalidResponse }
+        let (data, response) = try await qr.data(for: passportRequest(url, accept: "application/json, text/plain, */*"))
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try kmJSON(data) as? [String: Any],
+              Int(kmString(json["status"])) == 2000,
+              let result = json["result"] as? [String: Any] else {
+            let message = ((try? kmJSON(data)) as? [String: Any]).map { kmClean($0["message"]) } ?? ""
+            throw KuwoMiguError.authRequired(message.isEmpty ? "咪咕没有返回二维码，请刷新重试或改用 pacmtoken 导入" : message)
+        }
+        let sessionID = kmString(result["qrc_sessionid"])
+        let imageText = kmString(result["qrcUrl"])
+        guard !sessionID.isEmpty else { throw KuwoMiguError.invalidResponse }
+        let image: Data
+        if imageText.hasPrefix("data:"), let comma = imageText.firstIndex(of: ","),
+           let decoded = Data(base64Encoded: String(imageText[imageText.index(after: comma)...])) {
+            image = decoded
+        } else if let imageURL = kmHTTPS(imageText) {
+            let (bytes, imageResponse) = try await qr.data(for: passportRequest(imageURL, accept: "image/*"))
+            guard (imageResponse as? HTTPURLResponse)?.statusCode == 200, bytes.count > 100
+            else { throw KuwoMiguError.authRequired("咪咕二维码图片获取失败，请刷新重试") }
+            image = bytes
+        } else {
+            throw KuwoMiguError.invalidResponse
+        }
+        return (image, sessionID)
+    }
+
+    /// Step 2: status 4074 waiting / 4073 scanned / 4072 expired /
+    /// 2000 confirmed; the short-lived token is exchanged for pacmtoken
+    /// via token-validate, exactly like the music web SDK.
+    func pollQRCode(sessionID: String) async throws -> QRState {
+        guard let qr = qrSession,
+              let url = kmURL("https://passport.migu.cn/api/qrcWeb/qrcquery",
+                              ["qrc_sessionid": sessionID])
+        else { throw KuwoMiguError.invalidResponse }
+        let (data, response) = try await qr.data(for: passportRequest(url, accept: "application/json, text/plain, */*"))
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try kmJSON(data) as? [String: Any] else { return .waiting }
+        switch Int(kmString(json["status"])) ?? 4074 {
+        case 4073: return .scanned
+        case 4072: return .expired
+        case 2000:
+            let result = json["result"] as? [String: Any] ?? [:]
+            let loginToken = kmString(result["token"])
+            guard !loginToken.isEmpty else {
+                throw KuwoMiguError.authRequired("咪咕登录成功但没有返回令牌，请改用 pacmtoken 导入")
+            }
+            let pacm = try await exchangeToken(loginToken, session: qr)
+            var credentials = try Self.parseImport(pacm)
+            credentials["nickname"] = "咪咕用户"
+            return .confirmed(credentials)
+        case 4074: return .waiting
+        default:
+            let message = kmClean(json["message"])
+            throw KuwoMiguError.authRequired(message.isEmpty ? "咪咕扫码状态异常，请刷新二维码" : message)
+        }
+    }
+
+    private func exchangeToken(_ loginToken: String, session qr: URLSession) async throws -> String {
+        guard let url = kmURL("https://c.musicapp.migu.cn/user/h5/token-validate/v3.0", [
+            "token": loginToken, "type": "2", "sourceId": "220029",
+        ]) else { throw KuwoMiguError.invalidResponse }
+        var request = kmRequest(url, userAgent: Self.webUA, referer: "https://music.migu.cn/")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue("https://music.migu.cn", forHTTPHeaderField: "Origin")
+        request.setValue(UUID().uuidString, forHTTPHeaderField: "deviceId")
+        let (data, response) = try await qr.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode)
+        else { throw KuwoMiguError.authRequired("咪咕令牌校验失败，请改用 pacmtoken 导入") }
+        if let header = http.value(forHTTPHeaderField: "pacmtoken"),
+           ProviderCookieImport.validValue(header) { return header }
+        if let cookies = qr.configuration.httpCookieStorage?.cookies,
+           let cookie = cookies.first(where: { $0.name == "pacmtoken" }),
+           ProviderCookieImport.validValue(cookie.value) { return cookie.value }
+        if let json = try? kmJSON(data) as? [String: Any],
+           let body = json["data"] as? [String: Any] {
+            let token = kmString(body["pacmtoken"] ?? body["pacToken"])
+            if ProviderCookieImport.validValue(token) { return token }
+        }
+        throw KuwoMiguError.authRequired("咪咕登录成功，但没有换取到 pacmtoken，请改用 pacmtoken 导入")
     }
 
     private func authHeaders(_ request: inout URLRequest) {

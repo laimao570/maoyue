@@ -91,6 +91,7 @@ Meowlody 基于 [Heartbeat](https://github.com/5suodiaowei/Heartbeat) 二次开�
 Meowlody 以 [AGPL-3.0-or-later](LICENSE) 发布；部分改编文件保留原许可证，并在文件头以 `SPDX-License-Identifier` 标明。
 
 
-酷我音乐与咪咕音乐游客接入，接口形状借鉴 Coda 插件源（GJY1026/coda-plugins）酷我/咪咕插件公开说明，独立实现；账号登录暂未接入。
+酷我音乐与咪咕音乐游客接入，接口形状借鉴 Coda 插件源（GJY1026/coda-plugins）酷我/咪咕插件公开说明，独立实现；账号扫码登录见下。
 
 哔哩哔哩与 Apple Music 接入，接口形状借鉴 Coda 插件源 Bilibili 插件（FeoEarth，1.2.6）与 Apple Music 插件（锅小洋，5.9.0）公开说明，独立实现。Apple Music 试听不冒充完整播放，播放按歌名+歌手+时长匹配其他平台同一条录音，音质徽章显示匹配来源的实际档位，不造假无损/母带。
+酷我扫码登录接口形状借鉴 rhine-kuwo-plugin（FaustDream）公开说明、咪咕扫码登录借鉴 MiguWave（horizon0514）公开说明，均为独立实现。

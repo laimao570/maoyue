@@ -36,13 +36,11 @@ struct MusicServiceMapping {
 }
 
 enum MusicServiceCatalog {
-    // Kuwo/Migu deliberately have no userPlaylists / likedSongs /
-    // favoriteChanges / collectionArtists entries: no account endpoint for
-    // them has been verified yet （待真机抓包）, and registering one would
-    // light up UI that cannot work. Their login entries are real
-    // (cookie import + keychain storage + logout).
+    // Kuwo QR login (uid/sid) backs userPlaylists/likedSongs; Migu QR
+    // login yields pacmtoken but its account playlists stay unregistered
+    // (no verified endpoint). Cookie import remains a fallback on both.
     static let mappings: [MusicServiceFeature: MusicServiceMapping] = [
-        .login: .init(netease: "qrKey / qrCheck / loginCellphone", qq: "QQMusicAuth.fetchQRCode / poll → QQConnectLogin.LoginServer.QQLogin", kugou: "qrKey / pollQR", qishui: "passport/web/get_qrcode / check_qrconnect", bodian: "ucenter/login/qrCode / qrCodeStatus / users/login", kuwo: "web Cookie 导入 (userid+websid/kw_token)", migu: "pacmtoken Cookie 导入", bilibili: "passport-login/web/qrcode/generate + poll", apple: "MusicAuthorization.request"),
+        .login: .init(netease: "qrKey / qrCheck / loginCellphone", qq: "QQMusicAuth.fetchQRCode / poll → QQConnectLogin.LoginServer.QQLogin", kugou: "qrKey / pollQR", qishui: "passport/web/get_qrcode / check_qrconnect", bodian: "ucenter/login/qrCode / qrCodeStatus / users/login", kuwo: "i.kuwo.cn/qrlogin 扫码 (uid/sid) + Cookie 导入兜底", migu: "passport.migu.cn qrcWeb 扫码换 pacmtoken + 导入兜底", bilibili: "passport-login/web/qrcode/generate + poll", apple: "MusicAuthorization.request"),
         .profile: .init(netease: "userAccount", qq: "QQMusicAuth session profile", kugou: "KugouMusicAuth session profile", qishui: "luna/pc/me", bodian: "users/login userInfo", bilibili: "x/web-interface/nav (uname/face/vipStatus)", apple: "MusicAuthorization (MusicKit 无昵称/头像接口)"),
         .profileStatistics: .init(netease: "userDetail / playRecords", qq: nil, kugou: nil),
         /// Only NetEase exposes profile writes: nickname via /user/profile/update,
@@ -69,8 +67,8 @@ enum MusicServiceCatalog {
         .toplistSongs: .init(netease: "toplistPreviewTracks / playlistDetail", qq: "topListSongs", kugou: "rankSongs", qishui: "luna/pc/charts/{id}", bodian: "service/bang/{id}/musics", bilibili: "x/web-interface/ranking/v2 list"),
         .playlistDetail: .init(netease: "playlistDetail", qq: "playlistSongs", kugou: "playlistSongs", qishui: "luna/playlist/detail", bodian: "service/playlist/info / {id}/musicList", kuwo: "api/www/playlist/playListInfo", bilibili: "x/v3/fav/resource/list", apple: "MusicLibraryRequest<Playlist>.with([.tracks])"),
         .songDetails: .init(netease: "songDetails", qq: "catalog / embedded platformSong", kugou: "catalog / embedded platformSong", qishui: "embedded qishui track", bodian: "embedded bodian track", kuwo: "embedded kuwo track", migu: "embedded migu track", bilibili: "embedded bilibili track", apple: "embedded apple track", qqNote: "从已返回的歌曲元数据恢复", kugouNote: "从已返回的歌曲元数据恢复"),
-        .userPlaylists: .init(netease: "userPlaylists", qq: "userPlaylists", kugou: "userPlaylists", qishui: "luna/pc/me/playlist", bodian: "service/playlist/userCreate / fond / collect/4/list", bilibili: "x/v3/fav/folder/created/list-all", apple: "MusicLibraryRequest<Playlist>", qqNote: "按来源区分创建与收藏", kugouNote: "区分创建与收藏的账号歌单"),
-        .likedSongs: .init(netease: "likedTrackIDs / likedSongsPlaylist", qq: "favoriteSongs / qqLikedPlaylistID", kugou: "userPlaylists → playlistSongs", qishui: "luna/pc/me/playlist (type 1) → playlist/detail", bodian: "service/playlist/fond → musicList", bilibili: "默认收藏夹 → x/v3/fav/resource/list"),
+        .userPlaylists: .init(netease: "userPlaylists", qq: "userPlaylists", kugou: "userPlaylists", qishui: "luna/pc/me/playlist", bodian: "service/playlist/userCreate / fond / collect/4/list", kuwo: "nplserver pl.svc pl3_getuserlists (QR sid)", bilibili: "x/v3/fav/folder/created/list-all", apple: "MusicLibraryRequest<Playlist>", qqNote: "按来源区分创建与收藏", kugouNote: "区分创建与收藏的账号歌单"),
+        .likedSongs: .init(netease: "likedTrackIDs / likedSongsPlaylist", qq: "favoriteSongs / qqLikedPlaylistID", kugou: "userPlaylists → playlistSongs", qishui: "luna/pc/me/playlist (type 1) → playlist/detail", bodian: "service/playlist/fond → musicList", kuwo: "MYFAVORITE → pl3_getlist", bilibili: "默认收藏夹 → x/v3/fav/resource/list"),
         .favoriteChanges: .init(netease: "likeTrack", qq: "PlaylistDetailWrite / SongFavRead", kugou: "我喜欢 list: v6/add_song / v4/delete_songs", qishui: "luna/pc/me/collection/media[/delete]", bodian: "service/playlist/music[/delete] (我喜欢)", bilibili: "x/v3/fav/resource/deal (默认收藏夹, csrf bili_jct)"),
         .collectionAlbums: .init(netease: "likedAlbums / subscribeAlbum", qq: "favoriteAlbums / AlbumFavWrite", kugou: nil, qishui: "luna/me/collection/mixed / luna/pc/me/collection/album", bodian: "service/collect/4/list (sourceType 6) / service/collect (source 6) / collect/multipleState"),
         .collectionArtists: .init(netease: "likedArtists / subscribeArtist", qq: "followedArtists / followArtist", kugou: "v4/follow_list / followservice/v3/(un)follow_singer", qishui: "luna/me/collection/artist / luna/pc/me/collection/artist", bodian: "service/collect/7/list / service/collect (source 7)", bilibili: "x/relation/followings + x/relation/modify (关注UP主)"),
