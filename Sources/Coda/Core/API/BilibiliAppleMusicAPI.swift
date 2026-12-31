@@ -1371,11 +1371,11 @@ final class AppleMusicAPI: @unchecked Sendable {
                 var playlist = ProviderPlaylist(
                     id: 0, name: item.name,
                     coverURL: coverURL,
-                    trackCount: detailed?.tracks?.count ?? 0, source: .apple)
+                    trackCount: detailed?.tracks?.count ?? 0, source: .apple,
+                    creatorName: nickname)
                 playlist.applePlaylistID = item.id.rawValue
                 playlist.ownerID = Self.libraryUserID
                 playlist.isOwned = true
-                playlist.creatorName = nickname
                 playlist.creatorAvatarURL = avatarURL
                 return playlist
     }
@@ -1403,11 +1403,10 @@ final class AppleMusicAPI: @unchecked Sendable {
                 // fallback as the playlist list, so card and hero agree).
                 coverURL: Self.artworkURL(detailed.artwork ?? item.artwork)
                     ?? songs.compactMap(\.coverURL).first,
-                trackCount: songs.count, source: .apple)
+                trackCount: songs.count, source: .apple, creatorName: nickname)
             playlist.applePlaylistID = id
             playlist.ownerID = Self.libraryUserID
             playlist.isOwned = true
-            playlist.creatorName = nickname
             playlist.creatorAvatarURL = avatarURL
             return (playlist, songs)
         }
