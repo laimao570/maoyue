@@ -1459,12 +1459,31 @@ struct IMusicPlayerPage: View {
                         .clipped()
                     }
                     .frame(height: compact ? 22 : 28)
-                    Text(player.currentTrack?.artistNames ?? "")
-                        .font(compact ? Font.subheadline : Font.title3)
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("歌手：\(player.currentTrack?.artistNames ?? "")")
+                    // 歌手名 / 专辑名可点：走现有 Destination 导航进
+                    // 歌手页/专辑页（播放页先收起，返回回标签页，
+                    // 胶囊可重开播放页）；拿不到 id 时严格匹配补齐，
+                    // 匹配不上明说，不猜。单行布局不变。
+                    HStack(spacing: 6) {
+                        if let track = player.currentTrack {
+                            NowPlayingTrackDestinationLinks(
+                                track: track,
+                                font: compact ? Font.subheadline : Font.title3,
+                                color: .white.opacity(0.62),
+                                onOpenDestination: onOpenDestination)
+                            if !track.album.name.isEmpty {
+                                Text("·")
+                                    .font(compact ? Font.subheadline : Font.title3)
+                                    .foregroundStyle(.white.opacity(0.4))
+                                NowPlayingAlbumDestinationLink(
+                                    track: track,
+                                    font: compact ? Font.subheadline : Font.title3,
+                                    color: .white.opacity(0.62),
+                                    onOpenDestination: onOpenDestination)
+                            }
+                        }
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -3454,6 +3473,12 @@ struct AweCapsuleBar: View {
 
 struct IMusicScrubber: View {
     @EnvironmentObject private var player: PlayerService
+    @Environment(\.imusicPullDownState) private var pullDownState
+    /// True during the capsule transition / pull-down: the real
+    /// bar is hidden under its flight clone, so its 30 Hz timeline
+    /// only steals frames from the spring. Paused, not removed —
+    /// it resumes on landing with the live position.
+    @State private var isTransitionFrozen = false
     @ObservedObject private var settings = SettingsManager.shared
     let showsRemainingTime: Bool
     /// Idle dimming applies to the quality badge only — never to
@@ -3586,7 +3611,7 @@ struct IMusicScrubber: View {
         // tick stepped the fill ~0.4pt four times a second — visible judder.
         TimelineView(.animation(
             minimumInterval: 1.0 / 30,
-            paused: !player.isPlaying
+            paused: !player.isPlaying || isTransitionFrozen
         )) { _ in
             scrubberContent(position: IMusicPlaybackPositionPolicy.displayPosition(
                 isPlaying: player.isPlaying,
@@ -3596,6 +3621,8 @@ struct IMusicScrubber: View {
             ))
         }
         .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in cancelScrubbing() }
+        .onReceive(pullDownState?.$isActive.eraseToAnyPublisher()
+                   ?? Empty<Bool, Never>().eraseToAnyPublisher()) { isTransitionFrozen = $0 }
         .onChange(of: qualityProbeKey) { _ in startQualityProbe() }
         .onAppear { refreshChorus() }
         .onChange(of: chorusKey) { _ in refreshChorus() }
@@ -3787,14 +3814,15 @@ struct IMusicScrubber: View {
                                      || player.autoMixHandoverPreview != nil)
                 .disabled(player.isAutoMixTransitioning
                           || player.autoMixHandoverPreview != nil)
-                .accessibilityLabel("选择播放音质，当前为\(qualityDisplayName)")
+                .accessibilityLabel("音质账本与选择播放音质，当前为\(qualityDisplayName)")
                 .qualityFloatingPanel(
                     isPresented: isMenuOpen && !player.isAutoMixTransitioning,
                     rows: qualityPanelRows,
                     statusText: isLoadingQualities
                         ? String(localized: "正在获取音质…")
                         : (availableQualities.isEmpty
-                            ? String(localized: "当前音源暂无可切换音质") : nil))
+                            ? String(localized: "当前音源暂无可切换音质") : nil),
+                    ledgerLines: player.qualityLedgerLines)
                 Spacer()
                 Text(showsRemainingTime
                      ? "−\(Formatters.duration(max(player.duration - (isDragging ? dragProgress : position), 0)))"
@@ -3854,6 +3882,15 @@ struct IMusicScrubber: View {
                     showsSourcePriority = true
                 }
             })
+        if player.canRelayToFullVersion {
+            rows.append(QualityPanelRow(
+                id: "relay-full-version",
+                title: String(localized: "喵的接力：同进度找完整版"),
+                isSelected: false) {
+                    isMenuOpen = false
+                    player.relayToFullVersion()
+                })
+        }
         rows.append(QualityPanelRow(
             id: "always-highest", title: String(localized: "总是最高"),
             isSelected: settings.alwaysHighestAudioQuality) {

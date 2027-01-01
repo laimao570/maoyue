@@ -337,6 +337,14 @@ struct MusicAccountsSection: View {
             MembershipBadge(title: membershipTitle(item), provider: item.provider,
                             isMember: item.membership?.membership.isMember == true)
                 .padding(.top, 7)
+            if let notice = manager.accountNotice(for: item) {
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(manager.validity(for: item) == .invalid
+                                     ? Color.red : Color.orange)
+                    .lineLimit(1)
+                    .padding(.top, 5)
+            }
         }
         .padding(.vertical, 18)
         .padding(.horizontal, 22)
@@ -598,9 +606,13 @@ struct MusicAccountsSection: View {
     /// say so.
     private func accountArtDetail(_ item: MusicAccount) -> String {
         var lines = ["登录状态 · \(manager.validity(for: item).rawValue)"]
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        if let verifiedAt = manager.lastVerifiedAt(for: item) {
+            lines.append("最近验证 · \(formatter.string(from: verifiedAt))")
+        }
         if let checkedAt = item.membership?.checkedAt {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "zh_CN")
             formatter.dateFormat = "M月d日"
             let label = item.provider == .apple ? "订阅核验" : "会员核验"
             lines.append("\(label) · \(formatter.string(from: checkedAt))")

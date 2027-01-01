@@ -598,6 +598,20 @@ struct LibraryView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if !isGuestItem(selected) {
+                        // 登录有效/会员类型/最近验证；失效或久未验证只轻提示，不弹窗。
+                        Text(accountStatusLine(selected))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if let notice = accountManager.accountNotice(for: selected) {
+                            Label(notice, systemImage: "exclamationmark.circle")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(accountManager.validity(for: selected) == .invalid
+                                                 ? Color.red : Color.orange)
+                                .lineLimit(1)
+                        }
+                    }
                     platformShareBar
                 }
                 .frame(maxWidth: .infinity)
@@ -628,6 +642,20 @@ struct LibraryView: View {
         .onChange(of: accountManager.accounts.map(\.id)) { _ in cacheCurrentPlaylists() }
     }
 
+
+    /// 登录状态 · 最近验证时间。拿不到到期日就不编，只报真实验证时刻。
+    private func accountStatusLine(_ item: MusicAccount) -> String {
+        var parts = ["登录\(accountManager.validity(for: item).rawValue)"]
+        if let verifiedAt = accountManager.lastVerifiedAt(for: item) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "M月d日 HH:mm"
+            parts.append("最近验证 \(formatter.string(from: verifiedAt))")
+        } else {
+            parts.append("尚未验证")
+        }
+        return parts.joined(separator: " · ")
+    }
 
     // MARK: - 3D elliptical orbit carousel
 

@@ -1018,6 +1018,7 @@ struct SettingsQuickPanelView: View {
     @ObservedObject private var equalizer = SettingsManager.shared.equalizer
     @ObservedObject private var autoMix = SettingsManager.shared.autoMix
     @ObservedObject private var customSources = CustomSourceStore.shared
+    @ObservedObject private var performanceLog = PerformanceLog.shared
     @State private var toolboxDestination: ToolboxDestination?
     @State private var showsSkylineLyrics = false
     @State private var selectedDiagnostic: DiagnosticKind?
@@ -1167,6 +1168,24 @@ struct SettingsQuickPanelView: View {
                     diagnosticLink(.cover, preview: coverDiagnostic)
                     diagnosticLink(.cut, preview: cutDiagnostic)
                     diagnosticLink(.rhythm, preview: rhythmDiagnostic)
+                    // 性能记录默认关：关时不启动帧监测、不写盘；
+                    // 打开后只在本机记切页/胶囊耗时、掉帧、内存
+                    // 警告与最后操作，可点开查看与导出，不上传。
+                    SettingsToggleRow(icon: "waveform.path.ecg", title: "性能记录",
+                                      subtitle: "默认关。打开后在本机记录切页、胶囊展开耗时、掉帧和内存警告，卡退后能看最后操作；不上传。",
+                                      isOn: Binding(get: { performanceLog.isEnabled },
+                                                    set: { performanceLog.setEnabled($0) }))
+                    NavigationLink {
+                        PerformanceLogView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsRowLabel(icon: "list.bullet.rectangle", title: "查看性能记录",
+                                             subtitle: performanceLog.entries.isEmpty
+                                                ? "暂无记录"
+                                                : "共 \(performanceLog.entries.count) 条，可导出")
+                            Spacer(minLength: 8)
+                        }
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -1305,6 +1324,85 @@ struct SettingsQuickPanelView: View {
             let firstLine = text.split(separator: "\n").first.map(String.init) ?? ""
             if firstLine.isEmpty { return "暂无记录，点开查看" }
             return firstLine.count > 26 ? String(firstLine.prefix(26)) + "…" : firstLine
+        }
+    }
+
+    /// 性能记录二级页：开关、导出、清空与记录列表（新到旧）。
+    private struct PerformanceLogView: View {
+        @ObservedObject private var performanceLog = PerformanceLog.shared
+        @State private var exportURL: URL?
+        @State private var confirmsClear = false
+
+        var body: some View {
+            Form {
+                Section {
+                    SettingsToggleRow(icon: "waveform.path.ecg", title: "性能记录",
+                                      subtitle: "默认关。打开后在本机记录，关时不监测、不写盘。",
+                                      isOn: Binding(get: { performanceLog.isEnabled },
+                                                    set: { performanceLog.setEnabled($0) }))
+                    if let exportURL {
+                        ShareLink(item: exportURL) {
+                            SettingsRowLabel(icon: "square.and.arrow.up", title: "导出性能记录",
+                                             subtitle: "生成文本文件，可发给开发者排查卡顿卡退")
+                        }
+                    }
+                    Button(role: .destructive) {
+                        confirmsClear = true
+                    } label: {
+                        SettingsRowLabel(icon: "trash", title: "清空记录", subtitle: nil)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(performanceLog.entries.isEmpty)
+                } header: {
+                    SettingsGroupHeader("性能记录")
+                } footer: {
+                    Text("切页与胶囊耗时为状态变更到下一帧的首帧耗时；掉帧为实测帧间隔汇总。记录只存本机，不上传。")
+                }
+                Section {
+                    if performanceLog.entries.isEmpty {
+                        Text("暂无记录。打开上面的开关，用一阵再回来查看。")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(performanceLog.entries.reversed())) { entry in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entryLine(entry))
+                                    .font(.footnote.monospaced())
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                } header: {
+                    SettingsGroupHeader("记录（共 \(performanceLog.entries.count) 条）")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("性能记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                performanceLog.refreshFromDisk()
+                exportURL = performanceLog.makeExportFile()
+            }
+            .onChange(of: performanceLog.entries.count) { _ in
+                exportURL = performanceLog.makeExportFile()
+            }
+            .confirmationDialog("清空全部性能记录？", isPresented: $confirmsClear,
+                                titleVisibility: .visible) {
+                Button("清空", role: .destructive) {
+                    performanceLog.clear()
+                    exportURL = performanceLog.makeExportFile()
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }
+
+        private func entryLine(_ entry: PerformanceLog.Entry) -> String {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM-dd HH:mm:ss"
+            var line = "[\(formatter.string(from: entry.date))] \(entry.kind) · \(entry.detail)"
+            if let durationMS = entry.durationMS {
+                line += String(format: " · %.1f ms", durationMS)
+            }
+            return line
         }
     }
 

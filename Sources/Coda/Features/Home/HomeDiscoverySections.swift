@@ -28,6 +28,10 @@ struct HomeDiscoverySections: View {
                 if !account.isLoggedIn, slot.requiresLogin(on: account.provider) {
                     HomeLoginPrompt(message: String(localized: "「\(slot.title)」为个性化内容，需登录后查看"))
                         .padding(.horizontal, Theme.Layout.contentInset)
+                } else if let content = model.contents[slot], !content.isEmpty {
+                    // 上次成功内容先显示：刷新中/刷新失败都不让
+                    // 架子变骨架或空白（创新优化第 10 项）。
+                    contentView(content, slot: slot)
                 } else if model.loadingSlots.contains(slot) {
                     if slot == .radios {
                         ProgressView()
@@ -39,8 +43,6 @@ struct HomeDiscoverySections: View {
                                                 horizontalInset: Theme.Layout.trackListInset,
                                         fixedColumnWidth: Theme.Layout.homeSongColumnWidth)
                     }
-                } else if let content = model.contents[slot], !content.isEmpty {
-                    contentView(content, slot: slot)
                 } else if !model.failedSlots.contains(slot) {
                     Text("暂无内容")
                         .foregroundStyle(.secondary)
@@ -52,11 +54,14 @@ struct HomeDiscoverySections: View {
                         Text(model.slotErrors[slot] ?? String(localized: "推荐加载失败，请重试"))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("重试") {
+                        Button(model.loadingSlots.contains(slot) ? "重试中" : "重试") {
                             Task { await model.retry(slot: slot, loggedIn: account.isLoggedIn) }
                         }
+                        .frame(minHeight: 44)
+                        .disabled(model.loadingSlots.contains(slot))
                     }
                     .font(Theme.Typography.secondary)
+                    .padding(.horizontal, Theme.Layout.contentInset)
                     .frame(maxWidth: .infinity, minHeight: 64)
                 }
             }

@@ -196,6 +196,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         view.unregisterPrimaryScrollView()
         view.restoreClipping()
         view.detachShrinkObservation()
+        view.detachCoverGateObservation()
     }
 
     final class Probe: UIView {
@@ -207,6 +208,10 @@ private struct SceneScrollProbe: UIViewRepresentable {
         private weak var shrinkScrollView: UIScrollView?
         private var shrinkObservation: NSKeyValueObservation?
         private var lastShrinkOffsetY: CGFloat?
+        private weak var coverGateScrollView: UIScrollView?
+        private var coverGateObservation: NSKeyValueObservation?
+        private var lastCoverGateOffset: CGPoint?
+        private var lastCoverGateTime: TimeInterval = 0
         private weak var overflowScrollView: UIScrollView?
         private var originalClipping = true
 
@@ -271,12 +276,14 @@ private struct SceneScrollProbe: UIViewRepresentable {
                     position?.attach(scroll)
                     registerPrimaryScrollView(scroll)
                     attachShrinkObservation(scroll)
+                    attachCoverGateObservation(scroll)
                     return
                 }
                 if searchesDescendants {
                     if let scroll = verticalScrollView(in: view) {
                         registerPrimaryScrollView(scroll)
                         attachShrinkObservation(scroll)
+                        attachCoverGateObservation(scroll)
                         return
                     }
                     // Stay inside this page's hosting controller; never attach
@@ -353,6 +360,48 @@ private struct SceneScrollProbe: UIViewRepresentable {
             shrinkObservation = nil
             shrinkScrollView = nil
             lastShrinkOffsetY = nil
+        }
+
+        /// 封面快滑门：测用户驱动的滚动速度（竖滑页面与横滑
+        /// 架子都算），高速时通知 CoverScrollGate 暂停新封面
+        /// 解码，停稳后它自己开门补图。程序滚动不算。
+        private func attachCoverGateObservation(_ scroll: UIScrollView) {
+            guard coverGateScrollView !== scroll else { return }
+            detachCoverGateObservation()
+            coverGateScrollView = scroll
+            lastCoverGateOffset = scroll.contentOffset
+            lastCoverGateTime = ProcessInfo.processInfo.systemUptime
+            coverGateObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let offset = scroll.contentOffset
+                defer {
+                    self.lastCoverGateOffset = offset
+                    self.lastCoverGateTime = now
+                }
+                guard let last = self.lastCoverGateOffset else { return }
+                let elapsed = now - self.lastCoverGateTime
+                guard elapsed > 0.001, elapsed < 0.5 else { return }
+                let userDriven = scroll.isDragging || scroll.isDecelerating
+                    || scroll.panGestureRecognizer.state == .began
+                    || scroll.panGestureRecognizer.state == .changed
+                guard userDriven else { return }
+                let distance = max(abs(offset.x - last.x), abs(offset.y - last.y))
+                let velocity = distance / CGFloat(elapsed)
+                if velocity >= CoverScrollGate.fastVelocity {
+                    // UIKit 偏移变化在主线程，门是主 actor 隔离的。
+                    MainActor.assumeIsolated {
+                        CoverScrollGate.shared.noteScroll(velocity: velocity)
+                    }
+                }
+            }
+        }
+
+        func detachCoverGateObservation() {
+            coverGateObservation?.invalidate()
+            coverGateObservation = nil
+            coverGateScrollView = nil
+            lastCoverGateOffset = nil
         }
 
         private func registerPrimaryScrollView(_ scroll: UIScrollView) {

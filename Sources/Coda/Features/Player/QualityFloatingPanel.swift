@@ -18,9 +18,26 @@ struct QualityFloatingPanel: View {
     let statusText: String?
     let retryTitle: String?
     let retryAction: (() -> Void)?
+    /// 音质透明账本 rows (real recorded data only, 未记录 when a
+    /// field was never recorded). Empty hides the section.
+    var ledgerLines: [String] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if !ledgerLines.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(ledgerLines.enumerated()), id: \.offset) { index, line in
+                        Text(line)
+                            .font(.system(size: index == 0 ? 13 : 12,
+                                          weight: index == 0 ? .semibold : .regular))
+                            .foregroundStyle(.white.opacity(index == 0 ? 0.95 : 0.72))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                Divider().overlay(Color.white.opacity(0.14))
+            }
             ForEach(rows) { row in
                 Button {
                     row.action()
@@ -63,7 +80,7 @@ struct QualityFloatingPanel: View {
             }
         }
         .padding(6)
-        .frame(minWidth: 200)
+        .frame(minWidth: 200, maxWidth: 300)
         // Floating over the artwork backdrop: regular Liquid Glass on
         // OS 26+, legacy glass below. The selected row keeps a plain
         // translucent fill — no glass stacked on glass.
@@ -80,12 +97,14 @@ extension View {
                               rows: [QualityPanelRow],
                               statusText: String?,
                               retryTitle: String? = nil,
-                              retryAction: (() -> Void)? = nil) -> some View {
+                              retryAction: (() -> Void)? = nil,
+                              ledgerLines: [String] = []) -> some View {
         overlay(alignment: .bottom) {
             if isPresented {
                 QualityFloatingPanel(rows: rows, statusText: statusText,
                                      retryTitle: retryTitle,
-                                     retryAction: retryAction)
+                                     retryAction: retryAction,
+                                     ledgerLines: ledgerLines)
                     .offset(y: -40)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .zIndex(10)

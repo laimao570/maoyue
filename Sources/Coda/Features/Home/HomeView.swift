@@ -61,6 +61,8 @@ final class HomeViewModel: ObservableObject {
     /// Retry re-runs only these; successful shelves keep their content.
     @Published private(set) var failedModules: Set<Module> = []
     @Published private(set) var moduleErrors: [Module: String] = [:]
+    /// 雷达歌单单独的失败原因：以前失败静默吞掉，架子直接消失。
+    @Published private(set) var radarError: String?
     func load(loggedIn: Bool, force: Bool = false, only: Set<Module>? = nil) async {
         let binding = MusicProviderContext.shared.authenticationKey
         if binding != authentication {
@@ -107,7 +109,7 @@ final class HomeViewModel: ObservableObject {
             do {
                 charts = try await NeteaseAPI.toplists()
             } catch {
-                if acceptContent() { moduleErrors[.toplists] = error.localizedDescription }
+                if acceptContent() { moduleErrors[.toplists] = HomeShelfFailureText.message(for: error) }
                 return false
             }
             guard acceptContent() else { return false }
@@ -120,7 +122,8 @@ final class HomeViewModel: ObservableObject {
                 }
             }
             guard acceptContent() else { return false }
-            toplists = ordered
+            // 空结果保留上次成功架子，不整架消失。
+            if !ordered.isEmpty || toplists.isEmpty { toplists = ordered }
             moduleErrors[.toplists] = nil
             state = .loaded
             return true
@@ -136,12 +139,14 @@ final class HomeViewModel: ObservableObject {
             do {
                 albums = try await NeteaseAPI.newAlbums(limit: 20)
             } catch {
-                if acceptContent() { moduleErrors[.albums] = error.localizedDescription }
+                if acceptContent() { moduleErrors[.albums] = HomeShelfFailureText.message(for: error) }
                 return false
             }
             guard acceptContent() else { return false }
-            newAlbums = albums
-            albumPages.replace(albums, hasMore: albums.count == 20)
+            if !albums.isEmpty || newAlbums.isEmpty {
+                newAlbums = albums
+                albumPages.replace(albums, hasMore: albums.count == 20)
+            }
             moduleErrors[.albums] = nil
             if !albums.isEmpty { state = .loaded }
             return true
@@ -157,11 +162,11 @@ final class HomeViewModel: ObservableObject {
             do {
                 artists = try await NeteaseAPI.topArtists()
             } catch {
-                if acceptContent() { moduleErrors[.artists] = error.localizedDescription }
+                if acceptContent() { moduleErrors[.artists] = HomeShelfFailureText.message(for: error) }
                 return false
             }
             guard acceptContent() else { return false }
-            topArtists = artists.shuffled()
+            if !artists.isEmpty || topArtists.isEmpty { topArtists = artists.shuffled() }
             moduleErrors[.artists] = nil
             return true
         }
@@ -255,9 +260,12 @@ final class HomeViewModel: ObservableObject {
             radarPlaylists = []
             radarFetchedAt = nil
             radarRequest = nil
+            radarError = nil
             radarAuthentication = authentication
         }
-        guard loggedIn, MusicProviderContext.shared.current.supports(.radarPlaylists) else { radarPlaylists = []; return }
+        guard loggedIn, MusicProviderContext.shared.current.supports(.radarPlaylists) else {
+            radarPlaylists = []; radarError = nil; return
+        }
         if !force {
             guard radarRequest == nil else { return }
             if let fetchedAt = radarFetchedAt,
@@ -272,11 +280,29 @@ final class HomeViewModel: ObservableObject {
             guard !Task.isCancelled, radarRequest == request,
                   authentication == MusicProviderContext.shared.authenticationKey else { return }
             // Replace the whole successful snapshot: removals and reordering are source updates too.
-            radarPlaylists = fresh
+            // 空结果不覆盖上次成功架子，避免整架消失。
+            if !fresh.isEmpty || radarPlaylists.isEmpty {
+                radarPlaylists = fresh
+            }
+            radarError = nil
             radarFetchedAt = now
         } catch {
-            // Keep the previous snapshot on transport/schema failure and retry on the next refresh.
+            // Keep the previous snapshot; show the plain reason on
+            // that shelf only, with its own retry.
+            if !Task.isCancelled, radarRequest == request,
+               authentication == MusicProviderContext.shared.authenticationKey {
+                radarError = HomeShelfFailureText.message(for: error)
+            }
         }
+    }
+
+    /// 单架子重试：只重拉失败的那个模块，其它架子不动。
+    func retry(module: Module, loggedIn: Bool) async {
+        await load(loggedIn: loggedIn, force: true, only: [module])
+    }
+
+    func retryRadar(loggedIn: Bool) async {
+        await refreshRadarPlaylists(loggedIn: loggedIn, force: true)
     }
 
 
@@ -580,6 +606,23 @@ private struct StandardHomeView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// 架子保留上次内容、这次刷新失败时的小提示行：原因加
+    /// 单独重试，不重复架子标题，内容照常能用。
+    private func shelfFailureNotice(message: String,
+                                    retry: @escaping () -> Void) -> some View {
+        HStack(spacing: Theme.Spacing.control) {
+            Text(message)
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Theme.Spacing.small)
+            Button("重试", action: retry)
+                .frame(minHeight: 44)
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+        .accessibilityElement(children: .contain)
+    }
+
     /// 热门歌曲：先取 .trending；没有时用当前平台的歌曲型栏位补上
     ///（酷狗专属好歌/小众宝藏/新歌速递，波点偶遇心动单曲/相似推荐）。
     private var trendingSongs: [Track] {
@@ -688,6 +731,15 @@ private struct StandardHomeView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                if let message = model.radarError {
+                    shelfFailureNotice(message: message) {
+                        Task { await model.retryRadar(loggedIn: account.isLoggedIn) }
+                    }
+                }
+            } else if account.isLoggedIn, let message = model.radarError {
+                shelfFailure(title: "雷达歌单", message: message) {
+                    Task { await model.retryRadar(loggedIn: account.isLoggedIn) }
+                }
             }
 
             if !model.toplists.isEmpty {
@@ -699,6 +751,18 @@ private struct StandardHomeView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+                if model.failedModules.contains(.toplists) {
+                    shelfFailureNotice(message: model.moduleErrors[.toplists]
+                                       ?? String(localized: "这个架子没加载出来，点重试")) {
+                        Task { await model.retry(module: .toplists, loggedIn: account.isLoggedIn) }
+                    }
+                }
+            } else if model.failedModules.contains(.toplists) {
+                shelfFailure(title: "排行榜",
+                             message: model.moduleErrors[.toplists]
+                                ?? String(localized: "这个架子没加载出来，点重试")) {
+                    Task { await model.retry(module: .toplists, loggedIn: account.isLoggedIn) }
                 }
             }
 
@@ -713,6 +777,18 @@ private struct StandardHomeView: View {
                         albumCard(album, size: shelfCoverSize)
                     }
                 }
+                if model.failedModules.contains(.albums) {
+                    shelfFailureNotice(message: model.moduleErrors[.albums]
+                                       ?? String(localized: "这个架子没加载出来，点重试")) {
+                        Task { await model.retry(module: .albums, loggedIn: account.isLoggedIn) }
+                    }
+                }
+            } else if model.failedModules.contains(.albums) {
+                shelfFailure(title: "新碟上架",
+                             message: model.moduleErrors[.albums]
+                                ?? String(localized: "这个架子没加载出来，点重试")) {
+                    Task { await model.retry(module: .albums, loggedIn: account.isLoggedIn) }
+                }
             }
 
             if !model.topArtists.isEmpty {
@@ -721,6 +797,18 @@ private struct StandardHomeView: View {
                     ForEach(model.topArtists.prefix(visibleCount)) { artist in
                         artistCard(artist)
                     }
+                }
+                if model.failedModules.contains(.artists) {
+                    shelfFailureNotice(message: model.moduleErrors[.artists]
+                                       ?? String(localized: "这个架子没加载出来，点重试")) {
+                        Task { await model.retry(module: .artists, loggedIn: account.isLoggedIn) }
+                    }
+                }
+            } else if model.failedModules.contains(.artists) {
+                shelfFailure(title: "推荐歌手",
+                             message: model.moduleErrors[.artists]
+                                ?? String(localized: "这个架子没加载出来，点重试")) {
+                    Task { await model.retry(module: .artists, loggedIn: account.isLoggedIn) }
                 }
             }
 
@@ -1031,10 +1119,12 @@ struct CoverCardBody: View {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
-                    PlaylistArtwork(coverURL: coverURL, playlistID: playlistID)
+                    PlaylistArtwork(coverURL: coverURL, playlistID: playlistID,
+                                    displayPoints: size)
                 }
         } else {
-            PlaylistArtwork(coverURL: coverURL, playlistID: playlistID)
+            PlaylistArtwork(coverURL: coverURL, playlistID: playlistID,
+                            displayPoints: size)
                 .frame(width: size, height: size)
         }
     }

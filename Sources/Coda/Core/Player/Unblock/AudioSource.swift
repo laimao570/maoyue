@@ -179,6 +179,13 @@ struct UnblockStream: Sendable, Equatable {
     /// for a better tier, so an outer race should only grant a short
     /// grace instead of a second full window.
     var catchUpExhausted: Bool = false
+    /// The matched recording's own duration / title / album, when the
+    /// source found it by search. The relay gate compares these
+    /// against the playing track before switching mid-song; nil for
+    /// custom scripts, which answer by song identity instead.
+    var matchedDurationMS: Int? = nil
+    var matchedTitle: String? = nil
+    var matchedAlbum: String? = nil
 
     func meetsTarget(_ target: AudioQuality) -> Bool {
         !unverified && (quality?.meetsUnblockTarget(target) ?? false)
@@ -196,6 +203,10 @@ struct ResolvedAudioSource: Sendable {
     /// Probe-inconclusive address kept as a fallback (see UnblockStream).
     var unverified: Bool = false
     var catchUpExhausted: Bool = false
+    /// Matched recording identity for the relay gate (see UnblockStream).
+    var matchedDurationMS: Int? = nil
+    var matchedTitle: String? = nil
+    var matchedAlbum: String? = nil
 
     var displayName: String { id.displayName }
 
@@ -207,6 +218,9 @@ struct ResolvedAudioSource: Sendable {
         title = stream.title
         unverified = stream.unverified
         catchUpExhausted = stream.catchUpExhausted
+        matchedDurationMS = stream.matchedDurationMS
+        matchedTitle = stream.matchedTitle
+        matchedAlbum = stream.matchedAlbum
     }
 
     init(id: AudioSourceID, url: URL, quality: AudioQuality?, bitrate: Int?, title: String?) {

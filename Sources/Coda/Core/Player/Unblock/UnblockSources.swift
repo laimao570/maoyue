@@ -144,7 +144,9 @@ struct NeteaseUnblockSource: UnblockSource {
             AudioQualityOption.unifiedTitle(quality: $0, reportedBitrate: Double(stream.br),
                                             byteCount: Double(stream.size), durationSeconds: Double(stream.time) / 1000)
         }
-        return UnblockStream(url: url, quality: served, bitrate: stream.br > 0 ? stream.br : nil, title: title)
+        var matched = UnblockStream(url: url, quality: served, bitrate: stream.br > 0 ? stream.br : nil, title: title)
+        matched.matchedDurationMS = stream.time > 0 ? stream.time : nil
+        return matched
     }
 }
 
@@ -170,7 +172,11 @@ struct QQUnblockSource: UnblockSource {
         // the stream before it may win. The quality menu still
         // shows the estimated titles.
         let title = result.quality.map { AudioQualityOption.unifiedTitle(quality: $0) }
-        return UnblockStream(url: url, quality: result.quality, title: title)
+        var matched = UnblockStream(url: url, quality: result.quality, title: title)
+        matched.matchedDurationMS = Int(song.duration * 1000)
+        matched.matchedTitle = song.name
+        matched.matchedAlbum = song.album
+        return matched
     }
 
     /// The same tiers and estimates as QQ's own quality menu.
@@ -212,8 +218,12 @@ struct KugouUnblockSource: UnblockSource {
         guard !result.url.isEmpty else { throw AudioSourceProviderError.missingStreamURL }
         guard let url = URL(string: result.url) else { throw AudioSourceProviderError.invalidURL }
         let served = result.quality.flatMap { AudioQuality(rawValue: $0.rawValue) }
-        return UnblockStream(url: url, quality: served,
+        var matched = UnblockStream(url: url, quality: served,
                              title: result.title ?? served.map { AudioQualityOption.unifiedTitle(quality: $0) })
+        matched.matchedDurationMS = Int(song.duration * 1000)
+        matched.matchedTitle = song.name
+        matched.matchedAlbum = song.album
+        return matched
     }
 
     /// KuGou's own quality menu, unchanged.
@@ -247,7 +257,8 @@ struct QishuiUnblockSource: UnblockSource {
     @MainActor
     private static func resolve(_ query: UnblockQuery, quality: AudioQuality) async throws -> UnblockStream? {
         guard let api = UnblockSessionPool.shared.qishuiAPI(),
-              let trackID = try await match(query, api: api)?.qishui?.trackID
+              let song = try await match(query, api: api),
+              let trackID = song.qishui?.trackID
         else { return nil }
         let resource: QishuiMusicAPI.PlaybackResource
         do {
@@ -262,7 +273,11 @@ struct QishuiUnblockSource: UnblockSource {
         let title = AudioQualityOption.unifiedTitle(
             quality: resource.level, reportedBitrate: resource.bitrate.map(Double.init),
             byteCount: Double(resource.size), durationSeconds: Double(resource.durationMS) / 1000)
-        return UnblockStream(url: url, quality: resource.level, bitrate: resource.bitrate, title: title)
+        var matched = UnblockStream(url: url, quality: resource.level, bitrate: resource.bitrate, title: title)
+        matched.matchedDurationMS = resource.durationMS > 0 ? resource.durationMS : Int(song.duration * 1000)
+        matched.matchedTitle = song.name
+        matched.matchedAlbum = song.album
+        return matched
     }
 
     /// Qishui's stream list, titled like the other platforms.
@@ -300,8 +315,12 @@ struct KuwoUnblockSource: UnblockSource {
         guard let served = try? await KuwoMusicAPI.shared.playback(rid: rid, quality: providerQuality(quality)),
               let url = URL(string: served.url) else { throw AudioSourceProviderError.missingStreamURL }
         let tier = AudioQuality(rawValue: served.quality.rawValue)
-        return UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
+        var matched = UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
                              title: tier.map { AudioQualityOption.unifiedTitle(quality: $0) })
+        matched.matchedDurationMS = Int(song.duration * 1000)
+        matched.matchedTitle = song.name
+        matched.matchedAlbum = song.album
+        return matched
     }
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
         await probeTiers(self, query, [.standard, .higher, .exhigh, .lossless, .hires])
@@ -325,9 +344,13 @@ struct BilibiliUnblockSource: UnblockSource {
         guard let served = try? await BilibiliMusicAPI.shared.playback(reference: reference),
               let url = URL(string: served.url) else { throw AudioSourceProviderError.missingStreamURL }
         let tier = AudioQuality(rawValue: served.quality.rawValue)
-        return UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
+        var matched = UnblockStream(url: url, quality: tier, bitrate: served.bitrate.map { $0 * 1000 },
                              title: tier.map { AudioQualityOption.unifiedTitle(
                                 quality: $0, bitrate: served.bitrate.map { Double($0 * 1000) }) })
+        matched.matchedDurationMS = Int(song.duration * 1000)
+        matched.matchedTitle = song.name
+        matched.matchedAlbum = song.album
+        return matched
     }
     func qualityOptions(_ query: UnblockQuery) async throws -> [AudioQualityOption] {
         await probeTiers(self, query, [.standard])

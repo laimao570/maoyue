@@ -208,6 +208,11 @@ final class PlayerService: ObservableObject {
     @Published private(set) var currentUnblockSourceID: AudioSourceID?
     private var attemptedUnblockSources: Set<AudioSourceID> = []
     @Published private(set) var isTrial = false
+    /// 音质透明账本 for the current track (see QualityLedger);
+    /// mirrored with the iOS service for shared UI.
+    @Published private(set) var qualityLedger: QualityLedger?
+    /// Set by a relay so the load that lands can toast 已接力到X.
+    private var pendingRelayToast = false
     let clock = PlaybackClock()
     let lyricsCursor = LyricsCursor()
     let sleepTimer = SleepTimer()
@@ -883,6 +888,68 @@ final class PlayerService: ObservableObject {
         return true
     }
 
+    private func beginQualityLedger(for track: Track) {
+        var entry = QualityLedger()
+        entry.trackIdentity = track.playbackIdentityKey
+        entry.requestedTier = SettingsManager.shared.preferredPlaybackQuality.rawValue
+        entry.alwaysHighest = SettingsManager.shared.alwaysHighestAudioQuality
+        qualityLedger = entry
+    }
+
+    private func updateQualityLedger(for track: Track,
+                                     _ mutate: (inout QualityLedger) -> Void) {
+        var entry = qualityLedger?.trackIdentity == track.playbackIdentityKey
+            ? qualityLedger! : QualityLedger(trackIdentity: track.playbackIdentityKey)
+        if entry.requestedTier == nil {
+            entry.requestedTier = SettingsManager.shared.preferredPlaybackQuality.rawValue
+            entry.alwaysHighest = SettingsManager.shared.alwaysHighestAudioQuality
+        }
+        mutate(&entry)
+        qualityLedger = entry
+    }
+
+    var qualityLedgerLines: [String] {
+        guard let track = currentTrack,
+              let entry = qualityLedger,
+              entry.trackIdentity == track.playbackIdentityKey else {
+            return ["音质账本", "未记录：这首歌还没有可展示的找源记录"]
+        }
+        return entry.lines
+    }
+
+    var canRelayToFullVersion: Bool {
+        // Trial only: a full stream playing below the requested
+        // tier upgrades through the existing tier switch, which
+        // keeps the old stream until the replacement loads and
+        // rolls back on failure. Relay loading clears the deck
+        // first, so it must not gamble a working full stream.
+        currentTrack != nil && isTrial
+    }
+
+    /// 喵的接力 (manual entry, macOS mirror): re-resolve excluding
+    /// the serving third-party source and resume at the current
+    /// position. The iOS service carries the full relay loop with
+    /// duration/version gating; here the existing resolve chain
+    /// (matcher-gated) plus resumeAt is reused as-is.
+    func relayToFullVersion() {
+        guard let track = currentTrack else { return }
+        if let failed = currentUnblockSourceID {
+            attemptedUnblockSources.insert(failed)
+        }
+        pendingRelayToast = true
+        ToastCenter.shared.show(String(localized: "正在找完整版，接力中…"))
+        let generation = resolveGeneration
+        let position = livePlaybackTime
+        trackResolution?.task.cancel()
+        let resolution = Task {
+            defer {
+                if trackResolution?.generation == generation { trackResolution = nil }
+            }
+            await resolveAndLoad(track, generation: generation, resumeAt: position)
+        }
+        trackResolution = (generation, resolution)
+    }
+
     /// Keep the audible deck running until a complete replacement is ready.
     /// Loading the other deck first leaves the old source intact on failure.
     func switchAudioQuality(to quality: AudioQuality?, alwaysHighest: Bool) async {
@@ -1534,6 +1601,8 @@ final class PlayerService: ObservableObject {
         currentUnblockSourceID = nil
         attemptedUnblockSources = []
         isTrial = false
+        pendingRelayToast = false
+        beginQualityLedger(for: track)
         lyrics = nil
         resolvedLyricsSource = nil
         currentLyricLRC = nil
@@ -1779,6 +1848,31 @@ final class PlayerService: ObservableObject {
         unblockSource = resolved.unblockSource?.displayName
         externalQualityTitle = resolved.unblockSource?.title
         currentUnblockSourceID = resolved.unblockSource?.id
+        updateQualityLedger(for: track) {
+            $0.actualTier = resolved.level
+            $0.actualBitrateKbps = resolved.unblockSource?.bitrate.map { $0 / 1000 }
+            $0.isTrial = resolved.isTrial
+            $0.officialTrialOnly = resolved.isTrial
+            $0.winner = resolved.unblockSource?.displayName ?? "官方"
+            $0.attemptedSources = AudioSourceID.allCases
+                .filter { attemptedUnblockSources.contains($0) }
+                .map(\.displayName)
+            if let source = resolved.unblockSource {
+                $0.scriptTier = source.quality?.rawValue
+                $0.scriptSource = source.displayName
+            } else {
+                $0.officialTier = resolved.level
+            }
+            if pendingRelayToast, let source = resolved.unblockSource {
+                $0.relayNote = "已接力到\(source.displayName)，同进度继续"
+            }
+        }
+        if pendingRelayToast {
+            pendingRelayToast = false
+            if let source = resolved.unblockSource {
+                ToastCenter.shared.show(String(localized: "已接力到\(source.displayName)，同进度继续"))
+            }
+        }
         if resolved.isTrial {
             isTrial = true
             ToastCenter.shared.show(String(localized: "VIP 歌曲，第三方音源无完整版，当前为试听片段"))
@@ -1987,6 +2081,7 @@ final class PlayerService: ObservableObject {
     /// already tried and resume where it stopped.
     private func retryNextUnblockSource(_ track: Track, generation: Int, resumeAt: TimeInterval) -> Bool {
         guard let failed = currentUnblockSourceID else { return false }
+        pendingRelayToast = resumeAt > 1
         attemptedUnblockSources.insert(failed)
         currentUnblockSourceID = nil
         unblockSource = nil

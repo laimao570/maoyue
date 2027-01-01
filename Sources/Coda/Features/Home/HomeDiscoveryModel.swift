@@ -1,6 +1,40 @@
 import Foundation
 import Combine
 
+/// 首页架子失败的通俗原因（创新优化第 10 项）：给用户看人话，
+/// 原始错误细节附在括号里方便排查，不整页空白、不藏报错。
+enum HomeShelfFailureText {
+    static func message(for error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return String(localized: "网络连不上，检查网络后点重试")
+            case .timedOut:
+                return String(localized: "加载超时，网络可能比较慢，点重试")
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return String(localized: "连不上音乐平台的服务器，稍后点重试")
+            case .userAuthenticationRequired:
+                return String(localized: "登录状态可能失效了，重新登录后再试")
+            default:
+                break
+            }
+        }
+        if let apiError = error as? NeteaseAPIError {
+            switch apiError {
+            case .needLogin:
+                return String(localized: "需要登录后才能看这个架子")
+            case .http, .business, .decoding:
+                break
+            }
+        }
+        let detail = error.localizedDescription
+        if detail.isEmpty {
+            return String(localized: "这个架子没加载出来，点重试")
+        }
+        return String(localized: "这个架子没加载出来，点重试（\(detail)）")
+    }
+}
+
 @MainActor
 final class HomeDiscoveryModel: ObservableObject {
     static let shared = HomeDiscoveryModel()
@@ -71,13 +105,17 @@ final class HomeDiscoveryModel: ObservableObject {
         do {
             server = try await fetchHome(force)
         } catch {
-            serverError = error.localizedDescription
+            serverError = HomeShelfFailureText.message(for: error)
         }
         guard !Task.isCancelled, request == token, binding == MusicProviderContext.shared.authenticationKey else { return }
         // Make server modules visible before any slower fallback completes.
         for slot in slots {
             if let fresh = server[slot] {
-                contents[slot] = fresh
+                // 空结果不覆盖上次成功内容：架子保留旧的，
+                // 不整页空白（创新优化第 10 项）。
+                if !fresh.isEmpty || contents[slot]?.isEmpty != false {
+                    contents[slot] = fresh
+                }
                 slotErrors[slot] = nil
                 loadingSlots.remove(slot)
             }
@@ -90,7 +128,7 @@ final class HomeDiscoveryModel: ObservableObject {
                     switch slot {
                     case .playlists: result = await self.fallbackPlaylists(needed: true, loggedIn: loggedIn)
                     case .trending: result = await self.fallbackSongs(needed: true)
-                    case .regional: result = (await self.fallbackRegional(needed: true), nil)
+                    case .regional: result = await self.fallbackRegional(needed: true)
                     case .newSongs, .radios, .forYou, .hiddenGems: result = (nil, nil)
                     // Bodian lists its modules per account; a module it left out is simply absent.
                     case .personalPlaylists, .treasurePlaylists, .themePlaylists: result = (.playlists([]), nil)
@@ -104,7 +142,13 @@ final class HomeDiscoveryModel: ObservableObject {
                 guard !Task.isCancelled, request == token,
                       binding == MusicProviderContext.shared.authenticationKey else { continue }
                 if let fresh {
-                    contents[slot] = fresh
+                    if !fresh.isEmpty || contents[slot]?.isEmpty != false {
+                        contents[slot] = fresh
+                    }
+                    slotErrors[slot] = nil
+                } else if message == nil, serverError == nil {
+                    // 平台这次没给这个模块（不是失败）：不标失败，
+                    // 旧内容保留，没有就显示暂无内容。
                     slotErrors[slot] = nil
                 } else {
                     failures.insert(slot); failedSlots.insert(slot)
@@ -137,6 +181,8 @@ final class HomeDiscoveryModel: ObservableObject {
     }
 
     /// Retry one failed shelf only; the rest of the page is untouched.
+    /// 所有栏位都只重拉自己：以前非 playlists/trending 会整页
+    /// force 重拉，其它架子跟着闪（创新优化第 10 项补缺口）。
     func retry(slot: Slot, loggedIn: Bool) async {
         guard !loadingSlots.contains(slot) else { return }
         let binding = MusicProviderContext.shared.authenticationKey
@@ -146,13 +192,26 @@ final class HomeDiscoveryModel: ObservableObject {
         switch slot {
         case .playlists: result = await fallbackPlaylists(needed: true, loggedIn: loggedIn)
         case .trending: result = await fallbackSongs(needed: true)
+        case .regional: result = await fallbackRegional(needed: true)
         default:
-            await load(loggedIn: loggedIn, force: true)
-            return
+            // 这些栏位只有首页接口给：重拉接口但只提交这一架，
+            // 其它架子的内容与失败状态原样不动。
+            do {
+                let server = try await fetchHome(true)
+                if let fresh = server[slot] {
+                    result = (fresh, nil)
+                } else {
+                    result = (nil, String(localized: "平台这次没给这个架子内容，稍后点重试"))
+                }
+            } catch {
+                result = (nil, HomeShelfFailureText.message(for: error))
+            }
         }
         guard !Task.isCancelled, binding == MusicProviderContext.shared.authenticationKey else { return }
         if let fresh = result.0 {
-            contents[slot] = fresh
+            if !fresh.isEmpty || contents[slot]?.isEmpty != false {
+                contents[slot] = fresh
+            }
             failedSlots.remove(slot)
             slotErrors[slot] = nil
             prefetchCovers()
@@ -167,7 +226,7 @@ final class HomeDiscoveryModel: ObservableObject {
         do {
             return (.playlists(try await fetchPlaylists(loggedIn)), nil)
         } catch {
-            return (nil, error.localizedDescription)
+            return (nil, HomeShelfFailureText.message(for: error))
         }
     }
 
@@ -177,21 +236,31 @@ final class HomeDiscoveryModel: ObservableObject {
             let songs = try await fetchSongs(0)
             return (.songs(Self.mergeSongs([songs], limit: 100)), nil)
         } catch {
-            return (nil, error.localizedDescription)
+            return (nil, HomeShelfFailureText.message(for: error))
         }
     }
 
-    private func fallbackRegional(needed: Bool) async -> Content? {
-        guard needed else { return nil }
+    private func fallbackRegional(needed: Bool) async -> (Content?, String?) {
+        guard needed else { return (nil, nil) }
         let fetch = fetchSongs
-        return await withTaskGroup(of: (Int, [Track]?).self) { group in
+        return await withTaskGroup(of: (Int, [Track]?, String?).self) { group in
             for (index, area) in [7, 96, 8, 16].enumerated() {
-                group.addTask { (index, try? await fetch(area)) }
+                group.addTask {
+                    do {
+                        return (index, try await fetch(area), nil)
+                    } catch {
+                        return (index, nil, HomeShelfFailureText.message(for: error))
+                    }
+                }
             }
             var batches: [Int: [Track]] = [:]
-            for await (index, songs) in group { if let songs { batches[index] = songs } }
-            guard !batches.isEmpty else { return nil }
-            return .songs(Self.mergeSongs((0..<4).compactMap { batches[$0] }, limit: 100))
+            var firstError: String?
+            for await (index, songs, message) in group {
+                if let songs { batches[index] = songs }
+                if firstError == nil { firstError = message }
+            }
+            guard !batches.isEmpty else { return (nil, firstError) }
+            return (.songs(Self.mergeSongs((0..<4).compactMap { batches[$0] }, limit: 100)), nil)
         }
     }
 

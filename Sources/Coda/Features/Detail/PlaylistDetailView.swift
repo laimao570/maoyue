@@ -92,6 +92,7 @@ struct PlaylistDetailView: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []
     @State private var showBatchAddToPlaylist = false
+    @State private var showPlaylistHealth = false
     @State private var confirmBatchDelete = false
     @State private var isBatchDeleting = false
     @EnvironmentObject private var settings: SettingsManager
@@ -214,6 +215,17 @@ struct PlaylistDetailView: View {
         .animation(AppAnimation.spring, value: selectedIDs.isEmpty)
         .sheet(isPresented: $showBatchAddToPlaylist) {
             AddToPlaylistSheet(tracks: selectedTracks)
+        }
+        .sheet(isPresented: $showPlaylistHealth) {
+            PlaylistHealthView(
+                playlistID: playlistID,
+                playlistName: displayedDetail?.name ?? String(localized: "歌单"),
+                tracks: model.tracks,
+                totalTrackCount: displayedDetail?.trackCount ?? model.tracks.count,
+                privileges: model.privileges,
+                isOwnPlaylist: isOwnPlaylist,
+                isLikedPlaylist: isLikedPlaylist,
+                onRepaired: { Task { await loadPlaylist() } })
         }
         .confirmationDialog("从歌单中删除所选的 \(selectedIDs.count) 首？", isPresented: $confirmBatchDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) { deleteSelectedTracks() }
@@ -639,6 +651,14 @@ struct PlaylistDetailView: View {
             if !isBrowsingOtherAccount {
             DownloadCollectionButton(tracks: model.tracks, owner: "playlist:\(playlistID)", name: detail.name,
                                      enabled: model.canDownloadAll, menuPresentation: true)
+            }
+            if !isBrowsingOtherAccount {
+                Button {
+                    showPlaylistHealth = true
+                } label: {
+                    Label("歌单体检", systemImage: "stethoscope")
+                }
+                .disabled(model.tracks.isEmpty || model.isLoading)
             }
     }
 

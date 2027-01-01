@@ -118,7 +118,8 @@ struct NowPlayingQualityControl: View {
                               statusText: panelStatus,
                               retryTitle: failed && !playsExternalSource ? "重新获取音质列表" : nil,
                               retryAction: failed && !playsExternalSource
-                                  ? { Task { await loadQualities() } } : nil)
+                                  ? { Task { await loadQualities() } } : nil,
+                              ledgerLines: player.qualityLedgerLines)
         .onChange(of: player.currentTrack?.playbackIdentityKey) { _ in showsPanel = false }
     }
 
@@ -132,6 +133,15 @@ struct NowPlayingQualityControl: View {
                 let newValue = !settings.alwaysHighestAudioQuality
                 Task { await player.switchAudioQuality(to: newValue ? nil : settings.audioQuality, alwaysHighest: newValue) }
             }]
+        if player.canRelayToFullVersion {
+            rows.append(QualityPanelRow(
+                id: "relay-full-version",
+                title: String(localized: "喵的接力：同进度找完整版"),
+                isSelected: false) {
+                    showsPanel = false
+                    player.relayToFullVersion()
+                })
+        }
         rows += options.reversed().map { option in
             QualityPanelRow(
                 id: option.quality.rawValue, title: option.title,

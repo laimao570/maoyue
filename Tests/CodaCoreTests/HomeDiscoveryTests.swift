@@ -162,4 +162,57 @@ struct HomeDiscoveryTests {
         else { Issue.record("Expected newest response") }
         #expect(!model.isLoading)
     }
+
+    @Test func emptyRefreshKeepsPreviousShelfAndAbsentModuleIsNotFailure() async throws {
+        let song = try track(31)
+        var empty = false
+        let model = HomeDiscoveryModel(
+            fetchHome: { _ in empty ? [.newSongs: .songs([])] : [.newSongs: .songs([song])] },
+            fetchPlaylists: { _ in [] },
+            fetchSongs: { _ in [song] },
+            availableSlots: { [.newSongs, .radios] })
+        await model.load(loggedIn: false)
+        #expect(model.failedSlots.isEmpty)
+        empty = true
+        await model.load(loggedIn: false, force: true)
+        // 空结果不覆盖上次成功；平台没给的 radios 不算失败。
+        if case .songs(let songs) = model.contents[.newSongs] {
+            #expect(songs.map(\.id) == [31])
+        } else { Issue.record("Empty refresh erased previous shelf") }
+        #expect(model.failedSlots.isEmpty)
+    }
+
+    @Test func retryOneSlotLeavesOtherShelvesAlone() async throws {
+        let song = try track(41)
+        var fail = true
+        let model = HomeDiscoveryModel(
+            fetchHome: { _ in
+                if fail { throw URLError(.notConnectedToInternet) }
+                return [.newSongs: .songs([song]), .radios: .playlists([])]
+            },
+            fetchPlaylists: { _ in [] },
+            fetchSongs: { _ in [song] },
+            availableSlots: { [.newSongs, .radios] })
+        await model.load(loggedIn: false)
+        #expect(model.failedSlots == Set([.newSongs, .radios]))
+        #expect(model.slotErrors[.newSongs]?.contains("网络连不上") == true)
+        fail = false
+        await model.retry(slot: .newSongs, loggedIn: false)
+        #expect(!model.failedSlots.contains(.newSongs))
+        // 只重试一架：另一架的失败状态原样保留。
+        #expect(model.failedSlots.contains(.radios))
+        if case .songs(let songs) = model.contents[.newSongs] {
+            #expect(songs.map(\.id) == [41])
+        } else { Issue.record("Retry did not fill the shelf") }
+    }
+
+    @Test func coverTierPicksSmallestCoveringSize() {
+        #expect(CoverImageTier(displayPoints: 48, scale: 3) == .small)
+        #expect(CoverImageTier(displayPoints: 140, scale: 3) == .medium)
+        #expect(CoverImageTier(displayPoints: 176, scale: 2) == .medium)
+        #expect(CoverImageTier(displayPoints: 393, scale: 3) == .large)
+        #expect(CoverImageTier.small.pixelSize == 256)
+        #expect(CoverImageTier.medium.pixelSize == 640)
+        #expect(CoverImageTier.large.pixelSize == 1536)
+    }
 }

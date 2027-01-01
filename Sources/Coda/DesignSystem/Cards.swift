@@ -17,7 +17,7 @@ struct CoverCard: View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: Theme.Spacing.small) {
                 ZStack(alignment: .bottomLeading) {
-                    CachedAsyncImage(url: coverURL)
+                    CachedAsyncImage(url: coverURL, displayPoints: size)
                         .frame(width: size, height: size)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.cover, style: .continuous))
                         .overlay(

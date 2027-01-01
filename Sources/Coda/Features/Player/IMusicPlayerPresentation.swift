@@ -1240,6 +1240,15 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                 presentationID = id
                 artworkSource = IMusicNowPlayingArtworkSource()
                 pullDownState = IMusicPullDownState()
+                // Freeze the fluid Metal backdrop + dynamic cover for
+                // the whole entrance (same mechanism as pull-down):
+                // they present asynchronously and re-render every
+                // frame, competing with the spring for the main
+                // thread and the GPU — the transition read as no
+                // animation + lag (2027-01-01). The animator clears
+                // this on completion; the still frame is identical,
+                // motion resumes where it stopped. No quality loss.
+                pullDownState.isActive = true
                 let close: () -> Void = { [weak self] in
                     guard let self, self.presentationID == id else { return }
                     self.close()
@@ -1618,7 +1627,8 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
 
         func animationController(forPresented presented: UIViewController,
                                  presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-            IMusicNowPlayingAnimator(opening: true, source: value.source, artworkSource: artworkSource)
+            IMusicNowPlayingAnimator(opening: true, source: value.source, artworkSource: artworkSource,
+                                        pullDownState: pullDownState)
         }
 
         func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
@@ -1626,7 +1636,8 @@ struct IMusicNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                                       collapseGeometry: collapseGeometry, collapseWindow: collapseWindow,
                                       clippingBeforePull: clippingBeforePull, artworkSource: artworkSource,
                                       artworkFlight: artworkFlight,
-                                      capsuleFlight: capsuleFlight) { [self, weak host] completed in
+                                      capsuleFlight: capsuleFlight,
+                                      pullDownState: pullDownState) { [self, weak host] completed in
                 guard let host else { return }
                 dismissalEnded(host, completed: completed)
             }
@@ -1789,6 +1800,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
     /// Clone already airborne from the pull-down drag, if any:
     /// reused as the single clone instance, never duplicated.
     private let existingCapsuleFlight: IMusicCapsuleFlight?
+    private let pullDownState: IMusicPullDownState?
     private let completion: ((Bool) -> Void)?
     private var animator: UIViewPropertyAnimator?
     private let frameRate = IMusicFrameRateLease()
@@ -1799,6 +1811,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
          artworkSource: IMusicNowPlayingArtworkSource? = nil,
          artworkFlight: IMusicNowPlayingArtworkFlight? = nil,
          capsuleFlight: IMusicCapsuleFlight? = nil,
+         pullDownState: IMusicPullDownState? = nil,
          completion: ((Bool) -> Void)? = nil) {
         self.opening = opening
         self.source = source
@@ -1808,6 +1821,7 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
         self.artworkSource = artworkSource
         self.artworkFlight = artworkFlight
         self.existingCapsuleFlight = capsuleFlight
+        self.pullDownState = pullDownState
         self.completion = completion
     }
 
@@ -1873,12 +1887,23 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             }
             container.addSubview(player)
         }
-        // Force the SwiftUI tree to lay out now so the inside
-        // capsule marker registers before we read its frame;
-        // a second pass settles GeometryReader/preference layout.
-        player.layoutIfNeeded()
-        container.layoutIfNeeded()
-        player.layoutIfNeeded()
+        // NO forced layout here. layoutIfNeeded() x3 rendered the
+        // entire SwiftUI player tree (fluid backdrop, lyrics,
+        // vinyl, glass) synchronously on the main thread before
+        // the spring could start: tap -> freeze -> page already
+        // there, i.e. "no transition animation and laggy"
+        // (2027-01-01). The shell/clone/home poses are pure UIKit
+        // layers; once the spring is committed Core Animation
+        // interpolates them on the render server while SwiftUI
+        // lays out underneath. The inside capsule marker may not
+        // be registered yet on open — estimatedInsideCapsuleFrame
+        // (deck geometry) is the landing frame, as before.
+        pullDownState?.isActive = true
+        // Alpha-fading the whole player tree with group opacity
+        // forces a full-screen offscreen pass every frame.
+        // Per-sublayer fade over the dark morph shell is visually
+        // continuous and skips that pass; restored on completion.
+        player.layer.allowsGroupOpacity = false
         frameRate.window = container.window ?? player.window
         frameRate.request()
 
@@ -2047,10 +2072,11 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
                     ? 0 : capsuleMiniFrame.height / 2
             }
             if morphShell != nil {
+                // Dim only: scaling the whole home hierarchy forced
+                // every glass/blur surface in the app to recomposite
+                // on each animation frame. The dim gives the same
+                // depth cue at one layer's cost.
                 dimView?.alpha = self.opening ? 0.25 : 0
-                if self.opening {
-                    homeView?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-                }
             }
         }
         spring.addAnimations {
@@ -2085,6 +2111,8 @@ private final class IMusicNowPlayingAnimator: NSObject, UIViewControllerAnimated
             morphShell?.removeFromSuperview()
             dimView?.removeFromSuperview()
             homeView?.transform = .identity
+            player.layer.allowsGroupOpacity = true
+            self.pullDownState?.isActive = false
             player.transform = .identity
             player.alpha = 1
             player.layer.cornerRadius = 0

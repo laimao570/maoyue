@@ -6,6 +6,62 @@ import SwiftUI
 import UIKit
 #endif
 
+/// 封面分档（创新优化第 3 项）：按显示尺寸选档，不再各表面随手
+/// 写死像素。已有 CDN 分档（`resizedImageURL` 各平台 tier）与
+/// 解码上限不动，这里只把「显示多大取多大」收成一处口径：
+/// 小档给列表行/小图，中档给卡片架子，大档给播放页/海报。
+enum CoverImageTier: String, CaseIterable {
+    case small, medium, large
+
+    var pixelSize: Int {
+        switch self {
+        case .small: return 256
+        case .medium: return 640
+        case .large: return 1536
+        }
+    }
+
+    /// 显示点数 × 屏幕倍率 = 需要的像素，取能覆盖的最小档；
+    /// 超过大档也只取大档（海报最高画质走原有 3000 请求，不降）。
+    init(displayPoints: CGFloat, scale: CGFloat) {
+        let needed = displayPoints * max(scale, 1)
+        if needed <= CGFloat(CoverImageTier.small.pixelSize) {
+            self = .small
+        } else if needed <= CGFloat(CoverImageTier.medium.pixelSize) {
+            self = .medium
+        } else {
+            self = .large
+        }
+    }
+}
+
+/// 快速滑动时暂停新封面解码、停稳后补图（创新优化第 3 项）。
+/// 滚动探针（ScenePreservingScrollView）测到高速滑动时关门，
+/// `CachedAsyncImage` 只显示已有内存图/占位、不发起新解码；
+/// 停稳约 180ms 后开门，各图自动补载。已在解码的不打断，
+/// 当前歌曲大封面等直达调用不经过此门，不受影响。
+@MainActor
+final class CoverScrollGate: ObservableObject {
+    static let shared = CoverScrollGate()
+    /// 高速门槛（pt/s）：正常慢滑不暂停，只拦快速甩动。
+    static let fastVelocity: CGFloat = 1200
+    static let settleInterval: TimeInterval = 0.18
+
+    @Published private(set) var isPaused = false
+    private var settleWork: DispatchWorkItem?
+
+    func noteScroll(velocity: CGFloat) {
+        guard velocity >= Self.fastVelocity else { return }
+        if !isPaused { isPaused = true }
+        settleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.isPaused = false
+        }
+        settleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleInterval, execute: work)
+    }
+}
+
 /// Two-tier (memory + disk) image cache with in-flight request coalescing.
 actor ImageCache {
     static let shared = ImageCache()
@@ -198,6 +254,13 @@ actor ImageCache {
         Task.detached(priority: .utility) { [self] in
             var index = 0
             while index < pending.count {
+                // 快速滑动时预取也让路，停稳再继续补（最多等约
+                // 3 秒，免得长滑把预取任务一直挂着）。
+                var waited = 0
+                while await MainActor.run(body: { CoverScrollGate.shared.isPaused }), waited < 20 {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    waited += 1
+                }
                 let batch = Array(pending[index..<min(index + 4, pending.count)])
                 index += batch.count
                 await withTaskGroup(of: Void.self) { group in
@@ -456,29 +519,63 @@ struct CachedImageState {
 }
 
 /// AsyncImage replacement backed by `ImageCache`, with a crossfade reveal.
+///
+/// `displayPoints` 给了就按显示尺寸选小/中/大档取图（见
+/// `CoverImageTier`）；`identityKey` 是封面身份键（含专辑/时长，
+/// 见 `CoverFallbackResolver.coverIdentityKey`），行复用换了歌
+/// 就不许再显示上一首的图，哪怕 URL 恰好相同。快速滑动时
+/// （`CoverScrollGate` 关门）只显示已有内存图，停稳后自动补载。
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL?
     var animated: Bool = true
+    var displayPoints: CGFloat?
+    var identityKey: String?
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var imageState: CachedImageState
+    @State private var lastIdentityKey: String?
+    @Environment(\.displayScale) private var displayScale
+    @ObservedObject private var scrollGate = CoverScrollGate.shared
 
-    init(url: URL?, animated: Bool = true,
+    init(url: URL?, animated: Bool = true, displayPoints: CGFloat? = nil,
+         identityKey: String? = nil,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.animated = animated
+        self.displayPoints = displayPoints
+        self.identityKey = identityKey
         self.placeholder = placeholder
         // Seed from the in-memory cache so a re-created view (e.g. the iOS 26
         // tab-bar accessory rebuilt on a tab switch, #46) shows already-decoded
         // artwork immediately instead of flashing the placeholder.
         let seeded = url.flatMap { ImageCache.shared.cachedImage(for: $0) }
         _imageState = State(initialValue: CachedImageState(url: url, image: seeded))
+        _lastIdentityKey = State(initialValue: identityKey)
+    }
+
+    /// 按显示尺寸选档后的实际取图 URL；没给显示尺寸就用原 URL
+    /// （调用方已按表面定好像素的走原路，不二次改档）。
+    private var effectiveURL: URL? {
+        guard let url else { return nil }
+        guard let displayPoints, displayPoints > 0 else { return url }
+        let tier = CoverImageTier(displayPoints: displayPoints, scale: displayScale)
+        return url.absoluteString.resizedImageURL(tier.pixelSize) ?? url
+    }
+
+    private struct LoadKey: Equatable {
+        let url: URL?
+        let identityKey: String?
+        let paused: Bool
     }
 
     var body: some View {
         // A reused row keeps its State. Resolve an already decoded cover
         // synchronously when the URL changes, before the new task runs.
-        let image = imageState.image(for: url) ?? url.flatMap({ ImageCache.shared.cachedImage(for: $0) })
+        // 身份键变了（换了歌）时旧图一帧都不许露。
+        let url = effectiveURL
+        let image = lastIdentityKey == identityKey
+            ? (imageState.image(for: url) ?? url.flatMap({ ImageCache.shared.cachedImage(for: $0) }))
+            : url.flatMap({ ImageCache.shared.cachedImage(for: $0) })
         ZStack {
             // Without a crossfade the placeholder is fully covered once the
             // cover is present; skip drawing it under every scrolling row.
@@ -492,16 +589,24 @@ struct CachedAsyncImage<Placeholder: View>: View {
                     .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
             }
         }
-        .task(id: url) {
+        .task(id: LoadKey(url: url, identityKey: identityKey, paused: scrollGate.isPaused)) {
             guard let url else {
                 imageState = CachedImageState()
+                lastIdentityKey = identityKey
                 return
+            }
+            if lastIdentityKey != identityKey {
+                imageState = CachedImageState(url: url, image: nil)
+                lastIdentityKey = identityKey
             }
             // Synchronous memory hit first — no actor hop, no placeholder frame.
             let memoryHit = ImageCache.shared.cachedImage(for: url)
             if imageState.url != url || memoryHit != nil {
                 imageState = CachedImageState(url: url, image: memoryHit)
             }
+            // 快速滑动中不发起新解码：已有图照常显示，没有就先
+            // 占位；停稳开门后 task 以 paused=false 重跑补图。
+            if scrollGate.isPaused { return }
             // A resident undersized decode (CDN thumbnail that answered
             // a poster request) must not lock the surface blurry for
             // the whole session: fall through to the cache load, which
@@ -529,8 +634,10 @@ struct CachedAsyncImage<Placeholder: View>: View {
 
 extension CachedAsyncImage where Placeholder == AnyView {
     /// Default placeholder: a quiet neutral fill with a music note.
-    init(url: URL?, animated: Bool = true) {
-        self.init(url: url, animated: animated) {
+    init(url: URL?, animated: Bool = true, displayPoints: CGFloat? = nil,
+         identityKey: String? = nil) {
+        self.init(url: url, animated: animated, displayPoints: displayPoints,
+                  identityKey: identityKey) {
             AnyView(
                 ZStack {
                     Rectangle().fill(.quaternary.opacity(0.5))

@@ -39,6 +39,8 @@ struct PlaylistArtwork: View {
     let coverURL: URL?
     let playlistID: Int?
     var pixelSize: Int = 1024
+    /// 显示点数：给了就按小/中/大档取图（卡片不再默认取 1024）。
+    var displayPoints: CGFloat?
     /// No crossfade by default: covers live on scrolling shelves and grids,
     /// where a 0.22 s opacity animation per arriving image (inside a
     /// drawingGroup-flattened card, re-rasterized on every frame of the
@@ -47,11 +49,13 @@ struct PlaylistArtwork: View {
     @State private var resolvedURL: URL?
     @State private var resolvedID: Int?
 
-    init(coverURL: URL?, playlistID: Int?, pixelSize: Int = 1024, animated: Bool = false) {
+    init(coverURL: URL?, playlistID: Int?, pixelSize: Int = 1024, animated: Bool = false,
+         displayPoints: CGFloat? = nil) {
         self.coverURL = coverURL
         self.playlistID = playlistID
         self.pixelSize = pixelSize
         self.animated = animated
+        self.displayPoints = displayPoints
     }
 
     init(playlist: PlaylistSummary, pixelSize: Int, animated: Bool = false) {
@@ -60,7 +64,8 @@ struct PlaylistArtwork: View {
     }
 
     var body: some View {
-        CachedAsyncImage(url: coverURL ?? (resolvedID == playlistID ? resolvedURL : nil), animated: animated)
+        CachedAsyncImage(url: coverURL ?? (resolvedID == playlistID ? resolvedURL : nil),
+                         animated: animated, displayPoints: displayPoints)
             .task(id: lookupKey) {
                 guard coverURL == nil, let playlistID else { return }
                 let result = await PlaylistArtworkStore.shared.cover(id: playlistID)

@@ -607,7 +607,8 @@ struct SearchView: View {
 
     @ViewBuilder
     private func songResults(_ tracks: [Track]) -> some View {
-        MusicTrackPanel(tracks: tracks, onLastTrackAppear: requestMoreSongs)
+        // 同一录音合并一条，展开看各平台版本；现场/伴奏/翻唱单独成行。
+        SearchRecordingList(tracks: tracks, onLastGroupAppear: requestMoreSongs)
     }
 
     private func requestMoreSongs() {
@@ -639,7 +640,8 @@ struct SearchView: View {
                         model.tab = .songs
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
-                    MusicTrackPanel(tracks: model.songs, scrollsHorizontally: true,
+                    // 综合页横滑架只放去重后的代表行，展开版本在单曲页。
+                    MusicTrackPanel(tracks: RecordingIdentity.group(model.songs).map(\.representative), scrollsHorizontally: true,
                                     showsHorizontalPanel: searchSongsShowPanel,
                                     horizontalLoading: .init(hasMore: model.hasMoreSongs,
                                         isLoading: model.isLoadingMoreSongs, error: model.songPageError,

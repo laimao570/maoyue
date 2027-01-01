@@ -9,6 +9,12 @@ struct MusicAccount: Codable, Identifiable {
     var credentials: [String: String]
     var membership: MusicMembershipSnapshot? = nil
     var avatarURL: String? = nil
+    /// Last definitive login-validity answer ("有效"/"失效") and when it
+    /// was verified (1.5.2 item 9). No platform here exposes a login
+    /// expiry date, so none is stored or shown; staleness of this
+    /// timestamp is the only honest "may have expired" signal.
+    var lastValidity: String? = nil
+    var lastVerifiedAt: Date? = nil
 }
 
 enum MusicAccountValidity: String {
@@ -25,7 +31,7 @@ final class MusicAccountManager: ObservableObject {
     @Published private(set) var isSwitching = false
     @Published private(set) var refreshingMembershipIDs: Set<String> = []
     @Published private(set) var failedMembershipIDs: Set<String> = []
-    @Published private var validityResults: [String: (credentials: [String: String], status: MusicAccountValidity)] = [:]
+    @Published private var validityResults: [String: (credentials: [String: String], status: MusicAccountValidity, verifiedAt: Date?)] = [:]
     /// Checks in flight, keyed by account. `.checking` is reported only while
     /// one runs: a stored `.checking` marker left by a cancelled check kept the
     /// sidebar badge's 30 Hz pulse (and a window layout per frame) running forever.
@@ -33,7 +39,53 @@ final class MusicAccountManager: ObservableObject {
 
     func validity(for item: MusicAccount) -> MusicAccountValidity {
         if let result = validityResults[item.id], result.credentials == item.credentials { return result.status }
-        return validityChecks[item.id] == nil ? .unknown : .checking
+        if validityChecks[item.id] != nil { return .checking }
+        // Before this session's first check lands, the persisted
+        // answer from the last verification is the real last word.
+        if let saved = item.lastValidity,
+           let status = MusicAccountValidity(rawValue: saved),
+           status == .valid || status == .invalid {
+            return status
+        }
+        return .unknown
+    }
+
+    /// When this account's login was last definitively verified
+    /// (valid or invalid). A failed/unknown check never refreshes it.
+    func lastVerifiedAt(for item: MusicAccount) -> Date? {
+        if let result = validityResults[item.id], result.credentials == item.credentials,
+           let verifiedAt = result.verifiedAt {
+            return verifiedAt
+        }
+        return item.lastVerifiedAt
+    }
+
+    /// Light, non-modal account notice for the 我的 page and account
+    /// card (1.5.2 item 9): 已失效 is stated plainly; 快失效 is only
+    /// ever phrased as 久未验证 because no expiry date is available.
+    /// Nil means nothing worth interrupting the page for.
+    func accountNotice(for item: MusicAccount, now: Date = Date()) -> String? {
+        Self.accountNotice(validity: validity(for: item),
+                           lastVerifiedAt: lastVerifiedAt(for: item), now: now)
+    }
+
+    static func accountNotice(validity: MusicAccountValidity,
+                              lastVerifiedAt: Date?, now: Date = Date()) -> String? {
+        switch validity {
+        case .invalid:
+            return "登录已失效，请重新登录该账号"
+        case .checking:
+            return nil
+        case .valid, .unknown:
+            guard let verifiedAt = lastVerifiedAt else {
+                return validity == .unknown ? "登录状态暂无法验证" : nil
+            }
+            let staleDays = 7
+            if now.timeIntervalSince(verifiedAt) > TimeInterval(staleDays * 24 * 3600) {
+                return "已超过 \(staleDays) 天未验证登录，可能已失效"
+            }
+            return nil
+        }
     }
 
     private func checkValidity(_ item: MusicAccount) async {
@@ -83,7 +135,20 @@ final class MusicAccountManager: ObservableObject {
         // A finished answer stays valid for these credentials even if the
         // caller was cancelled meanwhile; only a changed account discards it.
         guard accounts.contains(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
-        validityResults[item.id] = (item.credentials, status)
+        let definitive = status == .valid || status == .invalid
+        let previous = validityResults[item.id]
+        let verifiedAt = definitive ? Date()
+            : (previous?.credentials == item.credentials ? previous?.verifiedAt : item.lastVerifiedAt)
+        validityResults[item.id] = (item.credentials, status, verifiedAt)
+        if definitive, let verifiedAt,
+           let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }),
+           accounts[index].lastValidity != status.rawValue
+            || accounts[index].lastVerifiedAt.map({ verifiedAt.timeIntervalSince($0) > 3600 }) ?? true {
+            var next = accounts
+            next[index].lastValidity = status.rawValue
+            next[index].lastVerifiedAt = verifiedAt
+            try? persist(next)
+        }
     }
 
     private let key = "music.savedAccounts.v1"
@@ -126,6 +191,12 @@ final class MusicAccountManager: ObservableObject {
         var item = MusicAccount(id: id, provider: account.provider, userID: String(id.dropFirst(account.provider.rawValue.count + 1)), nickname: profile.nickname, credentials: credentials)
         let existing = accounts.first { $0.id == id }
         item.membership = existing?.membership
+        // A validity answer belongs to the exact credentials checked;
+        // fresh credentials start unverified.
+        if existing?.credentials == credentials {
+            item.lastValidity = existing?.lastValidity
+            item.lastVerifiedAt = existing?.lastVerifiedAt
+        }
         item.avatarURL = profile.avatarUrl.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
@@ -226,7 +297,13 @@ final class MusicAccountManager: ObservableObject {
         }
         // Capture current credentials in the same write so a storage failure is atomic.
         let activeID = currentID
-        let imported = transfer.accounts.filter { $0.id != activeID }
+        // Imported validity claims are unverified on this device.
+        let imported = transfer.accounts.filter { $0.id != activeID }.map { item in
+            var item = item
+            item.lastValidity = nil
+            item.lastVerifiedAt = nil
+            return item
+        }
         let importedIDs = Set(imported.map(\.id))
         try persist(accounts.filter { !importedIDs.contains($0.id) } + imported)
         return imported.count
@@ -544,6 +621,10 @@ final class MusicAccountManager: ObservableObject {
         var item = MusicAccount(id: id, provider: provider, userID: userID, nickname: name, credentials: credentials)
         let existing = accounts.first { $0.id == id }
         item.membership = existing?.membership
+        if existing?.credentials == credentials {
+            item.lastValidity = existing?.lastValidity
+            item.lastVerifiedAt = existing?.lastVerifiedAt
+        }
         item.avatarURL = avatar.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)

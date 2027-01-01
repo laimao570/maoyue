@@ -893,6 +893,8 @@ public struct IOSMainWindow: View {
             )
             .onChange(of: playerChrome.showNowPlaying) { shown in
                 if !shown { finishPlayerDismissal() }
+                PerformanceLog.shared.noteAction(kind: "胶囊",
+                                                 detail: shown ? "胶囊展开进播放页" : "胶囊收回")
             }
     }
 
@@ -1071,6 +1073,15 @@ public struct IOSMainWindow: View {
         .onChange(of: selectedTab) { tab in
             visitedTabs.insert(tab)
             bottomBarShrink.reset()
+            // 性能记录默认关时只做一次布尔判断，不监测不写盘。
+            let tabName: String
+            switch tab {
+            case .home: tabName = "主页"
+            case .search: tabName = "搜索"
+            case .settings: tabName = "设置"
+            case .library: tabName = "我的"
+            }
+            PerformanceLog.shared.noteAction(kind: "切页", detail: "切到\(tabName)")
         }
         .onChange(of: settings.bottomBarScrollShrinkEnabled) { enabled in
             if !enabled { bottomBarShrink.reset() }

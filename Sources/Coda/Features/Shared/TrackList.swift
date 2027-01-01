@@ -1028,7 +1028,8 @@ struct TrackArtworkImage: View {
             url: (CoverFallbackResolver.ownCoverURLString(track)
                   ?? (completedKey == CoverFallbackResolver.coverIdentityKey(track) ? completed : nil))?
                 .resizedImageURL(size),
-            animated: false)
+            animated: false,
+            identityKey: CoverFallbackResolver.coverIdentityKey(track))
         .task(id: CoverFallbackResolver.coverIdentityKey(track)) {
             completed = nil
             completedKey = nil

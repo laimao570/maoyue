@@ -52,7 +52,9 @@ enum AudioSourceTrackMatcher {
         "offvocal", "背景音乐", "bgm", "minusone", "纯享伴奏"
     ]
 
-    private static func hasVersionConflict(original: String, candidate: String) -> Bool {
+    /// Internal (not private): the relay gate re-checks version
+    /// markers before a mid-song source switch.
+    static func hasVersionConflict(original: String, candidate: String) -> Bool {
         let originalMarkers = Set(versionMarkers.filter { normalized(original).contains($0) })
         let candidateMarkers = Set(versionMarkers.filter { normalized(candidate).contains($0) })
         return originalMarkers != candidateMarkers
