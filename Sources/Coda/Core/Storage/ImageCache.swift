@@ -178,9 +178,12 @@ actor ImageCache {
                 // has nothing bigger, the refetch rewrites the same file
                 // and the next check is an hour later, not every load.
                 let limit = Self.thumbnailLimit(for: url) ?? 0
+                // Poster-sized requests revalidate an undersized cached
+                // thumbnail after a minute, not an hour: a small preview
+                // cached first must not keep the hero blurry all session.
                 let undersized = limit >= 512
                     && Self.longestPixelDimension(exact) < min(limit, 1280) * 3 / 5
-                    && self.now().timeIntervalSince(fetchedAt) > 3_600
+                    && self.now().timeIntervalSince(fetchedAt) > (limit >= 1024 ? 60 : 3_600)
                 if !undersized {
                     self.touch(fileURL)
                     await self.store(exact, url: url, fetchedAt: fetchedAt, generation: requestGeneration)

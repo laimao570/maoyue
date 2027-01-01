@@ -80,10 +80,13 @@ extension BodianMusicAPI {
         var seen = Set<String>()
         return groups.flatMap { $0["bangList"] as? [[String: Any]] ?? [] }.compactMap { row in
             guard let id = Self.idString(row["id"]), seen.insert(id).inserted else { return nil }
-            var item = ProviderPlaylist(id: Int(id) ?? 0, name: Self.string(row["name"]), coverURL: Self.coverURL(row["pic"]),
+            let preview = (row["musics"] as? [[String: Any]] ?? []).compactMap(Self.song)
+            var item = ProviderPlaylist(id: Int(id) ?? 0, name: Self.string(row["name"]),
+                                        coverURL: ["pic", "cover", "picUrl", "albumPic"].lazy.compactMap { Self.coverURL(row[$0]) }.first
+                                            ?? preview.first(where: { $0.coverURL != nil })?.coverURL,
                                         trackCount: Self.int(row["total"]) ?? 0, source: .bodian)
             item.bodian = BodianPlaylistReference(playlistID: id, source: 0, isChart: true)
-            return Chart(playlist: item, preview: (row["musics"] as? [[String: Any]] ?? []).compactMap(Self.song))
+            return Chart(playlist: item, preview: preview)
         }
     }
 
@@ -155,7 +158,7 @@ extension BodianMusicAPI {
             let title = string(group["title"]).isEmpty ? string(group["passRecName"]) : string(group["title"])
             guard !songs.isEmpty, !title.isEmpty else { return nil }
             let reference = BodianPlaylistReference.ai(index: position, passRecName: string(group["passRecName"]))
-            var item = ProviderPlaylist(id: 0, name: title, coverURL: songs.first?.coverURL, trackCount: 30, source: .bodian)
+            var item = ProviderPlaylist(id: 0, name: title, coverURL: songs.first(where: { $0.coverURL != nil })?.coverURL, trackCount: 30, source: .bodian)
             item.bodian = reference
             return item
         }

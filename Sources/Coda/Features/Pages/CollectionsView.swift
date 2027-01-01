@@ -205,7 +205,7 @@ struct LibrarySectionView: View {
                     if section == .myPlaylists, !stableTotalEntries.isEmpty {
                         CardGrid {
                             Button { openDestination(.allPlaylistsTotal(stableTotalEntries)) } label: {
-                                CoverCardBody(coverURL: stableTotalEntries.first?.playlist.coverURL?.resizedImageURL(640),
+                                CoverCardBody(coverURL: stableTotalEntries.first { $0.playlist.coverURL?.isEmpty == false }?.playlist.coverURL?.resizedImageURL(640),
                                               title: "全部歌单总和",
                                               subtitle: "\(stableTotalEntries.count) 个歌单合并去重",
                                               reservesTitleSpace: true)

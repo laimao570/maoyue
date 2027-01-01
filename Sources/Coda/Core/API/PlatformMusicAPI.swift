@@ -93,6 +93,60 @@ final class PlatformMusicAPI {
     static func decode<T: Decodable>(_ type: T.Type = T.self, _ object: [String: Any]) throws -> T {
         try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
     }
+    /// Cover merge rule: a fresh non-nil cover repairs an entry poisoned
+    /// with nil, and a nil cover never erases a known one. Every catalog
+    /// artist/album registration goes through these two stores.
+    @discardableResult
+    private func storeArtist(_ item: ProviderArtist, id: Int) -> ProviderArtist {
+        let existing = catalog.artists[id]
+        let merged = ProviderArtist(
+            id: item.id.isEmpty ? (existing?.id ?? item.id) : item.id,
+            name: item.name.isEmpty ? (existing?.name ?? item.name) : item.name,
+            coverURL: item.coverURL ?? existing?.coverURL,
+            source: item.source)
+        catalog.artists[id] = merged
+        return merged
+    }
+    @discardableResult
+    private func storeAlbum(_ item: ProviderAlbum, id: Int) -> ProviderAlbum {
+        let existing = catalog.albums[id]
+        var merged = ProviderAlbum(
+            id: item.id.isEmpty ? (existing?.id ?? item.id) : item.id,
+            name: item.name.isEmpty ? (existing?.name ?? item.name) : item.name,
+            artistName: item.artistName.isEmpty ? (existing?.artistName ?? item.artistName) : item.artistName,
+            coverURL: item.coverURL ?? existing?.coverURL,
+            source: item.source,
+            trackCount: item.trackCount ?? existing?.trackCount)
+        merged.releaseType = item.releaseType ?? existing?.releaseType
+        merged.releaseDateMS = item.releaseDateMS ?? existing?.releaseDateMS
+        catalog.albums[id] = merged
+        return merged
+    }
+    /// Detail hero cover: preferred (detail metadata) first, then the
+    /// catalog entry, then the first song that actually has a cover.
+    /// A song-sourced cover is written back so lists stop showing grey.
+    private func backfillArtistCover(id: Int, preferred: URL?, item: ProviderArtist, songs: [ProviderSong]) -> URL? {
+        let cover = preferred ?? item.coverURL ?? catalog.artists[id]?.coverURL
+            ?? songs.first(where: { $0.coverURL != nil })?.coverURL
+        if let cover, catalog.artists[id]?.coverURL == nil {
+            storeArtist(ProviderArtist(id: item.id, name: item.name, coverURL: cover, source: item.source), id: id)
+            persist()
+        }
+        return cover
+    }
+    private func backfillAlbumCover(id: Int, preferred: URL?, item: ProviderAlbum, songs: [ProviderSong]) -> URL? {
+        let cover = preferred ?? item.coverURL ?? catalog.albums[id]?.coverURL
+            ?? songs.first(where: { $0.coverURL != nil })?.coverURL
+        if let cover, catalog.albums[id]?.coverURL == nil {
+            var filled = ProviderAlbum(id: item.id, name: item.name, artistName: item.artistName,
+                                   coverURL: cover, source: item.source, trackCount: item.trackCount)
+            filled.releaseType = item.releaseType
+            filled.releaseDateMS = item.releaseDateMS
+            storeAlbum(filled, id: id)
+            persist()
+        }
+        return cover
+    }
     func register(_ song: ProviderSong) throws -> Track {
         let provider = source(song.source)
         let handles: [String?] = provider == .qq ? [song.qqMid] : [song.kugouHash?.lowercased(), song.kugouAlbumAudioId]
@@ -120,17 +174,15 @@ final class PlatformMusicAPI {
             if let credits = song.qqArtistReferences, !credits.isEmpty {
                 artists = credits.map { artist in
                     let id = Self.identifier(provider: .qq, kind: "artist", value: artist.id)
-                    if catalog.artists[id] == nil { catalog.artists[id] = artist }
+                    storeArtist(artist, id: id)
                     return ArtistRef(id: id, name: artist.name)
                 }
             }
             if let mid = song.qqAlbumMID, !mid.isEmpty {
                 let id = Self.identifier(provider: .qq, kind: "album", value: mid)
-                if catalog.albums[id] == nil {
-                    catalog.albums[id] = .init(id: mid, name: song.album, artistName: song.artists,
-                                               coverURL: song.coverURL, source: .qq)
-                }
-                album = AlbumRef(id: id, name: song.album, picUrl: album.picUrl)
+                let stored = storeAlbum(.init(id: mid, name: song.album, artistName: song.artists,
+                                               coverURL: song.coverURL, source: .qq), id: id)
+                album = AlbumRef(id: id, name: song.album, picUrl: stored.coverURL?.absoluteString ?? album.picUrl)
             }
             persist()
         } else if let reference = song.bodian {
@@ -147,7 +199,7 @@ final class PlatformMusicAPI {
             if let artistID = reference.artistID {
                 let name = song.artists.components(separatedBy: " / ").first ?? song.artists
                 let key = Self.identifier(provider: .kuwo, kind: "artist", value: artistID)
-                if catalog.artists[key] == nil { catalog.artists[key] = ProviderArtist(id: artistID, name: name, coverURL: nil, source: .kuwo) }
+                if catalog.artists[key] == nil { storeArtist(ProviderArtist(id: artistID, name: name, coverURL: nil, source: .kuwo), id: key) }
                 artists = [ArtistRef(id: key, name: name)]
             }
             if let albumID = reference.albumID {
@@ -158,7 +210,7 @@ final class PlatformMusicAPI {
             if let artistID = reference.artistID {
                 let name = song.artists.components(separatedBy: " / ").first ?? song.artists
                 let key = Self.identifier(provider: .bilibili, kind: "artist", value: artistID)
-                if catalog.artists[key] == nil { catalog.artists[key] = ProviderArtist(id: artistID, name: name, coverURL: nil, source: .bilibili) }
+                if catalog.artists[key] == nil { storeArtist(ProviderArtist(id: artistID, name: name, coverURL: nil, source: .bilibili), id: key) }
                 artists = [ArtistRef(id: key, name: name)]
             }
             album = AlbumRef(id: Self.identifier(provider: .bilibili, kind: "album", value: reference.bvid),
@@ -168,7 +220,7 @@ final class PlatformMusicAPI {
                 let name = song.artists.components(separatedBy: " / ").first ?? song.artists
                 let value = "\(reference.storefront):\(artistID)"
                 let key = Self.identifier(provider: .apple, kind: "artist", value: value)
-                if catalog.artists[key] == nil { catalog.artists[key] = ProviderArtist(id: value, name: name, coverURL: nil, source: .apple) }
+                if catalog.artists[key] == nil { storeArtist(ProviderArtist(id: value, name: name, coverURL: nil, source: .apple), id: key) }
                 artists = [ArtistRef(id: key, name: name)]
             }
             if let collectionID = reference.collectionID {
@@ -201,10 +253,10 @@ final class PlatformMusicAPI {
         guard song.source == .kugou else { return }
         let (artists, album) = Self.kugouReferences(song)
         for artist in artists where catalog.artists[artist.id] == nil {
-            catalog.artists[artist.id] = ProviderArtist(id: artist.name, name: artist.name, coverURL: nil, source: .kugou)
+            storeArtist(ProviderArtist(id: artist.name, name: artist.name, coverURL: nil, source: .kugou), id: artist.id)
         }
-        if album.id != 0, catalog.albums[album.id] == nil {
-            catalog.albums[album.id] = ProviderAlbum(id: song.kugouAlbumId ?? "", name: album.name, artistName: song.artists, coverURL: song.coverURL, source: .kugou)
+        if album.id != 0 {
+            storeAlbum(ProviderAlbum(id: song.kugouAlbumId ?? "", name: album.name, artistName: song.artists, coverURL: song.coverURL, source: .kugou), id: album.id)
         }
     }
 
@@ -212,14 +264,12 @@ final class PlatformMusicAPI {
         guard let reference = song.qishui else { return }
         for artist in reference.artists ?? [] {
             let id = Self.identifier(provider: .qishui, kind: "artist", value: artist.id)
-            if catalog.artists[id]?.coverURL == nil { catalog.artists[id] = artist }
+            storeArtist(artist, id: id)
         }
         if let albumID = reference.albumID, !albumID.isEmpty {
             let id = Self.identifier(provider: .qishui, kind: "album", value: albumID)
-            if catalog.albums[id]?.coverURL == nil {
-                catalog.albums[id] = ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
-                    coverURL: song.coverURL, source: .qishui, trackCount: nil)
-            }
+            storeAlbum(ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
+                coverURL: song.coverURL, source: .qishui, trackCount: nil), id: id)
         }
     }
 
@@ -227,57 +277,45 @@ final class PlatformMusicAPI {
         guard let reference = song.bodian else { return }
         for artist in reference.artists ?? [] where !artist.id.isEmpty {
             let id = Self.identifier(provider: .bodian, kind: "artist", value: artist.id)
-            if catalog.artists[id]?.coverURL == nil { catalog.artists[id] = artist }
+            storeArtist(artist, id: id)
         }
         if let albumID = reference.albumID {
             let id = Self.identifier(provider: .bodian, kind: "album", value: albumID)
-            if catalog.albums[id] == nil {
-                catalog.albums[id] = ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
-                    coverURL: song.coverURL, source: .bodian, trackCount: nil)
-            }
+            storeAlbum(ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
+                coverURL: song.coverURL, source: .bodian, trackCount: nil), id: id)
         }
     }
 
     private func registerKuwoReferences(_ song: ProviderSong) {
         if let reference = song.kuwo, let albumID = reference.albumID {
             let id = Self.identifier(provider: .kuwo, kind: "album", value: albumID)
-            if catalog.albums[id] == nil {
-                catalog.albums[id] = ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
-                    coverURL: song.coverURL, source: .kuwo, trackCount: nil)
-            }
+            storeAlbum(ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
+                coverURL: song.coverURL, source: .kuwo, trackCount: nil), id: id)
         }
     }
 
     private func registerBilibiliAppleReferences(_ song: ProviderSong) {
         if let reference = song.bilibili {
             let id = Self.identifier(provider: .bilibili, kind: "album", value: reference.bvid)
-            if catalog.albums[id] == nil {
-                catalog.albums[id] = ProviderAlbum(id: reference.bvid,
-                    name: song.album.isEmpty ? song.name : song.album, artistName: song.artists,
-                    coverURL: song.coverURL, source: .bilibili, trackCount: nil)
-            }
+            storeAlbum(ProviderAlbum(id: reference.bvid,
+                name: song.album.isEmpty ? song.name : song.album, artistName: song.artists,
+                coverURL: song.coverURL, source: .bilibili, trackCount: nil), id: id)
             if let artistID = reference.artistID {
                 let key = Self.identifier(provider: .bilibili, kind: "artist", value: artistID)
-                if catalog.artists[key] == nil {
-                    catalog.artists[key] = ProviderArtist(id: artistID, name: song.artists, coverURL: nil, source: .bilibili)
-                }
+                if catalog.artists[key] == nil { storeArtist(ProviderArtist(id: artistID, name: song.artists, coverURL: nil, source: .bilibili), id: key) }
             }
         }
         if let reference = song.apple {
             if let collectionID = reference.collectionID {
                 let value = "\(reference.storefront):\(collectionID)"
                 let id = Self.identifier(provider: .apple, kind: "album", value: value)
-                if catalog.albums[id] == nil {
-                    catalog.albums[id] = ProviderAlbum(id: value, name: song.album, artistName: song.artists,
-                        coverURL: song.coverURL, source: .apple, trackCount: nil)
-                }
+                storeAlbum(ProviderAlbum(id: value, name: song.album, artistName: song.artists,
+                    coverURL: song.coverURL, source: .apple, trackCount: nil), id: id)
             }
             if let artistID = reference.artistID {
                 let value = "\(reference.storefront):\(artistID)"
                 let key = Self.identifier(provider: .apple, kind: "artist", value: value)
-                if catalog.artists[key] == nil {
-                    catalog.artists[key] = ProviderArtist(id: value, name: song.artists, coverURL: nil, source: .apple)
-                }
+                if catalog.artists[key] == nil { storeArtist(ProviderArtist(id: value, name: song.artists, coverURL: nil, source: .apple), id: key) }
             }
         }
     }
@@ -323,10 +361,14 @@ final class PlatformMusicAPI {
         // The catalog is shared across accounts. Subscription state belongs to
         // the active library and must never be restored from this metadata.
         if item.source == .qishui || item.source == .bodian || item.source == .bilibili || item.source == .apple { metadata.isSubscribed = nil }
+        // A coverless refresh must not erase a cover already known (e.g.
+        // backfilled from the first track in playlistDetail).
+        if metadata.coverURL == nil { metadata.coverURL = catalog.playlists[id]?.coverURL }
+        if metadata.creatorAvatarURL == nil { metadata.creatorAvatarURL = catalog.playlists[id]?.creatorAvatarURL }
         catalog.playlists[id] = metadata
         if chart { catalog.charts.insert(id) }
         persist()
-        var object: [String: Any] = ["id": id, "name": item.name, "coverImgUrl": item.coverURL?.absoluteString ?? "",
+        var object: [String: Any] = ["id": id, "name": item.name, "coverImgUrl": metadata.coverURL?.absoluteString ?? "",
             "trackCount": item.trackCount, "specialType": liked ? 5 : 0]
         object["subscribed"] = item.isSubscribed ?? false
         if let creator {
@@ -344,9 +386,9 @@ final class PlatformMusicAPI {
                 creatorObject["avatarUrl"] = avatar
             }
             object["creator"] = creatorObject
-        } else if !item.creatorName.isEmpty || item.creatorAvatarURL != nil {
+        } else if !item.creatorName.isEmpty || metadata.creatorAvatarURL != nil {
             var creatorObject: [String: Any] = ["userId": 0, "nickname": item.creatorName]
-            if let avatar = item.creatorAvatarURL, !avatar.isEmpty {
+            if let avatar = metadata.creatorAvatarURL, !avatar.isEmpty {
                 creatorObject["avatarUrl"] = avatar
             }
             object["creator"] = creatorObject
@@ -871,9 +913,9 @@ final class PlatformMusicAPI {
     private func registerProviderAlbums(_ items: [ProviderAlbum], provider: MusicProvider = .qq) throws -> [AlbumSummary] {
         let result = try items.map { item in
             let id = Self.identifier(provider: provider, kind: "album", value: item.id)
-            catalog.albums[id] = item
-            return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name, "artist": ["name": item.artistName],
-                "picUrl": item.coverURL?.absoluteString ?? "", "size": item.trackCount ?? 0, "publishTime": item.releaseDateMS ?? 0])
+            let stored = storeAlbum(item, id: id)
+            return try Self.decode(AlbumSummary.self, ["id": id, "name": stored.name, "artist": ["name": stored.artistName],
+                "picUrl": stored.coverURL?.absoluteString ?? "", "size": stored.trackCount ?? 0, "publishTime": stored.releaseDateMS ?? 0])
         }
         persist()
         return result
@@ -889,8 +931,8 @@ final class PlatformMusicAPI {
     private func registerProviderArtists(_ items: [ProviderArtist], provider: MusicProvider = .qq) throws -> [ArtistSummary] {
         let result = try items.map { item in
             let id = Self.identifier(provider: provider, kind: "artist", value: item.id)
-            catalog.artists[id] = item
-            return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+            let stored = storeArtist(item, id: id)
+            return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name, "picUrl": stored.coverURL?.absoluteString ?? ""])
         }
         persist()
         return result
@@ -972,14 +1014,14 @@ final class PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             let albums = try page.albums.map { item in
                 let id = Self.identifier(provider: .qishui, kind: "album", value: item.id)
-                catalog.albums[id] = item
-                return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name, "artist": ["name": item.artistName],
-                    "picUrl": item.coverURL?.absoluteString ?? "", "size": item.trackCount ?? 0])
+                let stored = storeAlbum(item, id: id)
+                return try Self.decode(AlbumSummary.self, ["id": id, "name": stored.name, "artist": ["name": stored.artistName],
+                    "picUrl": stored.coverURL?.absoluteString ?? "", "size": stored.trackCount ?? 0])
             }
             let artists = try page.artists.map { item in
                 let id = Self.identifier(provider: .qishui, kind: "artist", value: item.id)
-                catalog.artists[id] = item
-                return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+                let stored = storeArtist(item, id: id)
+                return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name, "picUrl": stored.coverURL?.absoluteString ?? ""])
             }
             persist()
             return .init(songs: type == .songs ? try tracks(page.songs) : nil,
@@ -1023,16 +1065,16 @@ final class PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             artists = try items.dropFirst(offset).prefix(limit).map { item in
                 let id = Self.identifier(provider: provider, kind: "artist", value: item.id)
-                catalog.artists[id] = item
-                return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+                let stored = storeArtist(item, id: id)
+                return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name, "picUrl": stored.coverURL?.absoluteString ?? ""])
             }
         case .albums:
             let items = try await (provider == .qq ? QQMusicAPI.shared.searchAlbums(keyword: keyword, limit: limit + offset) : KugouMusicAPI.shared.searchAlbums(keyword: keyword, limit: limit + offset))
             try MusicProviderContext.shared.check(ticket)
             albums = try items.dropFirst(offset).prefix(limit).map { item in
                 let id = Self.identifier(provider: provider, kind: "album", value: item.id)
-                catalog.albums[id] = item
-                return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name, "artist": ["name": item.artistName], "picUrl": item.coverURL?.absoluteString ?? "", "size": item.trackCount ?? 0, "subType": item.releaseType ?? ""])
+                let stored = storeAlbum(item, id: id)
+                return try Self.decode(AlbumSummary.self, ["id": id, "name": stored.name, "artist": ["name": stored.artistName], "picUrl": stored.coverURL?.absoluteString ?? "", "size": stored.trackCount ?? 0, "subType": stored.releaseType ?? ""])
             }
         case .playlists:
             guard provider == .kugou else { break }
@@ -1054,43 +1096,46 @@ final class PlatformMusicAPI {
         if provider == .qishui {
             let (metadata, songs) = try await QishuiMusicAPI.shared.artistDetail(item.id)
             try MusicProviderContext.shared.check(ticket)
+            if let metadata { storeArtist(metadata, id: id) }
             let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": metadata?.name ?? item.name,
-                "picUrl": (metadata?.coverURL ?? item.coverURL)?.absoluteString ?? ""])
+                "picUrl": backfillArtistCover(id: id, preferred: metadata?.coverURL, item: metadata ?? item, songs: songs)?.absoluteString ?? ""])
             return .init(artist: summary, hotSongs: try tracks(songs))
         }
         if provider == .bodian {
             let (metadata, description, songs) = try await BodianMusicAPI.shared.artistDetail(item.id)
             try MusicProviderContext.shared.check(ticket)
-            if let metadata { catalog.artists[id] = metadata; persist() }
+            if let metadata { storeArtist(metadata, id: id); persist() }
             let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": metadata?.name ?? item.name,
-                "picUrl": (metadata?.coverURL ?? item.coverURL)?.absoluteString ?? "", "briefDesc": description])
+                "picUrl": backfillArtistCover(id: id, preferred: metadata?.coverURL, item: metadata ?? item, songs: songs)?.absoluteString ?? "", "briefDesc": description])
             return .init(artist: summary, hotSongs: try tracks(songs))
         }
         if provider == .kugou, Int(item.id) == nil || item.coverURL == nil {
             let candidates = try await KugouMusicAPI.shared.searchArtists(keyword: item.name)
             try MusicProviderContext.shared.check(ticket)
             if let resolved = candidates.first(where: { ($0.id == item.id || $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame) && Int($0.id) != nil && $0.coverURL != nil }) {
-                item = resolved
-                catalog.artists[id] = resolved
+                item = storeArtist(resolved, id: id)
                 persist()
             }
         }
         if provider == .kuwo {
             let songs = try await KuwoMusicAPI.shared.artistSongs(id: item.id, limit: 50)
             try MusicProviderContext.shared.check(ticket)
-            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name,
+                "picUrl": backfillArtistCover(id: id, preferred: nil, item: item, songs: songs)?.absoluteString ?? ""])
             return .init(artist: summary, hotSongs: try tracks(songs))
         }
         if provider == .bilibili {
             let songs = try await BilibiliMusicAPI.shared.artistSongs(mid: item.id, limit: 50)
             try MusicProviderContext.shared.check(ticket)
-            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name,
+                "picUrl": backfillArtistCover(id: id, preferred: nil, item: item, songs: songs)?.absoluteString ?? ""])
             return .init(artist: summary, hotSongs: try tracks(songs))
         }
         if provider == .apple {
             let songs = try await AppleMusicAPI.shared.artistSongs(id: item.id)
             try MusicProviderContext.shared.check(ticket)
-            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name,
+                "picUrl": backfillArtistCover(id: id, preferred: nil, item: item, songs: songs)?.absoluteString ?? ""])
             return .init(artist: summary, hotSongs: try tracks(songs))
         }
         if provider == .qq {
@@ -1099,7 +1144,7 @@ final class PlatformMusicAPI {
             let (details, fetched) = try await (profile, songs)
             try MusicProviderContext.shared.check(ticket)
             let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": details?.name ?? item.name,
-                "picUrl": (details?.cover ?? item.coverURL)?.absoluteString ?? "", "briefDesc": details?.description ?? ""])
+                "picUrl": backfillArtistCover(id: id, preferred: details?.cover, item: item, songs: fetched)?.absoluteString ?? "", "briefDesc": details?.description ?? ""])
             return .init(artist: summary, hotSongs: try tracks(fetched))
         }
         var songs: [ProviderSong]
@@ -1118,7 +1163,8 @@ final class PlatformMusicAPI {
             }
         }
         try MusicProviderContext.shared.check(ticket)
-        let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+        let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": item.name,
+            "picUrl": backfillArtistCover(id: id, preferred: nil, item: item, songs: songs)?.absoluteString ?? ""])
         return .init(artist: summary, hotSongs: try tracks(songs))
     }
     func songAudioQualityOptions(id: Int) async throws -> [AudioQualityOption] {
@@ -1456,10 +1502,10 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let albums = try items.map { item in
             let key = Self.identifier(provider: provider, kind: "album", value: item.id)
-            catalog.albums[key] = item
-            return try Self.decode(AlbumSummary.self, ["id": key, "name": item.name,
-                "picUrl": item.coverURL?.absoluteString ?? "", "artist": ["name": item.artistName],
-                "size": item.trackCount ?? 0, "subType": item.releaseType ?? "", "publishTime": item.releaseDateMS ?? 0])
+            let stored = storeAlbum(item, id: key)
+            return try Self.decode(AlbumSummary.self, ["id": key, "name": stored.name,
+                "picUrl": stored.coverURL?.absoluteString ?? "", "artist": ["name": stored.artistName],
+                "size": stored.trackCount ?? 0, "subType": stored.releaseType ?? "", "publishTime": stored.releaseDateMS ?? 0])
         }
         persist()
         return .init(hotAlbums: albums, more: hasMore)
@@ -1473,27 +1519,31 @@ extension PlatformMusicAPI {
         if provider == .qishui {
             let (metadata, artist, songs) = try await QishuiMusicAPI.shared.albumDetail(item.id)
             try MusicProviderContext.shared.check(ticket)
+            if let metadata { storeAlbum(metadata, id: id) }
             var object: [String: Any] = ["id": id, "name": metadata?.name ?? item.name, "size": songs.count,
-                "picUrl": (metadata?.coverURL ?? item.coverURL)?.absoluteString ?? ""]
+                "picUrl": backfillAlbumCover(id: id, preferred: metadata?.coverURL, item: metadata ?? item, songs: songs)?.absoluteString ?? ""]
             if let artist {
                 let artistID = Self.identifier(provider: .qishui, kind: "artist", value: artist.id)
-                catalog.artists[artistID] = artist
-                object["artist"] = ["id": artistID, "name": artist.name, "picUrl": artist.coverURL?.absoluteString ?? ""]
+                let storedArtist = storeArtist(artist, id: artistID)
+                object["artist"] = ["id": artistID, "name": storedArtist.name,
+                    "picUrl": backfillArtistCover(id: artistID, preferred: storedArtist.coverURL, item: storedArtist, songs: songs)?.absoluteString ?? ""]
             }
+            persist()
             let detail = try Self.decode(AlbumDetail.self, object)
             return .init(album: detail, songs: try tracks(songs))
         }
         if provider == .bodian {
             let (metadata, artist, description, songs) = try await BodianMusicAPI.shared.albumDetail(item.id)
             try MusicProviderContext.shared.check(ticket)
-            if let metadata { catalog.albums[id] = metadata }
+            if let metadata { storeAlbum(metadata, id: id) }
             var object: [String: Any] = ["id": id, "name": metadata?.name ?? item.name, "size": songs.count,
-                "picUrl": (metadata?.coverURL ?? item.coverURL)?.absoluteString ?? "", "description": description,
-                "publishTime": metadata?.releaseDateMS ?? 0]
+                "picUrl": backfillAlbumCover(id: id, preferred: metadata?.coverURL, item: metadata ?? item, songs: songs)?.absoluteString ?? "", "description": description,
+                "publishTime": metadata?.releaseDateMS ?? item.releaseDateMS ?? 0]
             if let artist {
                 let artistID = Self.identifier(provider: .bodian, kind: "artist", value: artist.id)
-                if catalog.artists[artistID] == nil { catalog.artists[artistID] = artist }
-                object["artist"] = ["id": artistID, "name": artist.name, "picUrl": artist.coverURL?.absoluteString ?? ""]
+                let storedArtist = storeArtist(artist, id: artistID)
+                object["artist"] = ["id": artistID, "name": storedArtist.name,
+                    "picUrl": backfillArtistCover(id: artistID, preferred: storedArtist.coverURL, item: storedArtist, songs: songs)?.absoluteString ?? ""]
             }
             persist()
             let detail = try Self.decode(AlbumDetail.self, object)
@@ -1507,24 +1557,26 @@ extension PlatformMusicAPI {
             default: response = try await AppleMusicAPI.shared.albumSongs(id: item.id)
             }
             try MusicProviderContext.shared.check(ticket)
-            catalog.albums[id] = response.album
-            persist()
+            storeAlbum(response.album, id: id)
             let detail = try Self.decode(AlbumDetail.self, ["id": id,
                 "name": response.album.name.isEmpty ? item.name : response.album.name,
-                "picUrl": (response.album.coverURL ?? item.coverURL)?.absoluteString ?? "",
+                "picUrl": backfillAlbumCover(id: id, preferred: response.album.coverURL, item: response.album, songs: response.songs)?.absoluteString ?? "",
                 "size": response.songs.count,
                 "artist": ["name": response.album.artistName.isEmpty ? item.artistName : response.album.artistName]])
+            persist()
             return .init(album: detail, songs: try tracks(response.songs))
         }
         if provider == .qq {
             let songs = try await QQMusicAPI.shared.albumSongs(mid: item.id)
             try MusicProviderContext.shared.check(ticket)
-            let detail = try Self.decode(AlbumDetail.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? "", "size": songs.count])
+            let detail = try Self.decode(AlbumDetail.self, ["id": id, "name": item.name,
+                "picUrl": backfillAlbumCover(id: id, preferred: nil, item: item, songs: songs)?.absoluteString ?? "", "size": songs.count])
             return .init(album: detail, songs: try tracks(songs))
         }
         let songs = try await KugouMusicAPI.shared.albumSongs(album: item)
         try MusicProviderContext.shared.check(ticket)
-        let detail = try Self.decode(AlbumDetail.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? "", "size": songs.count,
+        let detail = try Self.decode(AlbumDetail.self, ["id": id, "name": item.name,
+            "picUrl": backfillAlbumCover(id: id, preferred: nil, item: item, songs: songs)?.absoluteString ?? "", "size": songs.count,
             "artist": ["id": Self.identifier(provider: .kugou, kind: "artist", value: item.artistName), "name": item.artistName]])
         return .init(album: detail, songs: try tracks(songs))
     }
@@ -1785,8 +1837,7 @@ extension PlatformMusicAPI {
             guard let resolved = candidates.first(where: { $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame && Int($0.id) != nil }) else {
                 throw ProviderRequestError.unknown("未能确定酷狗歌手编号，请从搜索结果打开歌手页")
             }
-            item = resolved
-            catalog.artists[id] = resolved
+            item = storeArtist(resolved, id: id)
             persist()
         }
         try await KugouMusicAPI.shared.setFollowed(singerID: Int(item.id) ?? 0, follow: follow)
@@ -2070,10 +2121,10 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let albums = try rows.compactMap(QishuiMusicAPI.albumMetadata).map { item in
             let id = Self.identifier(provider: .qishui, kind: "album", value: item.id)
-            catalog.albums[id] = item
-            return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name,
-                "picUrl": item.coverURL?.absoluteString ?? "", "artist": ["name": item.artistName],
-                "size": item.trackCount ?? 0, "publishTime": item.releaseDateMS ?? 0])
+            let stored = storeAlbum(item, id: id)
+            return try Self.decode(AlbumSummary.self, ["id": id, "name": stored.name,
+                "picUrl": stored.coverURL?.absoluteString ?? "", "artist": ["name": stored.artistName],
+                "size": stored.trackCount ?? 0, "publishTime": stored.releaseDateMS ?? 0])
         }
         persist()
         return albums
@@ -2086,9 +2137,9 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let artists = try rows.compactMap(QishuiMusicAPI.artistMetadata).map { item in
             let id = Self.identifier(provider: .qishui, kind: "artist", value: item.id)
-            catalog.artists[id] = item
-            return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name,
-                "picUrl": item.coverURL?.absoluteString ?? "", "followed": true])
+            let stored = storeArtist(item, id: id)
+            return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name,
+                "picUrl": stored.coverURL?.absoluteString ?? "", "followed": true])
         }
         persist()
         return artists
@@ -2101,9 +2152,9 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let result = try albums.map { item in
             let id = Self.identifier(provider: .qq, kind: "album", value: item.id)
-            catalog.albums[id] = item
-            return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name, "artist": ["name": item.artistName],
-                "picUrl": item.coverURL?.absoluteString ?? "", "size": item.trackCount ?? 0])
+            let stored = storeAlbum(item, id: id)
+            return try Self.decode(AlbumSummary.self, ["id": id, "name": stored.name, "artist": ["name": stored.artistName],
+                "picUrl": stored.coverURL?.absoluteString ?? "", "size": stored.trackCount ?? 0])
         }
         persist()
         return result
@@ -2116,8 +2167,8 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let result = try artists.map { item in
             let id = Self.identifier(provider: .qq, kind: "artist", value: item.id)
-            catalog.artists[id] = item
-            return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? "", "followed": true])
+            let stored = storeArtist(item, id: id)
+            return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name, "picUrl": stored.coverURL?.absoluteString ?? "", "followed": true])
         }
         persist(); return result
     }
@@ -2135,7 +2186,16 @@ extension PlatformMusicAPI {
         let ids = Set(remote.map(\.id))
         var remaining = pending
         for (id, item) in pending where item.ownerID == ownerID && ids.contains(item.id) { remaining[id] = nil }
-        return (remote + remaining.values.filter { $0.ownerID == ownerID }.sorted { $0.id < $1.id }, remaining)
+        // A coverless remote copy keeps the cover the pending local copy had.
+        let visibleRemote = remote.map { item -> ProviderPlaylist in
+            guard item.coverURL == nil,
+                  let cover = pending.values.first(where: { $0.id == item.id && $0.ownerID == ownerID && $0.coverURL != nil })?.coverURL
+            else { return item }
+            var merged = item
+            merged.coverURL = cover
+            return merged
+        }
+        return (visibleRemote + remaining.values.filter { $0.ownerID == ownerID }.sorted { $0.id < $1.id }, remaining)
     }
 }
 
@@ -2283,8 +2343,8 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let result = try items.map { item in
             let id = Self.identifier(provider: .bodian, kind: "artist", value: item.id)
-            catalog.artists[id] = item
-            return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? "", "followed": true])
+            let stored = storeArtist(item, id: id)
+            return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name, "picUrl": stored.coverURL?.absoluteString ?? "", "followed": true])
         }
         persist()
         return result
@@ -2315,8 +2375,8 @@ extension PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             artists = try items.map { item in
                 let id = Self.identifier(provider: provider, kind: "artist", value: item.id)
-                catalog.artists[id] = item
-                return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? ""])
+                let stored = storeArtist(item, id: id)
+                return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name, "picUrl": stored.coverURL?.absoluteString ?? ""])
             }
         case .albums:
             let items: [ProviderAlbum]
@@ -2328,10 +2388,10 @@ extension PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             albums = try items.map { item in
                 let id = Self.identifier(provider: provider, kind: "album", value: item.id)
-                catalog.albums[id] = item
-                return try Self.decode(AlbumSummary.self, ["id": id, "name": item.name,
-                    "artist": ["name": item.artistName], "picUrl": item.coverURL?.absoluteString ?? "",
-                    "size": item.trackCount ?? 0])
+                let stored = storeAlbum(item, id: id)
+                return try Self.decode(AlbumSummary.self, ["id": id, "name": stored.name,
+                    "artist": ["name": stored.artistName], "picUrl": stored.coverURL?.absoluteString ?? "",
+                    "size": stored.trackCount ?? 0])
             }
         case .playlists:
             // Guest catalogs have no playlist/favourites sync this batch.
@@ -2422,9 +2482,9 @@ extension PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
         let result = try items.map { item in
             let id = Self.identifier(provider: .bilibili, kind: "artist", value: item.id)
-            catalog.artists[id] = item
-            return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name,
-                "picUrl": item.coverURL?.absoluteString ?? "", "followed": true])
+            let stored = storeArtist(item, id: id)
+            return try Self.decode(ArtistSummary.self, ["id": id, "name": stored.name,
+                "picUrl": stored.coverURL?.absoluteString ?? "", "followed": true])
         }
         persist()
         return result

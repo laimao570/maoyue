@@ -21,6 +21,7 @@ struct ExploreCategoryView: View {
                     ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
                         NavigationLink(value: Destination.playlist(playlist.id)) {
                             CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
+                                          playlistID: playlist.id,
                                           title: playlist.name,
                                           subtitle: playlist.creator?.nickname)
                         }

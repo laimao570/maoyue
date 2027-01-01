@@ -501,7 +501,7 @@ private struct StandardHomeView: View {
 
     private func featuredCard(_ playlist: PlaylistSummary) -> some View {
         ZStack(alignment: .bottomLeading) {
-            CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(640), animated: false)
+            PlaylistArtwork(coverURL: playlist.coverURL?.resizedImageURL(640), playlistID: playlist.id)
                 .frame(width: 176, height: 176)
                 .background(.quaternary.opacity(0.45))
             LinearGradient(colors: [.clear, .black.opacity(0.62)],
@@ -665,6 +665,7 @@ private struct StandardHomeView: View {
                     ForEach(recommendedPlaylists.prefix(visibleCount)) { playlist in
                         NavigationLink(value: Destination.playlist(playlist.id)) {
                             CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
+                                          playlistID: playlist.id,
                                           title: playlist.name, subtitle: playlist.copywriter,
                                           playCount: playlist.playCount, size: shelfCoverSize) {
                                 playPlaylist(playlist.id)
@@ -693,6 +694,7 @@ private struct StandardHomeView: View {
                     ForEach(myPlaylists.prefix(visibleCount)) { playlist in
                         NavigationLink(value: Destination.playlist(playlist.id)) {
                             CoverCardBody(coverURL: playlist.coverURL?.resizedImageURL(640),
+                                          playlistID: playlist.id,
                                           title: playlist.name, subtitle: playlist.copywriter,
                                           playCount: playlist.playCount, size: shelfCoverSize) {
                                 playPlaylist(playlist.id)
@@ -723,6 +725,7 @@ private struct StandardHomeView: View {
                     ForEach(model.radarPlaylists.prefix(visibleCount)) { radar in
                         NavigationLink(value: Destination.radarPlaylist(radar.id)) {
                             CoverCardBody(coverURL: radar.coverURL?.resizedImageURL(640),
+                                          playlistID: radar.id,
                                           title: radar.title, subtitle: radar.subtitle,
                                           size: shelfCoverSize) {
                                 playPlaylist(radar.id)
@@ -940,7 +943,7 @@ private struct StandardHomeView: View {
     private func toplistCard(_ toplist: ToplistItem, size: CGFloat = Theme.Layout.cardSize) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(640), animated: false)
+                PlaylistArtwork(coverURL: toplist.coverImgUrl?.resizedImageURL(640), playlistID: toplist.id)
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                 LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
@@ -1248,7 +1251,7 @@ private struct HomeToplistPreview: View, Equatable {
             // The chart header is laid out exactly like a song row.
             Button(action: onOpen) {
                 HStack(spacing: Theme.Spacing.control) {
-                    CachedAsyncImage(url: chart.coverImgUrl?.resizedImageURL(160), animated: false)
+                    PlaylistArtwork(coverURL: chart.coverImgUrl?.resizedImageURL(160), playlistID: chart.id)
                         .frame(width: artworkSize, height: artworkSize)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                         .accessibilityHidden(true)

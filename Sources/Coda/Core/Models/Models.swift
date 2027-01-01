@@ -81,7 +81,9 @@ struct PlaylistSummary: Codable, Hashable, Identifiable {
         coverURL = PlaylistCoverSource.firstValid([
             try? c.decode(String.self, forKey: .coverImgUrl),
             try? c.decode(String.self, forKey: .picUrl),
-            (try? c.decode([Track].self, forKey: .tracks))?.first?.album.picUrl
+            (try? c.decode([Track].self, forKey: .tracks))?
+                .first { !($0.album.picUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }?
+                .album.picUrl
         ])
         let count = (try? c.decode(Double.self, forKey: .playCount))
             ?? (try? c.decode(Double.self, forKey: .playcount)) ?? 0
@@ -213,7 +215,7 @@ struct AlbumSummary: Decodable, Hashable, Identifiable {
     let alias: [String]
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, picUrl, cover, artist, artists, publishTime, size, subType, alia, alias
+        case id, name, picUrl, cover, blurPicUrl, artist, artists, publishTime, size, subType, alia, alias
     }
 
     private struct ArtistName: Codable {
@@ -224,8 +226,12 @@ struct AlbumSummary: Decodable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
-        picUrl = (try? c.decode(String.self, forKey: .picUrl))
-            ?? (try? c.decode(String.self, forKey: .cover))
+        // Empty picUrl must not block cover/blurPicUrl fallbacks.
+        picUrl = PlaylistCoverSource.firstValid([
+            try? c.decode(String.self, forKey: .picUrl),
+            try? c.decode(String.self, forKey: .cover),
+            try? c.decode(String.self, forKey: .blurPicUrl)
+        ])
         if let artist = try? c.decode(ArtistName.self, forKey: .artist), let n = artist.name {
             artistName = n
         } else if let list = try? c.decode([ArtistName].self, forKey: .artists) {
@@ -612,6 +618,11 @@ extension String {
         // upscale — the "封面海报都糊" complaint. Request each CDN's
         // largest supported tier that covers the surface, and bound the
         // local decode with the fragment ImageCache already honours.
+        // QQ/Kugou/Kuwo tiers cap at 800: no in-repo evidence a higher
+        // tier exists on all three CDNs, and guessing one risks a 404
+        // grey hero, so poster requests (1536/3000, no displayPoints
+        // downgrade in PlaylistDetailHero) keep the 800 source tier
+        // with the decode bound still at the requested size.
         func tier(_ tiers: [Int]) -> Int { tiers.first { $0 >= size } ?? tiers.last ?? size }
         if host == "hdslb.com" || host.hasSuffix(".hdslb.com") {
             // Bilibili image CDN: the @<w>w_<h>h suffix is a thumbnail

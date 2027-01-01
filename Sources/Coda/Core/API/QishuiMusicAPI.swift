@@ -1029,7 +1029,7 @@ final class QishuiMusicAPI: ObservableObject {
         let name = ["public_title", "title", "name"].lazy.map { string(object[$0]) }.first { !$0.isEmpty } ?? ""
         let owner = object["owner"] as? [String: Any]
         var playlist = ProviderPlaylist(id: PlatformMusicAPI.identifier(provider: .qishui, kind: "playlist", value: id),
-            name: name, coverURL: URL(string: imageURL(object["url_cover"] ?? object["cover_url"])),
+            name: name, coverURL: coverURL(in: object),
             trackCount: Int(number(object["count_tracks"] ?? object["track_count"])), source: .qishui)
         playlist.ownerID = owner.map { string($0["id"]) }
         playlist.qishui = .init(playlistID: id, type: Int(number(object["type"] ?? object["playlist_type"])))

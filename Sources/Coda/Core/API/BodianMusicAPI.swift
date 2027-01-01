@@ -670,7 +670,8 @@ final class BodianMusicAPI {
     nonisolated static func playlist(_ item: [String: Any], source: Int? = nil, ownerID: String? = nil) -> ProviderPlaylist? {
         guard let id = idString(item["id"]) else { return nil }
         let resolved = source ?? int(item["sourceType"]) ?? 4
-        var playlist = ProviderPlaylist(id: Int(id) ?? 0, name: string(item["name"]), coverURL: coverURL(item["pic"]),
+        var playlist = ProviderPlaylist(id: Int(id) ?? 0, name: string(item["name"]),
+                                        coverURL: ["pic", "cover", "picUrl", "albumPic"].lazy.compactMap { coverURL(item[$0]) }.first,
                                         trackCount: int(item["musicCount"]) ?? int(item["musicCnt"]) ?? 0, source: .bodian)
         playlist.bodian = BodianPlaylistReference(playlistID: id, source: resolved)
         playlist.ownerID = ownerID ?? idString(item["creatorId"])

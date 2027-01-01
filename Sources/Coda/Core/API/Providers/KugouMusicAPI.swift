@@ -2871,9 +2871,15 @@ final class KugouMusicAPI {
         let id = int(raw["listid"] ?? raw["id"] ?? raw["global_collection_id"] ?? raw["specialid"])
         guard id > 0 else { return nil }
         let name = string(raw["name"] ?? raw["listname"] ?? raw["list_name"] ?? raw["specialname"] ?? raw["title"])
-        let cover = string(raw["pic"] ?? raw["img"] ?? raw["cover"] ?? raw["sizable_cover"] ?? raw["list_pic"]).replacingOccurrences(of: "{size}", with: "240")
+        // Empty-string fields must not block later keys; imgurl/img_url
+        // are the names several Kugou playlist payloads actually use.
+        let cover = normalizeURL(
+            ["pic", "img", "cover", "sizable_cover", "list_pic", "imgurl", "img_url"]
+                .lazy.map { string(raw[$0]) }.first { !$0.isEmpty }?
+                .replacingOccurrences(of: "{size}", with: "240") ?? ""
+        )
         let count = int(raw["count"] ?? raw["song_count"] ?? raw["total"] ?? raw["file_count"] ?? raw["songcount"])
-        var item = ProviderPlaylist(id: id, name: name.isEmpty ? "酷狗歌单" : name, coverURL: URL(string: cover), trackCount: count, source: .kugou)
+        var item = ProviderPlaylist(id: id, name: name.isEmpty ? "酷狗歌单" : name, coverURL: cover.isEmpty ? nil : URL(string: cover), trackCount: count, source: .kugou)
         item.kugouGlobalCollectionID = string(raw["global_collection_id"] ?? raw["collection_id"])
         item.kugouCreateUserID = string(raw["list_create_userid"] ?? raw["create_userid"] ?? raw["userid"])
         item.kugouCreateListID = string(raw["list_create_listid"] ?? raw["create_listid"])

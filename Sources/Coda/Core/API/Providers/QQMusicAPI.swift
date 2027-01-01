@@ -220,7 +220,8 @@ final class QQMusicAPI {
             guard let songid = item["songid"] as? Int, let mid = item["songmid"] as? String else { continue }
             let singer = (item["singer"] as? [[String: Any]]) ?? []
             let artists = singer.compactMap { $0["name"] as? String }.joined(separator: " / ")
-            let albumMid = item["albummid"] as? String ?? item["albumMID"] as? String
+            let albumMid = [item["albummid"], item["albumMid"], item["albumMID"]]
+                .compactMap { $0 as? String }.first { !$0.isEmpty }
             let interval = (item["interval"] as? Int) ?? 0
             let pay = item["pay"] as? [String: Any]
             let fee = (item["fee"] as? Int) ?? (pay?["pay_play"] as? Int) ?? (pay?["payplay"] as? Int) ?? 0
@@ -238,6 +239,13 @@ final class QQMusicAPI {
                 source: .qq,
                 qqMid: mid,
                 qqMediaMid: mediaMid,
+                qqAlbumMID: albumMid,
+                qqArtistReferences: singer.compactMap { row in
+                    guard let singerMID = [row["mid"], row["singermid"], row["singerMID"], row["singer_mid"]]
+                            .compactMap({ $0 as? String }).first(where: { !$0.isEmpty }),
+                          let name = row["name"] as? String, !name.isEmpty else { return nil }
+                    return .init(id: singerMID, name: name, coverURL: Self.singerPhotoURL(singerMID), source: .qq)
+                },
                 fee: fee
             ))
         }
@@ -293,7 +301,7 @@ final class QQMusicAPI {
                     let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !name.isEmpty, !seen.contains(name) else { continue }
                     seen.insert(name)
-                    artists.append(ProviderArtist(id: "qq-name-\(name)", name: name, coverURL: nil, source: .qq))
+                    artists.append(ProviderArtist(id: "qq-name-\(name)", name: name, coverURL: song.coverURL, source: .qq))
                     if artists.count >= limit { break }
                 }
                 if artists.count >= limit { break }
@@ -1450,9 +1458,13 @@ final class QQMusicAPI {
 
     private static func feedPlaylist(_ row: [String: Any]) -> ProviderPlaylist? {
         guard var basic = row["basic"] as? [String: Any] else { return nil }
-        if let cover = basic["cover"] as? [String: Any] {
-            basic["picurl"] = ["default_url", "big_url", "medium_url", "small_url"].lazy
-                .compactMap { cover[$0] as? String }.first { !$0.isEmpty }
+        // Only overwrite an existing picurl with a real cover URL; an
+        // all-empty cover dict used to erase it and grey the card.
+        if let cover = basic["cover"] as? [String: Any],
+           let picurl = ["default_url", "big_url", "medium_url", "small_url"].lazy
+               .compactMap({ cover[$0] as? String })
+               .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            basic["picurl"] = picurl
         }
         return playlist(fromQQDiss: basic)
     }
@@ -1470,7 +1482,9 @@ final class QQMusicAPI {
         return groups.flatMap { $0["list"] as? [[String: Any]] ?? [] }.compactMap { row in
             guard let id = row["id"] as? Int, id > 0, seen.insert(id).inserted,
                   let name = row["title"] as? String, !name.isEmpty else { return nil }
-            var item = ProviderPlaylist(id: id, name: name, coverURL: Self.normalizedQQImageURL(row["pic_url"]), source: .qq)
+            let cover = ["pic_url", "picurl", "picUrl", "pic", "cover", "logo", "imgurl", "cover_url"]
+                .lazy.compactMap { Self.normalizedQQImageURL(row[$0]) }.first
+            var item = ProviderPlaylist(id: id, name: name, coverURL: cover, source: .qq)
             item.isQQRadio = true
             return item
         }
@@ -2761,7 +2775,9 @@ final class QQMusicAPI {
         let artists = singers.compactMap { $0["name"] as? String }.joined(separator: " / ")
         let albumDict = item["album"] as? [String: Any] ?? [:]
         let albumName = albumDict["name"] as? String ?? (item["albumname"] as? String ?? "")
-        let albumMid = albumDict["mid"] as? String ?? (item["albummid"] as? String ?? "")
+        let albumMid = [albumDict["mid"], albumDict["albumMid"], albumDict["albumMID"], albumDict["albummid"],
+                        item["albummid"], item["albumMid"], item["albumMID"]]
+            .compactMap { $0 as? String }.first { !$0.isEmpty } ?? ""
         let interval = item["interval"] as? Int ?? 0
         let pay = item["pay"] as? [String: Any]
         let fee = (item["fee"] as? Int) ?? (pay?["pay_play"] as? Int) ?? (pay?["payplay"] as? Int) ?? 0

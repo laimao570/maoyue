@@ -48,7 +48,10 @@ private func kmHTTPS(_ value: String) -> URL? {
     var text = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return nil }
     if text.hasPrefix("//") { text = "https:" + text }
-    if text.hasPrefix("http://") { text = "https://" + text.dropFirst(7) }
+    if text.lowercased().hasPrefix("http://") { text = "https://" + text.dropFirst(7) }
+    // Relative paths and other schemes are not loadable covers; returning
+    // a non-nil URL for them blocked every fallback that checks for nil.
+    guard text.lowercased().hasPrefix("https://") else { return nil }
     return URL(string: text)
 }
 private func kmJSON(_ data: Data) throws -> Any {

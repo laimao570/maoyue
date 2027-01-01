@@ -269,6 +269,7 @@ struct ToplistsView: View {
                 ForEach(items) { toplist in
                     NavigationLink(value: Destination.playlist(toplist.id)) {
                         CoverCardBody(coverURL: toplist.coverImgUrl?.resizedImageURL(640),
+                                      playlistID: toplist.id,
                                       title: toplist.name, subtitle: toplist.updateFrequency)
                     }
                     .buttonStyle(.plain)

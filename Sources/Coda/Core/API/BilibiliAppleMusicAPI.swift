@@ -566,6 +566,33 @@ final class BilibiliMusicAPI: @unchecked Sendable {
         return playlist
     }
 
+    /// Cover for one favourite folder. `created/list-all` rows carry no
+    /// `cover` field, so folder cards all fell back to the placeholder
+    /// even though the detail page (resource/list `info.cover`) showed
+    /// one. Ask resource/list for a single row: `info.cover` first, then
+    /// the first video's own cover; `folder/info` is the last resort.
+    /// nil keeps the placeholder — never a guessed image.
+    private func favoriteFolderCover(mediaID: String) async -> URL? {
+        if let data = try? await accountJSON(
+            "https://api.bilibili.com/x/v3/fav/resource/list", [
+                "media_id": mediaID, "pn": "1", "ps": "1",
+                "keyword": "", "order": "mtime", "type": "0", "tid": "0", "platform": "web",
+            ]) {
+            let info = data["info"] as? [String: Any] ?? [:]
+            let firstMedia = (data["medias"] as? [[String: Any]])?.first ?? [:]
+            if let cover = baHTTPS(baString(info["cover"]))
+                ?? baHTTPS(baString(firstMedia["cover"]))
+                ?? baHTTPS(baString(firstMedia["pic"])) {
+                return cover
+            }
+        }
+        if let data = try? await accountJSON(
+            "https://api.bilibili.com/x/v3/fav/folder/info", ["media_id": mediaID]) {
+            return baHTTPS(baString(data["cover"]))
+        }
+        return nil
+    }
+
     /// The account's created favourite folders; the first one Bilibili
     /// returns is the default folder, which is this platform's 我喜欢.
     func favoriteFolders() async throws -> [ProviderPlaylist] {
@@ -573,9 +600,31 @@ final class BilibiliMusicAPI: @unchecked Sendable {
         let data = try await accountJSON(
             "https://api.bilibili.com/x/v3/fav/folder/created/list-all", ["up_mid": userID])
         let rows = data["list"] as? [[String: Any]] ?? []
-        return rows.enumerated().compactMap {
+        var folders = rows.enumerated().compactMap {
             Self.folderPlaylist($0.element, ownerID: userID, isDefault: $0.offset == 0)
         }
+        // Backfill missing covers in parallel (4 at a time); folders
+        // whose cover cannot be fetched keep nil and show the placeholder.
+        let missing = folders.indices.filter {
+            folders[$0].coverURL == nil && folders[$0].bilibiliFavoriteID != nil
+        }
+        var chunkStart = 0
+        while chunkStart < missing.count {
+            let chunk = Array(missing[chunkStart..<min(chunkStart + 4, missing.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (Int, URL?).self) { group in
+                for position in chunk {
+                    let mediaID = folders[position].bilibiliFavoriteID ?? ""
+                    group.addTask { [self] in
+                        (position, await self.favoriteFolderCover(mediaID: mediaID))
+                    }
+                }
+                for await (position, cover) in group {
+                    if let cover { folders[position].coverURL = cover }
+                }
+            }
+        }
+        return folders
     }
 
     private static func mediaSong(_ row: [String: Any]) -> ProviderSong? {
@@ -954,8 +1003,14 @@ final class AppleMusicAPI: @unchecked Sendable {
             let name = baClean(row["artistName"])
             guard !artistID.isEmpty, !name.isEmpty else { return nil }
             // Storefront rides in the id so detail lookups hit the same one.
+            // iTunes `musicArtist` rows normally carry no artwork field at
+            // all (only artistId/artistName/artistLinkUrl/genre), so this
+            // is usually nil and the row shows the placeholder; use the
+            // field when a storefront does send it, never an album cover
+            // dressed up as the artist's own.
             return ProviderArtist(id: "\(storefront):\(artistID)", name: name,
-                                  coverURL: nil, source: .apple)
+                                  coverURL: Self.artwork(row["artworkUrl100"]),
+                                  source: .apple)
         }
     }
 
@@ -1360,11 +1415,19 @@ final class AppleMusicAPI: @unchecked Sendable {
                                 coverURL = cover
                                 break
                             }
-                            if firstSongs.count < 3 { firstSongs.append(song) }
+                            if firstSongs.count < 12 { firstSongs.append(song) }
                         }
                     }
-                    if coverURL == nil, !firstSongs.isEmpty {
-                        coverURL = await enrichedLibrarySongs(firstSongs)
+                    // Enrichment is the expensive path (album load, then a
+                    // catalog search per song), so try in batches of 3 and
+                    // stop at the first cover found — up to 12 songs, not
+                    // just the first 3, whose sparse rows often all miss.
+                    var batchStart = 0
+                    while coverURL == nil, batchStart < firstSongs.count {
+                        let batch = Array(
+                            firstSongs[batchStart..<min(batchStart + 3, firstSongs.count)])
+                        batchStart += batch.count
+                        coverURL = await enrichedLibrarySongs(batch)
                             .compactMap(\.coverURL).first
                     }
                 }
@@ -1517,11 +1580,28 @@ final class AppleMusicAPI: @unchecked Sendable {
     }
 
     #if canImport(MusicKit)
+    /// Catalog playlist card. Some catalog playlists arrive with no
+    /// artwork of their own and the shelf card went grey while the
+    /// detail page (which backfills from its songs) showed a cover;
+    /// load the tracks and fall back to the first track cover found.
     @available(iOS 16.0, macOS 13.0, *)
-    private static func catalogPlaylist(_ item: Playlist) -> ProviderPlaylist {
+    private static func catalogPlaylist(_ item: Playlist) async -> ProviderPlaylist {
+        var coverURL = artworkURL(item.artwork)
+        if coverURL == nil, let detailed = try? await item.with([.tracks]) {
+            coverURL = artworkURL(detailed.artwork)
+            if coverURL == nil {
+                for track in detailed.tracks ?? [] {
+                    if case .song(let song) = track,
+                       let cover = artworkURL(song.artwork) {
+                        coverURL = cover
+                        break
+                    }
+                }
+            }
+        }
         var playlist = ProviderPlaylist(
             id: 0, name: item.name,
-            coverURL: artworkURL(item.artwork),
+            coverURL: coverURL,
             trackCount: 0, source: .apple)
         playlist.applePlaylistID = item.id.rawValue
         playlist.isOwned = false
@@ -1545,7 +1625,7 @@ final class AppleMusicAPI: @unchecked Sendable {
                         switch item {
                         case .playlist(let playlist):
                             guard seen.insert(playlist.id.rawValue).inserted else { continue }
-                            playlists.append(Self.catalogPlaylist(playlist))
+                            playlists.append(await Self.catalogPlaylist(playlist))
                         case .album(let album):
                             // Recommendation groups often hold albums;
                             // dropping them left the shelf empty on tap.
@@ -1608,7 +1688,25 @@ final class AppleMusicAPI: @unchecked Sendable {
                 guard let chart = response.playlistCharts.first, !chart.items.isEmpty else {
                     return try await publicChartPlaylists(limit: limit)
                 }
-                return chart.items.prefix(max(1, limit)).map(Self.catalogPlaylist)
+                // Cards are async now (missing artwork backfills from the
+                // first track); build them 4 at a time, order preserved.
+                let items = Array(chart.items.prefix(max(1, limit)))
+                var slots: [ProviderPlaylist?] = Array(repeating: nil, count: items.count)
+                var chunkStart = 0
+                while chunkStart < items.count {
+                    let chunk = Array(items[chunkStart..<min(chunkStart + 4, items.count)])
+                    let base = chunkStart
+                    chunkStart += chunk.count
+                    await withTaskGroup(of: (Int, ProviderPlaylist).self) { group in
+                        for (offset, item) in chunk.enumerated() {
+                            group.addTask {
+                                (base + offset, await Self.catalogPlaylist(item))
+                            }
+                        }
+                        for await (position, card) in group { slots[position] = card }
+                    }
+                }
+                return slots.compactMap { $0 }
             } catch {
                 if let fallback = try? await publicChartPlaylists(limit: limit), !fallback.isEmpty {
                     return fallback
@@ -1724,7 +1822,7 @@ final class AppleMusicAPI: @unchecked Sendable {
                     if case .song(let song) = track { librarySongs.append(song) }
                 }
                 let songs = await enrichedLibrarySongs(librarySongs)
-                var playlist = Self.catalogPlaylist(item)
+                var playlist = await Self.catalogPlaylist(item)
                 if playlist.coverURL == nil {
                     playlist.coverURL = Self.artworkURL(detailed.artwork)
                         ?? songs.compactMap(\.coverURL).first
