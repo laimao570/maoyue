@@ -405,8 +405,24 @@ final class PlatformMusicAPI {
         if provider == .apple {
             items = try await AppleMusicAPI.shared.catalogChartPlaylists(limit: 30)
         } else if provider == .bilibili {
+            // 两榜没有官方榜单封面字段，旧写法 coverURL 写死 nil，
+            // 卡片永远灰音符占位。按排行榜规矩用榜首真封面：
+            // 两榜并行各取榜首一首的封面回填，取不到才留占位。
+            let covers = await withTaskGroup(of: (String, URL?).self) { group in
+                for rid in ["3", "0"] {
+                    group.addTask {
+                        let first = try? await BilibiliMusicAPI.shared.rankingSongs(rid: rid, limit: 1).first
+                        return (rid, first?.coverURL)
+                    }
+                }
+                var result: [String: URL] = [:]
+                for await (rid, cover) in group {
+                    if let cover { result[rid] = cover }
+                }
+                return result
+            }
             items = [("3", "哔哩哔哩音乐排行榜"), ("0", "哔哩哔哩全站排行榜")].map { rid, name in
-                var item = ProviderPlaylist(id: Int(rid) ?? 0, name: name, coverURL: nil, source: .bilibili)
+                var item = ProviderPlaylist(id: Int(rid) ?? 0, name: name, coverURL: covers[rid], source: .bilibili)
                 item.bilibiliFavoriteID = "ranking:\(rid)"
                 return item
             }
@@ -609,6 +625,8 @@ final class PlatformMusicAPI {
             guard let favoriteID = item.bilibiliFavoriteID else { throw MusicProviderError.missingTrack }
             if favoriteID.hasPrefix("ranking:") {
                 songs = try await bilibiliAPI.rankingSongs(rid: String(favoriteID.dropFirst(8)))
+                // 详情大海报同样用榜首真封面，不留灰占位。
+                item.coverURL = songs.first?.coverURL ?? item.coverURL
             } else {
                 let response = try await bilibiliAPI.favoriteSongs(mediaID: favoriteID)
                 songs = response.songs

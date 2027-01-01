@@ -1536,10 +1536,12 @@ private struct SettingsPhoneTitleSearch: ViewModifier {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    // Hint directly under 「设置」, no background fill
+                    // Hint under 「设置」, no background fill
                     // (洋洋 2026-12-31: 小字放设置下面、前面加注：、
-                    // 去掉白色背景罩).
-                    VStack(alignment: .leading, spacing: 4) {
+                    // 去掉白色背景罩; 2027-01-02: 注小字再往下移
+                    // 约 14pt 拉开与标题/搜索框的间距, 搜索框不动,
+                    // 标题栏随之增高, 不挤下面的快捷插件).
+                    VStack(alignment: .leading, spacing: 18) {
                         HStack(alignment: .center, spacing: 12) {
                             Text("设置")
                                 .font(.system(size: 34, weight: .bold))

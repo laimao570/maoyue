@@ -192,7 +192,7 @@ enum MusicMembership: String, Codable {
     }
 }
 
-struct MusicMembershipSnapshot: Codable {
+struct MusicMembershipSnapshot: Codable, Equatable {
     let membership: MusicMembership
     let checkedAt: Date
 }

@@ -51,6 +51,14 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.4", date: "2027-01-02", sections: [
+            Section(kind: .fixed, items: [
+                "设置点不开修好了：进设置不再被账号刷新堵住，点哪行都跟手。",
+                "哔哩哔哩两个排行榜有封面了，用榜首的真封面，不再灰音符占位。",
+                "主页大标题不再和滚动的列表重叠，标题栏有了底色。",
+                "设置页的注小字往下挪了，不再紧贴标题和搜索框。",
+            ]),
+        ]),
         Entry(version: "1.5.3", date: "2027-01-02", sections: [
             Section(kind: .fixed, items: [
                 "设置点不开修好了：进设置不再被账号刷新堵住，点哪行都跟手。",

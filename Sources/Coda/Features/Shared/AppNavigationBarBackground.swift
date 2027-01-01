@@ -57,6 +57,7 @@ private struct AppRootNavigationTitle: ViewModifier {
     @ObservedObject private var player = PlayerChromeState.shared
     #endif
     @Environment(\.compactWindowLayout) private var compactWindowLayout
+    @Environment(\.colorScheme) private var colorScheme
     var phoneLayout = PhonePageLayout()
 
     @ViewBuilder
@@ -82,6 +83,13 @@ private struct AppRootNavigationTitle: ViewModifier {
                     .padding(.horizontal, 20)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
+                    // 标题栏必须有底：列表滚动时内容会从标题和
+                    // 状态栏下面透出来与大标题重叠（真机截图证实）。
+                    // 用页面同色实底遮住，不加雾蒙蒙模糊。
+                    .background {
+                        Theme.LikedMusic.background(colorScheme)
+                            .ignoresSafeArea(.container, edges: .top)
+                    }
                 }
         } else {
             content
