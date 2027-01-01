@@ -101,6 +101,24 @@ final class BottomBarShrinkTracker: ObservableObject {
     @Published private(set) var collapseFraction: CGFloat = 0
     @Published private(set) var isShrunk = false
     private var policy = BottomBarShrinkPolicy()
+    /// The tab's primary scroll view, registered by SceneScrollProbe
+    /// so a double-tap on the top header can return it to the top
+    /// （洋洋 2027-01-02: 双击顶部返回）.
+    private(set) weak var primaryScrollView: UIScrollView?
+
+    func registerPrimaryScrollView(_ scrollView: UIScrollView?) {
+        primaryScrollView = scrollView
+    }
+
+    /// Double-tap top: restore the header immediately and animate
+    /// the primary scroll view back to its very top.
+    func scrollToTop(animated: Bool = true) {
+        reset()
+        guard let scrollView = primaryScrollView, scrollView.window != nil else { return }
+        let insets = scrollView.adjustedContentInset
+        scrollView.setContentOffset(
+            CGPoint(x: -insets.left, y: -insets.top), animated: animated)
+    }
 
     func consume(deltaY: CGFloat, offsetY: CGFloat,
                  minimumOffsetY: CGFloat, scrollableRange: CGFloat,
@@ -137,6 +155,22 @@ extension EnvironmentValues {
     var bottomBarShrinkTracker: BottomBarShrinkTracker? {
         get { self[BottomBarShrinkTrackerKey.self] }
         set { self[BottomBarShrinkTrackerKey.self] = newValue }
+    }
+}
+
+/// Per-tab top-header hide tracker （洋洋 2027-01-02: 页面上滑，上方的
+/// 遮挡暂时隐藏）. Same policy as the bottom bar (64pt accumulated
+/// user scroll flips, top always restores) but one instance per tab
+/// header, so switching tabs never inherits another page's hidden
+/// title. Fed by the same SceneScrollProbe observation.
+private struct AppHeaderScrollTrackerKey: EnvironmentKey {
+    static let defaultValue: BottomBarShrinkTracker? = nil
+}
+
+extension EnvironmentValues {
+    var appHeaderScrollTracker: BottomBarShrinkTracker? {
+        get { self[AppHeaderScrollTrackerKey.self] }
+        set { self[AppHeaderScrollTrackerKey.self] = newValue }
     }
 }
 #endif

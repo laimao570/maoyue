@@ -1526,17 +1526,33 @@ private struct SettingsAppearanceOverride: UIViewControllerRepresentable {
 private struct SettingsPhoneTitleSearch: ViewModifier {
     let isEnabled: Bool
     @Binding var searchText: String
+    #if os(iOS)
+    /// Same scroll-hide behaviour as the other three tabs
+    /// （洋洋 2027-01-02); the Form feeds it via nativeTabBarScrolling.
+    @StateObject private var headerTracker = BottomBarShrinkTracker()
+    @FocusState private var searchFocused: Bool
+    #endif
 
     @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
         if isEnabled {
             content
+                .environment(\.appHeaderScrollTracker, headerTracker)
                 .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    // Hint under 「设置」, no background fill
+                    // 上滑暂时隐藏标题+搜索+注小字整条，下滑或回
+                    // 顶部恢复；此前这条没有底色，滚动内容直接透
+                    // 出来与注小字重叠（1.5.4 只给其他三页加了
+                    // 实底，漏了设置）。有搜索文字时不隐藏，免得
+                    // 正在输入的搜索框消失。
+                    ScrollHidingTopHeader(tracker: headerTracker,
+                                          forceVisible: !searchText.isEmpty,
+                                          // 输入时双击顶部不抢搜索框焦点
+                                          doubleTapEnabled: !searchFocused) {
+                    // Hint under 「设置」, no white罩 background
                     // (洋洋 2026-12-31: 小字放设置下面、前面加注：、
                     // 去掉白色背景罩; 2027-01-02: 注小字再往下移
                     // 约 14pt 拉开与标题/搜索框的间距, 搜索框不动,
@@ -1558,6 +1574,7 @@ private struct SettingsPhoneTitleSearch: ViewModifier {
                     .padding(.horizontal, 20)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
+                    }
                 }
         } else {
             content
@@ -1574,6 +1591,7 @@ private struct SettingsPhoneTitleSearch: ViewModifier {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.secondary)
             TextField("搜索设置", text: $searchText)
+                .focused($searchFocused)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .autocorrectionDisabled()

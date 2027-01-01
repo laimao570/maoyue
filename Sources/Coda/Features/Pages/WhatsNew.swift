@@ -51,6 +51,15 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.5", date: "2027-01-02", sections: [
+            Section(kind: .added, items: [
+                "双击顶部回到页面最上面：四页双击大标题那一带就行，标题栏藏起来时双击顶部也管用，单击不会误触。",
+            ]),
+            Section(kind: .improved, items: [
+                "页面往上滑时，顶上的大标题栏会暂时藏起来让内容透出来，往下滑或回到顶部就回来，四页都一样，内容不跳。",
+                "设置页标题栏补了底色，滚动时内容不再透出来和注小字重叠。",
+            ]),
+        ]),
         Entry(version: "1.5.4", date: "2027-01-02", sections: [
             Section(kind: .fixed, items: [
                 "设置点不开修好了：进设置不再被账号刷新堵住，点哪行都跟手。",
