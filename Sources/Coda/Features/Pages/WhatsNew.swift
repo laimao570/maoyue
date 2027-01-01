@@ -51,6 +51,11 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.3", date: "2027-01-02", sections: [
+            Section(kind: .fixed, items: [
+                "设置点不开修好了：进设置不再被账号刷新堵住，点哪行都跟手。",
+            ]),
+        ]),
         Entry(version: "1.5.2", date: "2027-01-01", sections: [
             Section(kind: .fixed, items: [
                 "胶囊点开立刻有过渡动画，不再先卡一下；播放页歌手名和专辑名能点开看了。",

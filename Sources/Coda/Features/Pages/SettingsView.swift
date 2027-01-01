@@ -1018,7 +1018,8 @@ struct SettingsQuickPanelView: View {
     @ObservedObject private var equalizer = SettingsManager.shared.equalizer
     @ObservedObject private var autoMix = SettingsManager.shared.autoMix
     @ObservedObject private var customSources = CustomSourceStore.shared
-    @ObservedObject private var performanceLog = PerformanceLog.shared
+    @State private var performanceLogEnabled = PerformanceLog.shared.isEnabled
+    @State private var performanceLogCount = PerformanceLog.shared.entries.count
     @State private var toolboxDestination: ToolboxDestination?
     @State private var showsSkylineLyrics = false
     @State private var selectedDiagnostic: DiagnosticKind?
@@ -1173,16 +1174,17 @@ struct SettingsQuickPanelView: View {
                     // 警告与最后操作，可点开查看与导出，不上传。
                     SettingsToggleRow(icon: "waveform.path.ecg", title: "性能记录",
                                       subtitle: "默认关。打开后在本机记录切页、胶囊展开耗时、掉帧和内存警告，卡退后能看最后操作；不上传。",
-                                      isOn: Binding(get: { performanceLog.isEnabled },
-                                                    set: { performanceLog.setEnabled($0) }))
+                                      isOn: Binding(get: { performanceLogEnabled },
+                                                    set: { performanceLogEnabled = $0
+                                                           PerformanceLog.shared.setEnabled($0) }))
                     NavigationLink {
                         PerformanceLogView()
                     } label: {
                         HStack(spacing: 12) {
                             SettingsRowLabel(icon: "list.bullet.rectangle", title: "查看性能记录",
-                                             subtitle: performanceLog.entries.isEmpty
+                                             subtitle: performanceLogCount == 0
                                                 ? "暂无记录"
-                                                : "共 \(performanceLog.entries.count) 条，可导出")
+                                                : "共 \(performanceLogCount) 条，可导出")
                             Spacer(minLength: 8)
                         }
                     }
@@ -1199,7 +1201,14 @@ struct SettingsQuickPanelView: View {
                         .fontWeight(.semibold)
                 }
             }
-            .onAppear { refreshDiagnostics() }
+            .onAppear {
+                refreshDiagnostics()
+                // 不观察 PerformanceLog（每条记录发布都会重渲染
+                // 整个面板堵点按，1.5.2 设置点不开）；打开时快照一次。
+                PerformanceLog.shared.refreshFromDisk()
+                performanceLogEnabled = PerformanceLog.shared.isEnabled
+                performanceLogCount = PerformanceLog.shared.entries.count
+            }
             // iOS 16 没有 navigationDestination(item:)（iOS 17+），
             // 用 isPresented 绑定可选目标代替，点哪张进哪张不变。
             .navigationDestination(isPresented: Binding(

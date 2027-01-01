@@ -262,6 +262,11 @@ struct MusicAccountsSection: View {
             }
         }
         .task(id: "\(manager.currentID ?? "guest")|\(manager.accounts.map { "\($0.id):\($0.credentials.hashValue)" }.sorted().joined(separator: "|"))") {
+            // 先让设置页首帧与点按落定再刷八个账号（1.5.2
+            // 真机设置点不开）：挂载即全量网络刷新+逐个落盘
+            // 发布，会把 Form 重渲染堵在点按前面。
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
             do { try manager.rememberCurrent() } catch { presentation.errorMessage = error.localizedDescription }
             await manager.refreshMemberships()
         }

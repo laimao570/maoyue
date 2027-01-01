@@ -140,10 +140,13 @@ final class MusicAccountManager: ObservableObject {
         let verifiedAt = definitive ? Date()
             : (previous?.credentials == item.credentials ? previous?.verifiedAt : item.lastVerifiedAt)
         validityResults[item.id] = (item.credentials, status, verifiedAt)
+        // 只在结论变化时落盘发布 accounts；仅刷新验证时刻不
+        // 发布，避免八个账号逐个完成时设置 Form 连环重渲染
+        // 把点按堵住（1.5.2 真机设置点不开）。时刻仍记在
+        // validityResults 里，本次会话展示不受影响。
         if definitive, let verifiedAt,
            let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }),
-           accounts[index].lastValidity != status.rawValue
-            || accounts[index].lastVerifiedAt.map({ verifiedAt.timeIntervalSince($0) > 3600 }) ?? true {
+           accounts[index].lastValidity != status.rawValue {
             var next = accounts
             next[index].lastValidity = status.rawValue
             next[index].lastVerifiedAt = verifiedAt
@@ -198,6 +201,16 @@ final class MusicAccountManager: ObservableObject {
             item.lastVerifiedAt = existing?.lastVerifiedAt
         }
         item.avatarURL = profile.avatarUrl.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
+        // 设置页每次挂载都会走到这里（1.5.2 真机设置点不开）：
+        // 内容没变就绝不 persist——persist 会发布 accounts 触发
+        // 整个设置 Form 重渲染，还把当前账号挪到数组末尾。
+        if let existing, existing.credentials == item.credentials,
+           existing.nickname == item.nickname,
+           existing.avatarURL == item.avatarURL,
+           existing.membership == item.membership,
+           existing.lastValidity == item.lastValidity {
+            return
+        }
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
     }

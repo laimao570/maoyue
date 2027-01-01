@@ -114,7 +114,9 @@ final class PerformanceLog: ObservableObject {
         if entries.count > Self.maximumEntries {
             entries.removeFirst(entries.count - Self.maximumEntries)
         }
-        persist()
+        // 掉帧每秒一条：合并写盘，别主线程同步原子写堵点按；
+        // 操作/开关等关键条目仍立即落盘保卡退前最后一步。
+        if kind == "掉帧" { schedulePersist() } else { persist() }
     }
 
     private func flushPendingMeasurements() {
@@ -263,6 +265,14 @@ final class PerformanceLog: ObservableObject {
         guard let data = try? Data(contentsOf: Self.fileURL),
               let decoded = try? JSONDecoder().decode([Entry].self, from: data) else { return }
         entries = decoded
+    }
+
+    private var persistWork: DispatchWorkItem?
+    private func schedulePersist() {
+        persistWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.persist() }
+        persistWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
     private func persist() {
