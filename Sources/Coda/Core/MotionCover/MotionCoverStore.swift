@@ -69,7 +69,7 @@ final class MotionCoverStore {
     private static let noVideoLifetime: TimeInterval = 7 * 86_400
     private static let unmatchedLifetime: TimeInterval = 86_400
     private static let failureLifetime: TimeInterval = 5 * 60
-    static let matcherVersion = 4
+    static let matcherVersion = 5
 
     /// Last Apple lookup outcome, shown in Settings next to the
     /// NetEase/QQ diagnostic.
@@ -123,7 +123,7 @@ final class MotionCoverStore {
         // gate token, the player model and the lock manager all
         // treated the switch as "same song" and kept the
         // previous song's dynamic cover mounted （串图/残留）.
-        "\(coverKey(track))|\(track.playbackIdentityKey)|track:\(track.id)|album:\(track.album.id)|pic:\(track.album.picUrl ?? "")"
+        "\(coverKey(track))|\(track.playbackIdentityKey)|track:\(track.id)|album:\(track.album.id)"
     }
 
     /// One key for every song of an album; nil when the album is unknown.

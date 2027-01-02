@@ -141,6 +141,20 @@ struct SettingsView: View {
                         Text("搜索结果")
                     }
                 }
+                // 手机端首个大标题此前贴在标题栏实底下被盖住
+                // （洋洋 2027-01-02 截图只有六个标题、没有账号
+                // 管理）：留一段透明空位把账号管理推到注小字
+                // 下方原位置，滚动时空位随列表走不占常驻高度。
+                if showsPhoneTitleWithSearch {
+                    Section {
+                        Color.clear
+                            .frame(height: 72)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets())
+                            .accessibilityHidden(true)
+                    }
+                }
                 // 账号管理（卡片 + 添加/导出/导入，原样保留）
                 MusicAccountsSection(presentation: accountsPresentation,
                                      forceExpandToken: forceExpandTokens["账号管理"] ?? 0)

@@ -80,7 +80,7 @@ final class OfficialDynamicCoverStore {
     /// differs by a second or two between catalogs; a live take or an
     /// edit differs by more, and must not match.
     private static let durationTolerance: TimeInterval = 3
-    static let matcherVersion = 4
+    static let matcherVersion = 5
 
     private static let neteaseUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
     private static let neteaseWebUserAgent =

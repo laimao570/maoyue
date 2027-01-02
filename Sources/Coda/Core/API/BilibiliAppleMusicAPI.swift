@@ -1422,6 +1422,32 @@ final class AppleMusicAPI: @unchecked Sendable {
                     // catalog search per song), so try in batches of 3 and
                     // stop at the first cover found — up to 12 songs, not
                     // just the first 3, whose sparse rows often all miss.
+                    // Playlist tracks arrive sparse (artwork nil) and
+                    // catalog search needs a token sideloads lack, so
+                    // enrichment alone left 喜爱歌曲/赖猫 grey while
+                    // 最近播放 showed covers. The library song rows
+                    // themselves carry artwork: match by id, then
+                    // title+artist, before enrichment.
+                    if coverURL == nil, !firstSongs.isEmpty,
+                       let library = try? await MusicLibraryRequest<Song>().response() {
+                        let byID = Dictionary(library.items.map { ($0.id.rawValue, $0) },
+                                              uniquingKeysWith: { first, _ in first })
+                        for song in firstSongs {
+                            if let match = byID[song.id.rawValue],
+                               let cover = Self.artworkURL(match.artwork) {
+                                coverURL = cover; break
+                            }
+                        }
+                        if coverURL == nil {
+                            for song in firstSongs {
+                                if let match = library.items.first(where: {
+                                    $0.title == song.title && $0.artistName == song.artistName
+                                }), let cover = Self.artworkURL(match.artwork) {
+                                    coverURL = cover; break
+                                }
+                            }
+                        }
+                    }
                     var batchStart = 0
                     while coverURL == nil, batchStart < firstSongs.count {
                         let batch = Array(

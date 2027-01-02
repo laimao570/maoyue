@@ -51,6 +51,13 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.7", date: "2027-01-02", sections: [
+            Section(kind: .fixed, items: [
+                "Apple Music 我的歌单喜爱歌曲和赖猫有封面了，用歌单里歌曲的真封面，主页和我的歌单页一致。",
+                "官方动态封面回来了：播放页和锁屏同一张，Apple、网易、QQ 顺序按封面匹配。",
+                "设置页的账号管理回来了，就在快捷插件上面，账号卡和添加、导出、导入都和原来一样。",
+            ]),
+        ]),
         Entry(version: "1.5.6", date: "2027-01-02", sections: [
             Section(kind: .improved, items: [
                 "底栏顺序换了：主页、搜索、我的、设置，「我的」和「设置」互换位置，图标、小字和页面都跟着走，打开还是先到主页。",

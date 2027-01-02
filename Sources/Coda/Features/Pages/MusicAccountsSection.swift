@@ -144,6 +144,11 @@ struct MusicAccountsSection: View {
     }
 
     var body: some View {
+        // Keep this a bare Section: sheet/task/onChange live on the
+        // account-card row inside, not on the section wrapper. With
+        // modifiers wrapping the section the Form dropped its header
+        // on the phone tab, so 「账号管理」 vanished above 快捷插件
+        // (洋洋 2027-01-02, 1.5.6 screenshot: only six titles).
         SettingsCollapsibleSection("账号管理", forceExpandToken: forceExpandToken) {
             // Aligned stack (洋洋定版，不要错开、不要扇形): all cards
             // share one frame, front card only. Swipe / indicator pills
@@ -159,6 +164,74 @@ struct MusicAccountsSection: View {
             .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.72), value: stackOrder)
             .listRowInsets(EdgeInsets())
             .accessibilityIdentifier("musicAccountCards")
+            .sheet(isPresented: $editingAppleProfile) {
+                NavigationStack {
+                    Form {
+                        Section {
+                            TextField("昵称（例如：赖猫）", text: $appleNicknameDraft)
+                            #if os(iOS)
+                            PhotosPicker(selection: $appleAvatarItem, matching: .images) {
+                                Label("选择头像照片", systemImage: "photo.on.rectangle")
+                            }
+                            #endif
+                        } footer: {
+                            Text("苹果不向第三方开放 Apple 账户头像和昵称，这里选的只存在本机，账号卡、转盘和歌单头像都会用它。")
+                        }
+                    }
+                    .navigationTitle("Apple Music 头像昵称")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { editingAppleProfile = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("保存") {
+                                Task {
+                                    var jpeg: Data?
+                                    #if os(iOS)
+                                    if let item = appleAvatarItem,
+                                       let data = try? await item.loadTransferable(type: Data.self),
+                                       let image = UIImage(data: data) {
+                                        jpeg = image.jpegData(compressionQuality: 0.85)
+                                    }
+                                    #endif
+                                    do {
+                                        try AppleMusicAPI.shared.saveCustomProfile(
+                                            nickname: appleNicknameDraft, avatarJPEG: jpeg)
+                                        try manager.rememberCurrent()
+                                        await AccountStore.shared.refreshLibrary()
+                                    } catch {
+                                        presentation.errorMessage = error.localizedDescription
+                                    }
+                                    editingAppleProfile = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .task(id: "\(manager.currentID ?? "guest")|\(manager.accounts.map { "\($0.id):\($0.credentials.hashValue)" }.sorted().joined(separator: "|"))") {
+                // 先让设置页首帧与点按落定再刷八个账号（1.5.2
+                // 真机设置点不开）：挂载即全量网络刷新+逐个落盘
+                // 发布，会把 Form 重渲染堵在点按前面。
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { return }
+                do { try manager.rememberCurrent() } catch { presentation.errorMessage = error.localizedDescription }
+                await manager.refreshMemberships()
+            }
+            .onChange(of: manager.isSwitching) { switching in
+                guard !switching else { return }
+                if let item = pendingAccount {
+                    pendingAccount = nil
+                    if item.id != manager.currentID {
+                        Task { await perform { try await manager.select(item, preservePlayback: true) } }
+                    }
+                } else if let provider = pendingGuest {
+                    pendingGuest = nil
+                    if !manager.isBrowsingAsGuest(provider) {
+                        Task { await perform { try await manager.browseAsGuest(provider, preservePlayback: true) } }
+                    }
+                }
+            }
             if stackedItems.count > 1 {
                 Text("左右滑动查看账号，不会停歌；点卡片才切换账号")
                     .font(.caption)
@@ -215,74 +288,6 @@ struct MusicAccountsSection: View {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets())
             .animation(AppAnimation.standard, value: manager.isSwitching)
-        }
-        .sheet(isPresented: $editingAppleProfile) {
-            NavigationStack {
-                Form {
-                    Section {
-                        TextField("昵称（例如：赖猫）", text: $appleNicknameDraft)
-                        #if os(iOS)
-                        PhotosPicker(selection: $appleAvatarItem, matching: .images) {
-                            Label("选择头像照片", systemImage: "photo.on.rectangle")
-                        }
-                        #endif
-                    } footer: {
-                        Text("苹果不向第三方开放 Apple 账户头像和昵称，这里选的只存在本机，账号卡、转盘和歌单头像都会用它。")
-                    }
-                }
-                .navigationTitle("Apple Music 头像昵称")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { editingAppleProfile = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            Task {
-                                var jpeg: Data?
-                                #if os(iOS)
-                                if let item = appleAvatarItem,
-                                   let data = try? await item.loadTransferable(type: Data.self),
-                                   let image = UIImage(data: data) {
-                                    jpeg = image.jpegData(compressionQuality: 0.85)
-                                }
-                                #endif
-                                do {
-                                    try AppleMusicAPI.shared.saveCustomProfile(
-                                        nickname: appleNicknameDraft, avatarJPEG: jpeg)
-                                    try manager.rememberCurrent()
-                                    await AccountStore.shared.refreshLibrary()
-                                } catch {
-                                    presentation.errorMessage = error.localizedDescription
-                                }
-                                editingAppleProfile = false
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .task(id: "\(manager.currentID ?? "guest")|\(manager.accounts.map { "\($0.id):\($0.credentials.hashValue)" }.sorted().joined(separator: "|"))") {
-            // 先让设置页首帧与点按落定再刷八个账号（1.5.2
-            // 真机设置点不开）：挂载即全量网络刷新+逐个落盘
-            // 发布，会把 Form 重渲染堵在点按前面。
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled else { return }
-            do { try manager.rememberCurrent() } catch { presentation.errorMessage = error.localizedDescription }
-            await manager.refreshMemberships()
-        }
-        .onChange(of: manager.isSwitching) { switching in
-            guard !switching else { return }
-            if let item = pendingAccount {
-                pendingAccount = nil
-                if item.id != manager.currentID {
-                    Task { await perform { try await manager.select(item, preservePlayback: true) } }
-                }
-            } else if let provider = pendingGuest {
-                pendingGuest = nil
-                if !manager.isBrowsingAsGuest(provider) {
-                    Task { await perform { try await manager.browseAsGuest(provider, preservePlayback: true) } }
-                }
-            }
         }
     }
     private func accountCard(_ item: MusicAccount, isTop: Bool) -> some View {
