@@ -528,7 +528,8 @@ struct PlaylistDetailHero<Actions: View>: View {
                         DynamicCoverArtworkView(track: dynamicTrack, cover: nil,
                                                 isPlaying: true,
                                                 motionEnabled: settings.motionCoverEnabled,
-                                                lyricEnabled: false)
+                                                lyricEnabled: false,
+                                                gated: false)
                     }
                     #endif
                 }

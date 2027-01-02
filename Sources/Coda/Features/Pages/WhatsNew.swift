@@ -51,6 +51,12 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.6.0", date: "2027-01-03", sections: [
+            Section(kind: .fixed, items: [
+                "歌单详情的大海报会动了：封面有官方动态的歌单，进详情就能看到动态封面，不再只有播放页和锁屏才动。",
+                "设置页的账号管理回来了，就在快捷插件上面，不再被标题栏盖住。",
+            ]),
+        ]),
         Entry(version: "1.5.9", date: "2027-01-02", sections: [
             Section(kind: .fixed, items: [
                 "设置里的内容行能点开了：存储详情、关于、自定义音源这些点进去正常跳转，不再只高亮没反应。",

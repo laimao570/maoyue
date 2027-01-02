@@ -568,12 +568,53 @@ struct PlaylistDetailView: View {
     /// Dynamic poster only when the poster artwork is the first
     /// track's album cover (no custom playlist cover of its own);
     /// a custom cover keeps its static poster, signature and all.
+    /// The poster plays the official dynamic cover of whichever
+    /// track's cover is actually displayed (洋洋 2027-01-03: 首歌
+    /// 封面大海报已显示但官方动态不生效). The old check compared
+    /// the raw coverImgUrl string with the first track's cover, so
+    /// a playlist whose stored cover is the first song's cover in a
+    /// different size/template form (Apple library playlists) never
+    /// matched and stayed static. Match the displayed hero cover
+    /// against every loaded track, size-insensitively; a genuinely
+    /// custom playlist cover matches no track and stays static.
     private func posterDynamicTrack(_ detail: PlaylistDetail) -> Track? {
         guard let first = detail.firstTrack else { return nil }
-        let own = detail.coverImgUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if own.isEmpty { return first }
-        let trackCover = first.album.picUrl ?? first.platformSong?.coverURL?.absoluteString ?? ""
-        return own == trackCover ? first : nil
+        guard let displayed = heroCoverURL(detail) else { return first }
+        let target = Self.coverIdentity(displayed)
+        let ordered = detail.trackIds.isEmpty ? detail.tracks
+            : detail.trackIds.compactMap { ref in detail.tracks.first { $0.id == ref.id } }
+        for track in ordered {
+            for candidate in [track.album.picUrl,
+                              track.platformSong?.coverURL?.absoluteString] {
+                if let candidate, Self.coverIdentity(candidate) == target {
+                    return track
+                }
+            }
+        }
+        // Displayed cover came from the fallback resolver (first
+        // resolving track) or the playlist has no cover of its own:
+        // the first track's dynamic cover is the poster's.
+        if PlaylistCoverSource.firstValid([detail.coverImgUrl]) == nil
+            || (resolvedHeroCover?.playlistID == detail.id
+                && resolvedHeroCover?.url == displayed) {
+            return first
+        }
+        return nil
+    }
+
+    /// Size/template-insensitive cover identity: same image at
+    /// 300x300, {w}x{h} or 3000x3000bb is the same cover.
+    private static func coverIdentity(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let query = value.firstIndex(of: "?") { value = String(value[..<query]) }
+        value = value.replacingOccurrences(of: "{w}x{h}", with: "")
+        value = value.replacingOccurrences(of: "{size}", with: "")
+        // Apple mzstatic …/3000x3000bb.jpg, NetEase …/123.jpg sizes.
+        if let range = value.range(of: #"/[0-9]+x[0-9]+(bb)?\.(jpg|jpeg|png)$"#,
+                                   options: .regularExpression) {
+            value.removeSubrange(range)
+        }
+        return value
     }
 
     /// Own cover first; a coverless playlist （喜爱歌曲/赖猫 detail

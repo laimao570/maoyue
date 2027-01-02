@@ -16,17 +16,33 @@ final class DynamicCoverModel: ObservableObject {
     @Published private(set) var content: Content?
     @Published private(set) var contentKey: String?
     private var albumKey: String?
+    private var standaloneToken: CoverWorkToken?
+
+    /// Playlist posters look up motion artwork for a track that is
+    /// NOT playing: they must not register in CoverWorkGate, or
+    /// browsing a playlist cancels the playing song's lookup and
+    /// the next song change cancels the poster's (洋洋 2027-01-03:
+    /// 歌单官方动态封面不生效 while another song was playing).
+    func cancelStandalone() { standaloneToken?.cancel(); standaloneToken = nil }
 
     static func coverKey(_ track: Track) -> String { MotionCoverStore.artworkKey(track) }
 
     func load(track: Track?, cover: UIImage?,
               motionEnabled: Bool,
-              lyricEnabled: Bool = true) async {
+              lyricEnabled: Bool = true,
+              gated: Bool = true) async {
         guard let track else {
             albumKey = nil; content = nil; contentKey = nil; return
         }
         let key = Self.coverKey(track)
-        let token = CoverWorkGate.noteTrack(key: key)
+        let token: CoverWorkToken
+        if gated {
+            token = CoverWorkGate.noteTrack(key: key)
+        } else {
+            cancelStandalone()
+            token = CoverWorkToken()
+            standaloneToken = token
+        }
         if key != albumKey {
             albumKey = key; content = nil; contentKey = nil
         }
@@ -59,7 +75,11 @@ final class DynamicCoverModel: ObservableObject {
         }
         if lyricEnabled { show(.lyric) }
 
-        guard await CoverWorkGate.waitUntilSettled(token, minimumDelay: 0.5), current() else { return }
+        if gated {
+            guard await CoverWorkGate.waitUntilSettled(token, minimumDelay: 0.5), current() else { return }
+        } else {
+            guard current() else { return }
+        }
 
         // 1. Official: Apple -> NetEase -> QQ.
         if motionEnabled {
@@ -84,6 +104,7 @@ struct DynamicCoverArtworkView: View {
     let isPlaying: Bool
     let motionEnabled: Bool
     var lyricEnabled: Bool = true
+    var gated: Bool = true
     var position: () -> TimeInterval = { PlayerService.shared.livePlaybackTime }
 
     @StateObject private var model = DynamicCoverModel()
@@ -108,18 +129,20 @@ struct DynamicCoverArtworkView: View {
         // Pure display layer: touches belong to the artwork
         // swipe / peek / dismiss gestures around it, never to
         // the video view itself.
+        .onDisappear { model.cancelStandalone() }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: taskKey) {
             await model.load(track: track, cover: cover,
                              motionEnabled: motionEnabled,
-                             lyricEnabled: lyricEnabled)
+                             lyricEnabled: lyricEnabled,
+                             gated: gated)
         }
     }
 
     private var taskKey: String {
         let album = track.map { DynamicCoverModel.coverKey($0) } ?? ""
-        return "\(album)|\(cover != nil)|\(motionEnabled)|\(lyricEnabled)"
+        return "\(album)|\(cover != nil)|\(motionEnabled)|\(lyricEnabled)|\(gated)"
     }
 }
 #endif

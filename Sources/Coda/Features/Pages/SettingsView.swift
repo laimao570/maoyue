@@ -366,7 +366,11 @@ struct SettingsView: View {
             }
         }
         .compatListSpacing(section: 14, horizontalContentMargin: 4)
-        .compatTopContentMargin(-18)
+        // Never negative: -18 pulled the first section header
+        // （账号管理） up under the solid title inset and it vanished
+        // again (洋洋 2027-01-03). Zero keeps titles up where the
+        // removed hint was without covering the first group.
+        .compatTopContentMargin(0)
         #endif
         .nativeTabBarScrolling()
         // Host presentations on the Form, never on a Section: iOS dismisses them when the List re-renders.
