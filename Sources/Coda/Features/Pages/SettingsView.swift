@@ -237,7 +237,7 @@ struct SettingsView: View {
                                       isOn: $settings.lyricsWordJumpEnabled)
                     if UIDevice.current.userInterfaceIdiom == .phone {
                     SettingsToggleRow(icon: "capsule", title: "底栏滚动自动收起",
-                                      subtitle: "上滑页面时标签栏收起，只留当前页、迷你播放胶囊和搜索；下滑或回到顶部展开主页、搜索、设置、我的。胶囊下滑也可手动收起，收起后上滑展开。",
+                                      subtitle: "上滑页面时标签栏收起，只留当前页、迷你播放胶囊和搜索；下滑或回到顶部展开主页、搜索、我的、设置。胶囊下滑也可手动收起，收起后上滑展开。",
                                       isOn: $settings.bottomBarScrollShrinkEnabled)
                     SettingsToggleRow(icon: "text.bubble", title: "底栏实时同步歌词",
                                       subtitle: "中央迷你播放胶囊第二行逐句显示当前歌词；关闭或当前无歌词时显示歌手。",

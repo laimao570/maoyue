@@ -51,6 +51,11 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.6", date: "2027-01-02", sections: [
+            Section(kind: .improved, items: [
+                "底栏顺序换了：主页、搜索、我的、设置，「我的」和「设置」互换位置，图标、小字和页面都跟着走，打开还是先到主页。",
+            ]),
+        ]),
         Entry(version: "1.5.5", date: "2027-01-02", sections: [
             Section(kind: .added, items: [
                 "双击顶部回到页面最上面：四页双击大标题那一带就行，标题栏藏起来时双击顶部也管用，单击不会误触。",

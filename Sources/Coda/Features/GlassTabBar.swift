@@ -3,10 +3,12 @@ import SwiftUI
 enum IOSTab: Hashable {
     case home, search, settings, library
 
-    /// Phone bottom-bar order （洋洋 2026-12-31, Apple Music interaction):
-    /// 主页 / 搜索 / 设置 / 我的， icon + small label. Search is reached
-    /// only from this bar; settings is a tab page, not a sheet.
-    static let phoneTabs: [IOSTab] = [.home, .search, .settings, .library]
+    /// Phone bottom-bar order (Apple Music interaction; 洋洋 2027-01-02
+    /// swapped 设置/我的）: 主页 / 搜索 / 我的 / 设置， icon + small label.
+    /// Search is reached only from this bar; settings is a tab page,
+    /// not a sheet. Title/icon/page all key off the case, never the
+    /// position, so reordering this array cannot misroute a tab.
+    static let phoneTabs: [IOSTab] = [.home, .search, .library, .settings]
 
     var title: LocalizedStringKey {
         switch self {
@@ -167,7 +169,7 @@ struct GlassTabBar: View {
 }
 
 /// Apple Music-style phone bottom bar （洋洋 2026-12-31): the mini-player
-/// capsule floats above a four-tab glass bar （主页 / 搜索 / 设置 / 我的，
+/// capsule floats above a four-tab glass bar （主页 / 搜索 / 我的 / 设置，
 /// icon + small label). Scrolling content up collapses the tab bar away,
 /// leaving the current page's round button on the left, the capsule in
 /// the middle and a round search button on the right; scrolling back
