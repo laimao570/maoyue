@@ -99,7 +99,11 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                 AboutLinkRow(title: "版本发布", systemImage: "shippingbox", tint: .teal,
                              detail: nil, url: url)
             }
-            NavigationLink(value: licensesRoute) {
+            // 直达链接：手机底栏路径类型 [Destination] 推不进
+            // SettingsPage 值（点按只高亮不跳转），直达两种栈都能推。
+            NavigationLink {
+                OpenSourceLicensesView()
+            } label: {
                 AboutRowLabel(title: "开源许可与致谢", systemImage: "doc.text", tint: Theme.accent)
             }
             .pageFormNavigationRow()
@@ -210,6 +214,28 @@ private struct AboutUpdateRows: View {
     #if os(macOS)
     @ObservedObject private var updater = UpdaterManager.shared
     #endif
+    #if os(iOS)
+    @ObservedObject private var iosUpdater = IOSUpdater.shared
+
+    /// Last check result, shown on the row itself so 关于 answers
+    /// "am I current?" without opening the sheet. A failed automatic
+    /// check only lands here as text — it never pops anything.
+    private var updateStatus: String? {
+        switch iosUpdater.phase {
+        case .idle: return nil
+        case .checking: return "正在检查…"
+        case .upToDate: return "已是最新版本"
+        case .available(let release):
+            return iosUpdater.ignoredVersion == release.version
+                ? "新版本 \(release.version)（已忽略）"
+                : "新版本 \(release.version)"
+        case .downloading(let progress): return "正在下载 \(Int(progress * 100))%"
+        case .readyToInstall: return "下载完成"
+        case .handedOff: return "已移交 TrollStore"
+        case .failed: return "检查失败，点按重试"
+        }
+    }
+    #endif
 
     var body: some View {
         Toggle(isOn: $settings.autoCheckUpdates) {
@@ -229,6 +255,14 @@ private struct AboutUpdateRows: View {
                     .fontWeight(.medium)
                     .foregroundStyle(Theme.accent)
                 Spacer(minLength: 8)
+                #if os(iOS)
+                if let updateStatus {
+                    Text(updateStatus)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                #endif
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -241,6 +275,15 @@ private struct AboutUpdateRows: View {
         #if os(macOS)
         .disabled(!updater.canCheckForUpdates)
         #endif
+        .task {
+            // Entering 关于 also checks (throttled inside IOSUpdater),
+            // unless the user turned automatic checks off.
+            #if os(iOS)
+            if settings.autoCheckUpdates {
+                IOSUpdater.shared.check(interactive: false)
+            }
+            #endif
+        }
     }
 }
 

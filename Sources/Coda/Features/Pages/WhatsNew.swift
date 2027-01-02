@@ -51,6 +51,11 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.9", date: "2027-01-02", sections: [
+            Section(kind: .fixed, items: [
+                "设置里的内容行能点开了：存储详情、关于、自定义音源这些点进去正常跳转，不再只高亮没反应。",
+            ]),
+        ]),
         Entry(version: "1.5.8", date: "2027-01-02", sections: [
             Section(kind: .fixed, items: [
                 "设置页大标题好点了：整行都能点，点标题立刻展开收起，不再迟半拍。",

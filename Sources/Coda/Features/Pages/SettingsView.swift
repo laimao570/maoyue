@@ -119,7 +119,9 @@ struct SettingsView: View {
                         }
                         ForEach(settingsSearchResults, id: \.title) { entry in
                             if let page = entry.page {
-                                NavigationLink(value: page) {
+                                NavigationLink {
+                                    settingsDestination(page)
+                                } label: {
                                     settingsSearchRow(entry)
                                 }
                                 .pageFormNavigationRow()
@@ -378,6 +380,12 @@ struct SettingsView: View {
         }
         #endif
         .navigationDestination(for: SettingsPage.self) { page in
+            settingsDestination(page)
+        }
+    }
+
+    @ViewBuilder
+    private func settingsDestination(_ page: SettingsPage) -> some View {
             switch page {
             case .about:
                 Form {
@@ -418,7 +426,6 @@ struct SettingsView: View {
                 SkylineLyricsSettingsView()
             #endif
             }
-        }
     }
 
     private struct SettingsSearchEntry {
@@ -726,7 +733,13 @@ struct SettingsView: View {
     }
 
     private func navRow(_ page: SettingsPage, icon: String, title: String, value: String?) -> some View {
-        NavigationLink(value: page) {
+        // 直达链接不用 value 推送（洋洋 2027-01-02 真机：存储详情点按
+        // 高亮不跳转）：手机底栏的 NavigationStack 路径类型是
+        // [Destination]，SettingsPage 值推不进这条路径，点按只高亮；
+        // 直达 destination 在类型路径栈与弹窗无类型栈里都能推。
+        NavigationLink {
+            settingsDestination(page)
+        } label: {
             HStack(spacing: 12) {
                 SettingsRowLabel(icon: icon, title: title, subtitle: nil)
                 Spacer(minLength: 8)
