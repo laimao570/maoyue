@@ -28,7 +28,7 @@ final class PlaylistArtworkStore {
         if let task = pending[key] { return await task.value }
         let task = Task<String?, Never> {
             if provider == .netease {
-                if let cover = try? await NeteaseAPI.playlistCover(id: id), let cover {
+                if let cover = try? await NeteaseAPI.playlistCover(id: id) {
                     return cover
                 }
                 guard let detail = try? await NeteaseAPI.playlistDetail(id: id).playlist

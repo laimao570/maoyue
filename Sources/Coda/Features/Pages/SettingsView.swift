@@ -776,11 +776,11 @@ struct SettingsCollapsibleSection<Content: View>: View {
         Section {
             if isExpanded {
                 content()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
             }
         } header: {
             Button {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                withAnimation(.easeOut(duration: 0.22)) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -794,12 +794,12 @@ struct SettingsCollapsibleSection<Content: View>: View {
                         .lineLimit(1)
                     Spacer(minLength: 8)
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(SettingsTitlePressStyle())
             .textCase(nil)
-            .padding(.top, 14)
-            .padding(.bottom, 2)
+            .padding(.top, 6)
             .accessibilityLabel(title)
             .accessibilityHint(isExpanded ? "点按折叠" : "点按展开")
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
