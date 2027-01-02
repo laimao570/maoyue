@@ -51,6 +51,12 @@ enum WhatsNew {
 
     /// Newest first.
     static let entries: [Entry] = [
+        Entry(version: "1.5.8", date: "2027-01-02", sections: [
+            Section(kind: .fixed, items: [
+                "歌单没封面就拿首歌做封面：主页、我的歌单和歌单详情大海报统一用第一首有封面的歌，不再灰占位。",
+                "设置页的注小字挪到最下面了，在关于组后面；七组标题整体上挪，整页同一个底色，没有色块分界。",
+            ]),
+        ]),
         Entry(version: "1.5.7", date: "2027-01-02", sections: [
             Section(kind: .fixed, items: [
                 "Apple Music 我的歌单喜爱歌曲和赖猫有封面了，用歌单里歌曲的真封面，主页和我的歌单页一致。",

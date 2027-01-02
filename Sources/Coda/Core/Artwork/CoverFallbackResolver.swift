@@ -39,6 +39,25 @@ enum CoverFallbackResolver {
         return await CoverCompletionCache.shared.cover(for: track)
     }
 
+    /// Playlist cover when the playlist has none of its own （洋洋
+    /// 2027-01-02: 「拿首歌做封面不就好了」): the first track in
+    /// playlist order whose cover resolves — own field first, else the
+    /// same strict completion the song rows already use. Rows showed
+    /// covers while the hero/cards stayed grey because they only ever
+    /// looked at the tracks' own (empty) fields and depended on a
+    /// backfill write-back that could miss. Sequential in playlist
+    /// order, stops at the first hit; completion is cached/coalesced
+    /// per song, so this shares the rows' searches.
+    static func firstPlaylistCoverURLString(tracks: [Track]) async -> String? {
+        for track in tracks {
+            if Task.isCancelled { return nil }
+            if let cover = await resolvedCoverURLString(for: track) {
+                return cover
+            }
+        }
+        return nil
+    }
+
     /// Strict same-song cover from another platform, or nil.
     static func crossPlatformCoverURLString(for track: Track) async -> String? {
         let artist = track.artists.first?.name ?? ""

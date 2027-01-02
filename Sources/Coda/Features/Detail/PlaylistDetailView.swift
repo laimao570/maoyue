@@ -90,6 +90,10 @@ struct PlaylistDetailView: View {
     @State private var showSearch = false
     #endif
     @State private var isSelecting = false
+    /// First-track cover resolved for a coverless playlist hero
+    /// （洋洋 2027-01-02: 「拿首歌做封面不就好了」). Keyed by
+    /// playlist id so a reused page never paints another list's art.
+    @State private var resolvedHeroCover: (playlistID: Int, url: String)?
     @State private var selectedIDs: Set<Int> = []
     @State private var showBatchAddToPlaylist = false
     @State private var showPlaylistHealth = false
@@ -410,6 +414,11 @@ struct PlaylistDetailView: View {
         refreshGate.finish(ticket, success: allowNetwork && model.errorMessage == nil && model.detail != nil)
     }
 
+    private var heroCoverTaskKey: String {
+        let detail = displayedDetail
+        return "\(playlistID)|\(detail?.coverURL ?? "")|\(model.tracks.first?.id ?? 0)|\(model.tracks.count)"
+    }
+
     @ViewBuilder
     private var onlineContent: some View {
         ScenePreservingScrollView {
@@ -419,7 +428,15 @@ struct PlaylistDetailView: View {
             .id("playlistTop")
         }
         .loadingCrossfade(model.isLoading)
-        .modifier(DetailArtworkBackground(artworkURL: displayedDetail?.coverURL))
+        .task(id: heroCoverTaskKey) {
+            guard let detail = displayedDetail, detail.coverURL == nil else { return }
+            let tracks = detail.tracks.isEmpty ? model.tracks : detail.tracks
+            guard !tracks.isEmpty else { return }
+            let cover = await CoverFallbackResolver.firstPlaylistCoverURLString(tracks: tracks)
+            guard !Task.isCancelled, let cover else { return }
+            resolvedHeroCover = (detail.id, cover)
+        }
+        .modifier(DetailArtworkBackground(artworkURL: displayedDetail.flatMap { heroCoverURL($0) }))
         .musicLibraryNavigationTitle(displayedDetail?.name ?? String(localized: "歌单"), enabled: true)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -559,9 +576,17 @@ struct PlaylistDetailView: View {
         return own == trackCover ? first : nil
     }
 
+    /// Own cover first; a coverless playlist （喜爱歌曲/赖猫 detail
+    /// hero stayed grey while its rows showed covers) takes the
+    /// first track cover that resolves, same completion as the rows.
+    private func heroCoverURL(_ detail: PlaylistDetail) -> String? {
+        if let cover = detail.coverURL { return cover }
+        return resolvedHeroCover?.playlistID == detail.id ? resolvedHeroCover?.url : nil
+    }
+
     private func collectionHeader(_ detail: PlaylistDetail) -> some View {
         PlaylistHeader(
-            artworkURL: detail.coverURL,
+            artworkURL: heroCoverURL(detail),
             title: detail.name,
             subtitle: detail.creator?.nickname ?? browseOwner?.provider.name ?? account.provider.name,
             avatarURL: creatorAvatarURL(detail),

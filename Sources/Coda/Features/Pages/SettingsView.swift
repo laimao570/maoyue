@@ -18,6 +18,7 @@ struct SettingsView: View {
     @EnvironmentObject private var account: AccountStore
     @StateObject private var accountsPresentation = MusicAccountsPresentation()
     @Environment(\.openDestination) private var openDestination
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var storageModel = StorageSpaceModel()
     @ObservedObject private var customSources = CustomSourceStore.shared
     @State private var pendingStorageDeletion: StorageItem?
@@ -108,11 +109,6 @@ struct SettingsView: View {
                                 .textFieldStyle(.plain)
                                 .autocorrectionDisabled()
                         }
-                        Text("注：点大标题展开，再点收起；点行标题看解释。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .listRowBackground(Color.clear)
                     }
                 }
                 if !settingsSearchText.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -139,20 +135,6 @@ struct SettingsView: View {
                         }
                     } header: {
                         Text("搜索结果")
-                    }
-                }
-                // 手机端首个大标题此前贴在标题栏实底下被盖住
-                // （洋洋 2027-01-02 截图只有六个标题、没有账号
-                // 管理）：留一段透明空位把账号管理推到注小字
-                // 下方原位置，滚动时空位随列表走不占常驻高度。
-                if showsPhoneTitleWithSearch {
-                    Section {
-                        Color.clear
-                            .frame(height: 72)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets())
-                            .accessibilityHidden(true)
                     }
                 }
                 // 账号管理（卡片 + 添加/导出/导入，原样保留）
@@ -354,12 +336,33 @@ struct SettingsView: View {
                     navRow(.about, icon: "info.circle", title: "关于 Meowlody",
                            value: AppAboutInfo().version)
                 }
+
+                // 注小字放最下面（洋洋 2027-01-02）：关于组之后的
+                // 页脚，标题下不再放。
+                Section {
+                    Text("注：点大标题展开，再点收起；点行标题看解释。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             }
             .pageFormRows()
         }
         .pageFormStyle()
         .tint(Theme.accent)
         #if os(iOS)
+        // 整页同底色（洋洋 2027-01-02）：去掉下方分组灰底，
+        // 与上方标题栏一致，无色块分界；注小字移页脚后七组
+        // 标题整体上挪到原注小字下方位置，空位收掉。
+        .scrollContentBackground(showsPhoneTitleWithSearch ? .hidden : .automatic)
+        .background {
+            if showsPhoneTitleWithSearch {
+                Theme.LikedMusic.background(colorScheme)
+                    .ignoresSafeArea()
+            }
+        }
         .compatListSpacing(section: 14, horizontalContentMargin: 4)
         .compatTopContentMargin(-18)
         #endif
@@ -1571,19 +1574,13 @@ private struct SettingsPhoneTitleSearch: ViewModifier {
                     // 去掉白色背景罩; 2027-01-02: 注小字再往下移
                     // 约 14pt 拉开与标题/搜索框的间距, 搜索框不动,
                     // 标题栏随之增高, 不挤下面的快捷插件).
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text("设置")
-                                .font(.system(size: 34, weight: .bold))
-                                .lineLimit(1)
-                                .accessibilityAddTraits(.isHeader)
-                            Spacer(minLength: 0)
-                            searchCapsule
-                        }
-                        Text("注：点大标题展开，再点收起；点行标题看解释。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("设置")
+                            .font(.system(size: 34, weight: .bold))
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        searchCapsule
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 2)
