@@ -31,6 +31,24 @@ final class IOSUpdater: NSObject, ObservableObject {
     /// check used to overwrite a newer check's answer (or reopen the
     /// sheet after the user had already dealt with it).
     private var checkGeneration = 0
+    /// Automatic checks are throttled: launch and entering 关于 both ask,
+    /// but GitHub's unauthenticated API budget is 60/hour/IP, so repeat
+    /// automatic checks inside half an hour are skipped. A manual tap on
+    /// 「检查更新」 always checks.
+    private var lastCheckAt: Date?
+    private static let ignoredVersionKey = "updater.ignoredVersion"
+
+    /// The version the user chose to skip with 「忽略此版本」. It only
+    /// suppresses the automatic popup for that exact version: a manual
+    /// check still shows it, and the next newer version pops again.
+    var ignoredVersion: String? {
+        UserDefaults.standard.string(forKey: Self.ignoredVersionKey)
+    }
+
+    func ignore(_ release: ReleaseChecker.Release) {
+        UserDefaults.standard.set(release.version, forKey: Self.ignoredVersionKey)
+        showSheet = false
+    }
 
     /// The one in-flight download, if any. Continuation, task and session
     /// live together so a second download can never overwrite the first
@@ -47,6 +65,11 @@ final class IOSUpdater: NSObject, ObservableObject {
             if interactive { showSheet = true }
             return
         }
+        if !interactive, let lastCheckAt,
+           Date().timeIntervalSince(lastCheckAt) < 30 * 60 {
+            return
+        }
+        lastCheckAt = Date()
         phase = .checking
         if interactive { showSheet = true }
         checkGeneration += 1
@@ -58,7 +81,9 @@ final class IOSUpdater: NSObject, ObservableObject {
                 if case .downloading = phase { return }
                 if ReleaseChecker.isNewer(latest.version, than: ReleaseChecker.currentVersion) {
                     phase = .available(latest)
-                    showSheet = true
+                    // An ignored version never pops on its own again;
+                    // it stays visible in 关于 and on a manual check.
+                    showSheet = interactive || ignoredVersion != latest.version
                 } else {
                     phase = .upToDate
                     if !interactive { showSheet = false }
@@ -264,6 +289,8 @@ struct IOSUpdaterSheet: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 44)).foregroundStyle(.green)
                 Text("已是最新版本").font(Theme.Typography.cardTitle)
+                Text("当前版本 \(ReleaseChecker.currentVersion)")
+                    .font(Theme.Typography.caption).foregroundStyle(.secondary)
                 doneButton
 
             case .available(let release):
@@ -283,8 +310,7 @@ struct IOSUpdaterSheet: View {
                     }
                     .frame(maxHeight: 180)
                     .padding(12)
-                    .background(.quaternary.opacity(0.5),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .compatGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 Text("已装 TrollStore（巨魔）将自动安装；否则用「下载 IPA」手动侧载")
                     .font(Theme.Typography.caption).foregroundStyle(.secondary)
@@ -294,7 +320,20 @@ struct IOSUpdaterSheet: View {
                     .buttonStyle(.plain)
                     .font(Theme.Typography.body.weight(.medium))
                     .foregroundStyle(Theme.accent)
-                laterButton
+                Button("打开下载页") { updater.openReleasePage(release) }
+                    .buttonStyle(.plain)
+                    .font(Theme.Typography.body.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                HStack(spacing: 28) {
+                    Button("忽略此版本") {
+                        updater.ignore(release)
+                        dismiss()
+                    }
+                    laterButton
+                }
+                .buttonStyle(.plain)
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(.secondary)
 
             case .downloading(let progress):
                 ProgressRing(progress: progress)
@@ -331,17 +370,19 @@ struct IOSUpdaterSheet: View {
         }
         .padding(Theme.Spacing.largeSection)
         .frame(maxWidth: .infinity)
-        .presentationDetents([.height(360)])
+        .compatGlassContainer()
+        .presentationDetents([.medium, .large])
     }
 
     private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.Typography.body.weight(.semibold)).foregroundStyle(.white)
-                .frame(maxWidth: .infinity).padding(.vertical, Theme.Spacing.control)
-                .background(Theme.accentGradient, in: Capsule())
+                .font(Theme.Typography.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
         }
-        .buttonStyle(.pressable)
+        .compatGlassButtonStyle(prominent: true)
+        .tint(Theme.accent)
     }
 
     private var laterButton: some View {
@@ -349,11 +390,11 @@ struct IOSUpdaterSheet: View {
             IOSUpdater.shared.showSheet = false
             dismiss()
         }
-        .buttonStyle(.plain).font(Theme.Typography.secondary).foregroundStyle(.secondary)
     }
 
     private var doneButton: some View {
-        Button("完成") { dismiss() }.buttonStyle(.pressable)
+        Button("完成") { dismiss() }
+            .compatGlassButtonStyle()
     }
 }
 
